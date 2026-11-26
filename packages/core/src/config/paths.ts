@@ -14,9 +14,9 @@ export interface PathInputs {
 }
 
 /**
- * The folder settings live in: $XDG_CONFIG_HOME/raven wherever XDG_CONFIG_HOME is set, else the
- * platform's own place for settings (~/.config on Linux and other Unix systems,
- * ~/Library/Application Support on macOS, %APPDATA% on Windows).
+ * The folder settings live in: $XDG_CONFIG_HOME/raven wherever XDG_CONFIG_HOME is set, else
+ * ~/.config/raven. That holds on macOS too, where command-line tools keep their settings there
+ * rather than in ~/Library. Windows has no such folder, so there it is %APPDATA%\raven.
  */
 export function configDir(inputs: PathInputs = {}): string {
   const env = inputs.env ?? process.env;
@@ -26,7 +26,6 @@ export function configDir(inputs: PathInputs = {}): string {
   // The XDG specification says a relative path here is invalid and must be ignored.
   const xdg = env.XDG_CONFIG_HOME;
   if (xdg && p.isAbsolute(xdg)) return p.join(xdg, APP);
-  if (platform === 'darwin') return p.join(home, 'Library', 'Application Support', APP);
   if (platform === 'win32') {
     const roaming = env.APPDATA && p.isAbsolute(env.APPDATA) ? env.APPDATA : p.join(home, 'AppData', 'Roaming');
     return p.join(roaming, APP);

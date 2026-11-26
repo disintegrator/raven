@@ -20,8 +20,8 @@ review owns them?
    Python (`pyright-langserver`, `basedpyright-langserver`, `pylsp`). A row lists commands in order;
    the first that is installed and answers the first message is used.
 3. **Settings are the tool's own**, under its name, `raven`: `$XDG_CONFIG_HOME/raven/config.toml`
-   wherever `XDG_CONFIG_HOME` is set, else `~/.config/raven` (Linux and other Unix systems),
-   `~/Library/Application Support/raven` (macOS) or `%APPDATA%\raven` (Windows). `RAVEN_CONFIG`
+   wherever `XDG_CONFIG_HOME` is set, else `~/.config/raven`, on macOS too (where command-line
+   tools keep settings there, not in `~/Library`), and `%APPDATA%\raven` on Windows. `RAVEN_CONFIG`
    names another file; `RAVEN_LSP=off` turns servers off for one run. The file is read again when it
    changes. A mistake in it is reported and leaves that one setting at its built-in value.
    Reference: `docs/settings.md`.

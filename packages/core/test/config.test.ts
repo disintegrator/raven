@@ -9,13 +9,14 @@ import { configDir, configFile } from '../src/config/paths.ts';
 
 const read = (toml: string) => settingsFrom(parse(toml), '/x/config.toml');
 
-test('settings live in the XDG folder when it is set, else in the platform\'s own place', () => {
+test('settings live in the XDG folder when it is set, else in ~/.config, on macOS too', () => {
   const home = '/home/ada';
   assert.equal(configFile({ env: { XDG_CONFIG_HOME: '/cfg' }, platform: 'linux', home }), '/cfg/raven/config.toml');
   assert.equal(configFile({ env: {}, platform: 'linux', home }), '/home/ada/.config/raven/config.toml');
-  assert.equal(configFile({ env: {}, platform: 'darwin', home: '/Users/ada' }), '/Users/ada/Library/Application Support/raven/config.toml');
+  assert.equal(configFile({ env: {}, platform: 'darwin', home: '/Users/ada' }), '/Users/ada/.config/raven/config.toml');
   // XDG_CONFIG_HOME wins on every platform: it is the person saying where settings go.
-  assert.equal(configFile({ env: { XDG_CONFIG_HOME: '/Users/ada/.config' }, platform: 'darwin', home: '/Users/ada' }), '/Users/ada/.config/raven/config.toml');
+  assert.equal(configFile({ env: { XDG_CONFIG_HOME: '/Users/ada/settings' }, platform: 'darwin', home: '/Users/ada' }), '/Users/ada/settings/raven/config.toml');
+  assert.equal(configFile({ env: { XDG_CONFIG_HOME: 'D:\\settings', APPDATA: 'C:\\Users\\ada\\AppData\\Roaming' }, platform: 'win32', home: 'C:\\Users\\ada' }), 'D:\\settings\\raven\\config.toml');
   assert.equal(configFile({ env: { APPDATA: 'C:\\Users\\ada\\AppData\\Roaming' }, platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Roaming\\raven\\config.toml');
   assert.equal(configDir({ env: {}, platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Roaming\\raven');
   // A relative XDG_CONFIG_HOME is invalid by the specification and is passed over.
