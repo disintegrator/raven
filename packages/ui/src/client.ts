@@ -35,6 +35,11 @@ export interface HostTheme {
   statusWarning: string;
   statusDanger: string;
   dark: boolean;
+  /** The host's code font stack and size (Paseo: Settings, Appearance). Absent means the defaults below. */
+  fontMono?: string;
+  codeFontSize?: number;
+  /** The host's interface font stack, when it does not already apply one to the page. */
+  fontUi?: string;
 }
 
 export const DARK_THEME: HostTheme = {

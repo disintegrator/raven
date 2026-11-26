@@ -47,7 +47,9 @@ function ensureStyle(doc: Document) {
 
 export function mountReview(container: HTMLElement, client: ReviewClient, initialTheme: HostTheme): ReviewApp {
   ensureStyle(container.ownerDocument);
-  const root = h('div.pr-root', { tabindex: '-1' });
+  // data-pmono: Paseo applies its interface font to every element under #root except [data-pmono]
+  // subtrees, with a selector that outranks any class. Opting out lets the app set both fonts itself.
+  const root = h('div.pr-root', { tabindex: '-1', 'data-pmono': '' });
   const setTheme = (t: HostTheme) => { for (const [k, v] of Object.entries(themeVars(t))) root.style.setProperty(k, v); };
   setTheme(initialTheme);
 

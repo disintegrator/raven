@@ -18,11 +18,16 @@ export function themeVars(t: HostTheme): Record<string, string> {
     '--k': t.dark ? '#ff7b72' : '#cf222e', '--c': t.dark ? '#8b949e' : '#6e7781', '--str': t.dark ? '#a5d6ff' : '#0a3069',
     '--n': t.dark ? '#79c0ff' : '#0550ae', '--f': t.dark ? '#d2a8ff' : '#8250df', '--t': t.dark ? '#ffa657' : '#953800',
     '--shadow': t.dark ? '0 10px 30px rgba(0,0,0,.45)' : '0 10px 30px rgba(0,0,0,.16)',
+    ...(t.fontMono ? { '--mono': t.fontMono } : {}),
+    ...(t.fontUi ? { '--ui': t.fontUi } : {}),
+    ...(t.codeFontSize ? { '--code-size': `${t.codeFontSize}px`, '--code-line': `${Math.round(t.codeFontSize * 1.6)}px` } : {}),
   };
 }
 
 export const STYLE = `
-.pr-root{--ui:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;--mono:SFMono-Regular,Menlo,Monaco,Consolas,'Liberation Mono','Courier New',monospace;
+/* Fonts follow the host. In Paseo, --paseo-ui-font is the interface font it sets on the page, and --mono and
+   --code-size are probed from Paseo's own code blocks. The defaults are Paseo's platform stacks. */
+.pr-root{--ui:var(--paseo-ui-font,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif);--mono:SFMono-Regular,Menlo,Monaco,Consolas,'Liberation Mono','Courier New',monospace;--code-size:12px;--code-line:19px;
   position:absolute;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr);font:13px/1.45 var(--ui);color:var(--fg);background:var(--s1);overflow:hidden;outline:none;-webkit-font-smoothing:antialiased}
 .pr-root *{box-sizing:border-box}
 .pr-root [hidden]{display:none!important}
@@ -30,7 +35,7 @@ export const STYLE = `
 .pr-root button:focus-visible,.pr-root input:focus-visible,.pr-root select:focus-visible,.pr-root textarea:focus-visible{outline:2px solid var(--accent2);outline-offset:1px;border-radius:4px}
 .pr-root input[type=text],.pr-root select,.pr-root textarea{font:inherit;color:var(--fg);background:var(--s1);border:1px solid var(--line2);border-radius:6px;padding:5px 8px}
 .pr-root h1,.pr-root h2,.pr-root h3,.pr-root h4,.pr-root p{margin:0}
-.pr-root .mono{font-family:var(--mono);font-size:12px}
+.pr-root .mono{font-family:var(--mono);font-size:var(--code-size)}
 .pr-root .muted{color:var(--fg2)}
 .pr-root .sp{flex:1}
 .pr-root .a{color:var(--add)}.pr-root .d{color:var(--del)}
@@ -114,19 +119,19 @@ export const STYLE = `
 .pr-root .crumb{color:var(--fg2);font-size:12px;margin-bottom:6px}
 .pr-root .fb{border:1px solid var(--line2);border-radius:8px;margin-bottom:12px;background:var(--s0)}
 .pr-root .fb-h{display:flex;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid var(--line);background:var(--s0);min-height:34px;position:sticky;top:-12px;z-index:2;border-radius:7px 7px 0 0}
-.pr-root .path{display:flex;font-family:var(--mono);font-size:12px;white-space:nowrap;min-width:0}
+.pr-root .path{display:flex;font-family:var(--mono);font-size:var(--code-size);white-space:nowrap;min-width:0}
 .pr-root .path .dir{color:var(--fg3);overflow:hidden;text-overflow:ellipsis;min-width:0}
 .pr-root .path b{flex:none}
 .pr-root .vw{height:22px;padding:0 8px;border:1px solid var(--line2);border-radius:6px;font-size:12px;white-space:nowrap;flex:none}
 .pr-root .vw.on{background:color-mix(in srgb,var(--accent2) 20%,transparent);border-color:transparent;color:var(--accent2);font-weight:600}
-.pr-root .seg-h{display:flex;align-items:center;gap:8px;padding:5px 10px;border-top:1px solid var(--line);background:var(--s1);font-size:12px}
+.pr-root .seg-h{display:flex;align-items:center;gap:8px;padding:5px 10px;border-top:1px solid var(--line);background:var(--s1);font:12px/1.45 var(--ui)}
 .pr-root .seg-h b{font-family:var(--mono);font-weight:600}
 .pr-root .seg-h.cur{box-shadow:inset 3px 0 0 var(--accent2)}
-.pr-root .gap{display:block;width:100%;padding:4px 12px 4px 72px;color:var(--accent2);font-size:12px;border-top:1px solid var(--line);background:var(--s1);text-decoration:underline;text-underline-offset:2px}
+.pr-root .gap{display:block;width:100%;padding:4px 12px 4px 72px;color:var(--accent2);font:12px/1.45 var(--ui);border-top:1px solid var(--line);background:var(--s1);text-decoration:underline;text-underline-offset:2px}
 .pr-root .more{padding:6px 12px;color:var(--fg2);font-size:12px;border-top:1px solid var(--line)}
 
-.pr-root .code{font-family:var(--mono);font-size:12px;line-height:19px;tab-size:4;overflow-x:hidden}
-.pr-root .ln{display:grid;grid-template-columns:44px 44px 16px minmax(0,1fr);min-height:19px;position:relative}
+.pr-root .code{font-family:var(--mono);font-size:var(--code-size);line-height:var(--code-line);tab-size:4;overflow-x:hidden}
+.pr-root .ln{display:grid;grid-template-columns:44px 44px 16px minmax(0,1fr);min-height:var(--code-line);position:relative}
 .pr-root .code.one .ln{grid-template-columns:52px 16px minmax(0,1fr)}
 .pr-root .gut{color:var(--fg3);text-align:right;padding-right:8px;user-select:none;font-variant-numeric:tabular-nums}
 .pr-root .mk{color:var(--fg3);text-align:center;user-select:none}
@@ -173,7 +178,7 @@ export const STYLE = `
 .pr-root button.loc:hover{background:var(--s2)}
 .pr-root .loc.open{background:color-mix(in srgb,var(--accent2) 18%,transparent)}
 .pr-root .where{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;color:var(--fg2)}
-.pr-root .txt{display:block;margin-top:1px;font-family:var(--mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pr-root .txt{display:block;margin-top:1px;font-family:var(--mono);font-size:var(--code-size);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pr-root .pv{margin:6px 0 8px;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--s0)}
 .pr-root .box{margin:8px 0;padding:8px 10px;border-radius:6px;font-size:12px;line-height:1.5}
 .pr-root .box.warn{background:color-mix(in srgb,var(--warn) 16%,transparent)}
