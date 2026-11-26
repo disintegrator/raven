@@ -4,22 +4,29 @@
 //
 // What a repository can and cannot decide: its files say which language they are and where its
 // projects are. They never say what program runs. Commands come from the person's settings and are
-// looked for on their PATH; a project's own installed tools (node_modules/.bin) are used only for
-// repositories the person listed under lsp.trust.
-import { basename, dirname, join } from 'node:path';
+// looked for on their PATH. A repository's own installed tools (a server in node_modules or a
+// virtual environment) are used only when the person has allowed them for that repository: by
+// answering in a review, or by listing a folder under lsp.trust.
+import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isTrusted, languageFor, serverFor, type ServerSpec, type Settings } from '../config/config.ts';
 import { tildePath } from '../config/paths.ts';
 import { gitText } from '../git/exec.ts';
 import { processTable, treeMemory, type ProcessRow } from './guard.ts';
-import { findCommands, projectBins, projectEnvironment, projectRoot } from './resolve.ts';
+import { findCommands, ownToolFolders, projectEnvironment, projectRoot } from './resolve.ts';
 import { FILE_CHANGED, FILE_CREATED, FILE_DELETED, Session } from './session.ts';
 
 /** A reason a language server cannot answer, written for the reviewer. Not a fault in the tool. */
 export class Unavailable extends Error {
-  constructor(message: string) {
+  /**
+   * Set when the server is missing only because it is one of the repository's own tools, which have
+   * not been allowed: the program's name ("tsc"). Allowing them would make the lookup work.
+   */
+  readonly own: string | undefined;
+  constructor(message: string, own?: string) {
     super(message);
     this.name = 'Unavailable';
+    this.own = own;
   }
 }
 
@@ -28,6 +35,10 @@ export interface RepoPlace {
   root: string;
   /** Every place the repository lives, for lsp.trust: the worktree and its main checkout. */
   homes: string[];
+  /** What the repository is known by: its git directory, which all of its worktrees share. */
+  id?: string;
+  /** The main checkout, when the files under review are in another worktree of the repository. */
+  main?: string;
 }
 
 export interface ServerStatus {
@@ -47,9 +58,13 @@ export interface ServerStatus {
   note?: string;
   /** The tool that gave the project's environment to it, when one did: "mise". */
   environment?: string;
+  /** For a missing server: the program found among the repository's own tools, which are not allowed. */
+  own?: string;
 }
 
 export interface BrokerOptions {
+  /** Has the person allowed this repository's own installed tools? Asked each time a server starts. */
+  allowed?: (repo: RepoPlace) => Promise<boolean>;
   /** The environment servers start from. Defaults to this process's. */
   env?: Record<string, string | undefined>;
   /** How often memory is measured and idle servers are looked for. */
@@ -66,6 +81,7 @@ interface Refusal {
   kind: 'missing' | 'failed';
   reason: string;
   until: number;
+  own?: string;
 }
 
 /** A missing command is looked for again after this long, so installing one is noticed. */
@@ -92,6 +108,7 @@ export class Broker {
   private readonly tickMs: number;
   private readonly table: () => Promise<ProcessRow[]>;
   private readonly startTimeoutMs: number | undefined;
+  private readonly allowed: ((repo: RepoPlace) => Promise<boolean>) | undefined;
   private readonly sessions = new Map<string, Session>();
   private readonly starting = new Map<string, { name: string; folder: string; promise: Promise<Session> }>();
   private readonly refused = new Map<string, Refusal>();
@@ -107,6 +124,7 @@ export class Broker {
     this.tickMs = options.tickMs ?? 5000;
     this.table = options.table ?? processTable;
     this.startTimeoutMs = options.startTimeoutMs;
+    this.allowed = options.allowed;
     LIVE.add(this);
     if (!hooked) {
       hooked = true;
@@ -156,7 +174,7 @@ export class Broker {
     if (live?.running) return { session: live, language, spec };
     const refusal = this.refused.get(key);
     if (refusal) {
-      if (refusal.until > Date.now()) throw new Unavailable(refusal.reason);
+      if (refusal.until > Date.now()) throw new Unavailable(refusal.reason, refusal.own);
       this.refused.delete(key);
     }
     let start = this.starting.get(key);
@@ -167,27 +185,46 @@ export class Broker {
     return { session: await start.promise, language, spec };
   }
 
-  private refuse(key: string, spec: ServerSpec, folder: string, kind: Refusal['kind'], reason: string, forMs: number): Unavailable {
-    this.refused.set(key, { name: spec.name, folder, kind, reason, until: Date.now() + forMs });
-    return new Unavailable(reason);
+  private refuse(key: string, spec: ServerSpec, folder: string, kind: Refusal['kind'], reason: string, forMs: number, own?: string): Unavailable {
+    this.refused.set(key, { name: spec.name, folder, kind, reason, until: Date.now() + forMs, ...(own ? { own } : {}) });
+    return new Unavailable(reason, own);
+  }
+
+  /**
+   * The person's answer about a repository's own tools changed. Servers that were missing there are
+   * looked for again at the next lookup. When the tools are no longer allowed, servers that came
+   * from among them are stopped.
+   */
+  async reconsider(repoRoot: string, allowed: boolean): Promise<void> {
+    const inside = (folder: string) => folder === repoRoot || folder.startsWith(`${repoRoot}/`);
+    for (const [key, refusal] of this.refused) if (refusal.kind === 'missing' && inside(refusal.folder)) this.refused.delete(key);
+    if (allowed) return;
+    const own = [...this.sessions].filter(([, s]) => s.command.from === 'project' && inside(s.folder));
+    await Promise.all(own.map(([key]) => this.stopSession(key, "this repository's own tools are no longer allowed")));
   }
 
   private async start(key: string, spec: ServerSpec, folder: string, repo: RepoPlace, fileDir: string): Promise<Session> {
     const environment = await projectEnvironment(folder, this.settings.lsp.environment, this.env);
     const env = { ...environment.env, ...spec.env };
-    const trusted = isTrusted(this.settings, repo.homes);
-    // From the file's folder up: in a workspace of packages a server may be installed in the
-    // package the file is in, not at the workspace's root.
-    const bins = projectBins(repo.root, fileDir);
+    const trusted = isTrusted(this.settings, repo.homes) || (await this.allowed?.(repo)) === true;
+    // The repository's own tools, nearest first. From the file's folder up: in a workspace of
+    // packages a server may be installed in the package the file is in. Then the same folders of
+    // the main checkout: a new worktree often has nothing installed yet, and it is the same
+    // repository, covered by the same answer.
+    const bins = [
+      ...ownToolFolders(repo.root, fileDir),
+      ...(repo.main && repo.main !== repo.root ? ownToolFolders(repo.main, join(repo.main, relative(repo.root, fileDir))) : []),
+    ];
     const found = await findCommands(spec.commands, { pathVar: env.PATH, projectBins: trusted ? bins : [] });
     const names = [...new Set(spec.commands.map((c) => basename(c[0]!)))];
     const file = tildePath(this.settings.file);
     if (!found.length) {
       const local = trusted ? [] : await findCommands(spec.commands, { pathVar: undefined, projectBins: bins });
-      const hint = local.length
-        ? ` This project has ${basename(local[0]!.bin)} among its own installed tools, which are run only for repositories listed under trust in the [lsp] part of ${file}.`
+      const own = local[0] ? basename(local[0].bin) : undefined;
+      const hint = own
+        ? ` This repository has its own ${own} installed, which is not run until you allow this repository's own tools: in Lookups in the review, or with the trust command.`
         : ` Install ${names.length > 1 ? 'one of them' : 'it'}, or give a full path as command under [lsp.servers.${spec.name}] in ${file}.`;
-      throw this.refuse(key, spec, folder, 'missing', `${names.join(' and ')} ${names.length > 1 ? 'were' : 'was'} not found on the PATH.${hint}${environment.note ? ` (${environment.note})` : ''}`, MISSING_RETRY_MS);
+      throw this.refuse(key, spec, folder, 'missing', `${names.join(' and ')} ${names.length > 1 ? 'were' : 'was'} not found on the PATH.${hint}${environment.note ? ` (${environment.note})` : ''}`, MISSING_RETRY_MS, own);
     }
     const failures: string[] = [];
     for (const command of found) {
@@ -333,7 +370,7 @@ export class Broker {
     }
     for (const start of this.starting.values()) out.push({ name: start.name, folder: start.folder, state: 'starting' });
     // Shown until the server is asked for again and starts: the reason does not go away on its own.
-    for (const refusal of this.refused.values()) out.push({ name: refusal.name, folder: refusal.folder, state: refusal.kind, note: refusal.reason });
+    for (const refusal of this.refused.values()) out.push({ name: refusal.name, folder: refusal.folder, state: refusal.kind, note: refusal.reason, ...(refusal.own ? { own: refusal.own } : {}) });
     return out;
   }
 

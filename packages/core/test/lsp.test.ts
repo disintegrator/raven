@@ -2,7 +2,7 @@
 // to the next command, staying up when a server does not, the memory budget, and what a repository
 // can and cannot decide about what runs.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -12,8 +12,9 @@ import { defaultSettings, type ServerSpec, type Settings } from '../src/config/c
 import { ask, hoverOf, outsidePlace, places } from '../src/lsp/ask.ts';
 import { Broker, Unavailable } from '../src/lsp/broker.ts';
 import { treeMemory } from '../src/lsp/guard.ts';
-import { findCommands, projectBins, projectEnvironment, projectRoot, which } from '../src/lsp/resolve.ts';
+import { findCommands, ownToolFolders, projectEnvironment, projectRoot, which } from '../src/lsp/resolve.ts';
 import { Connection } from '../src/lsp/rpc.ts';
+import { TrustStore } from '../src/lsp/trust.ts';
 import { fixture } from './fixture.ts';
 
 const FAKE = fileURLToPath(new URL('./fake-lsp.mjs', import.meta.url));
@@ -309,28 +310,113 @@ test('a program is looked for on the PATH, and never in a folder the PATH names 
   }
 });
 
-test("a project's own installed tools are run only for a trusted repository", async () => {
+/** Puts a language server among a folder's own installed tools, as a package manager would. */
+function installOwn(dir: string, name = 'project-lsp', folder = join('node_modules', '.bin')) {
+  mkdirSync(join(dir, folder), { recursive: true });
+  writeFileSync(join(dir, folder, name), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}"\n`);
+  chmodSync(join(dir, folder, name), 0o755);
+  return join(dir, folder, name);
+}
+
+test("a repository's own installed tools are run only once the person allows them", async () => {
   const { repo, place } = project();
-  const bins = join(repo.dir, 'node_modules', '.bin');
-  mkdirSync(bins, { recursive: true });
-  writeFileSync(join(bins, 'project-lsp'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}"\n`);
-  chmodSync(join(bins, 'project-lsp'), 0o755);
-  assert.deepEqual(projectBins(repo.dir, join(repo.dir, 'a', 'b')).map((p) => p.slice(repo.dir.length)), ['/a/b/node_modules/.bin', '/a/node_modules/.bin', '/node_modules/.bin']);
-  const found = await findCommands([['project-lsp', '--stdio'], ['./node_modules/.bin/project-lsp'], ['/nonexistent/x']], { pathVar: '/usr/bin', projectBins: [bins] });
-  assert.deepEqual(found.map((f) => [f.from, f.bin, f.args]), [['project', join(bins, 'project-lsp'), ['--stdio']]]);
+  const bin = installOwn(repo.dir);
+  // Looked for from a folder up to the repository's root, and never above it.
+  assert.deepEqual(ownToolFolders(repo.dir, join(repo.dir, 'a', 'b')).map((p) => p.slice(repo.dir.length)), [
+    '/a/b/node_modules/.bin', '/a/b/.venv/bin', '/a/b/venv/bin', '/a/node_modules/.bin', '/a/.venv/bin', '/a/venv/bin', '/node_modules/.bin', '/.venv/bin', '/venv/bin',
+  ]);
+  assert.deepEqual(ownToolFolders(repo.dir, '/somewhere/else').map((p) => p.slice(repo.dir.length)), ['/node_modules/.bin', '/.venv/bin', '/venv/bin']);
+  const found = await findCommands([['project-lsp', '--stdio'], ['./node_modules/.bin/project-lsp'], ['/nonexistent/x']], { pathVar: '/usr/bin', projectBins: [join(repo.dir, 'node_modules', '.bin')] });
+  assert.deepEqual(found.map((f) => [f.from, f.bin, f.args]), [['project', bin, ['--stdio']]]);
 
   const row = [{ name: 'go', commands: [['project-lsp']] }];
-  const untrusted = broker(settings(row), { env: { PATH: '/usr/bin:/bin' } });
-  await assert.rejects(untrusted.acquire(place, 'shape.go'), (err: Error) => {
-    assert.match(err.message, /project-lsp was not found on the PATH/);
-    assert.match(err.message, /This project has project-lsp among its own installed tools, which are run only for repositories listed under trust/);
+  let allowed = false;
+  const b = broker(settings(row), { env: { PATH: '/usr/bin:/bin' }, allowed: async (asked) => asked.id === 'the-repository' && allowed });
+  const here = { ...place, id: 'the-repository' };
+  // Not allowed: the server is not started, and the refusal says a click would change that.
+  await assert.rejects(b.acquire(here, 'shape.go'), (err: Error) => {
+    assert.ok(err instanceof Unavailable);
+    assert.equal(err.own, 'project-lsp');
+    assert.match(err.message, /project-lsp was not found on the PATH\. This repository has its own project-lsp installed, which is not run until you allow this repository's own tools/);
     return true;
   });
-  // Listed by the person, through a folder above the main checkout: a worktree elsewhere counts too.
-  const trusted = broker(settings(row, { trust: [join(repo.dir, '..')] }), { env: { PATH: '/usr/bin:/bin' } });
-  const { session } = await trusted.acquire({ root: repo.dir, homes: ['/somewhere/else', repo.dir] }, 'shape.go');
+  assert.deepEqual(b.status().map((s) => [s.state, s.own]), [['missing', 'project-lsp']]);
+  // Asked again before the answer changes: still refused, still saying what would help.
+  await assert.rejects(b.acquire(here, 'shape.go'), (err: Error) => err instanceof Unavailable && err.own === 'project-lsp');
+
+  // The person allows it. The refusal is dropped, so the very next lookup starts the server.
+  allowed = true;
+  await b.reconsider(repo.dir, true);
+  const { session } = await b.acquire(here, 'shape.go');
   assert.equal(session.command.from, 'project');
   assert.equal(session.product, 'fake-lsp 1.0');
+  // The refusal is gone from the status: the server is up (still counted as loading in its first seconds).
+  assert.deepEqual(b.status().map((s) => [s.state === 'missing', s.own]), [[false, undefined]]);
+  // Another repository is not covered by that answer.
+  const other = project();
+  installOwn(other.repo.dir);
+  await assert.rejects(b.acquire({ ...other.place, id: 'another-repository' }, 'shape.go'), (err: Error) => err instanceof Unavailable && err.own === 'project-lsp');
+
+  // The person stops allowing it: the server that came from the repository's tools is stopped.
+  allowed = false;
+  await b.reconsider(repo.dir, false);
+  assert.equal(session.running, false);
+  assert.match(session.ended!, /own tools are no longer allowed/);
+  await assert.rejects(b.acquire(here, 'shape.go'), (err: Error) => err instanceof Unavailable && err.own === 'project-lsp');
+});
+
+test('a folder listed under trust in the settings allows every repository in it', async () => {
+  const { repo, place } = project();
+  installOwn(repo.dir);
+  const row = [{ name: 'go', commands: [['project-lsp']] }];
+  // Listed through a folder above the main checkout: a worktree elsewhere counts too.
+  const b = broker(settings(row, { trust: [join(repo.dir, '..')] }), { env: { PATH: '/usr/bin:/bin' } });
+  const { session } = await b.acquire({ root: repo.dir, homes: ['/somewhere/else', repo.dir] }, 'shape.go');
+  assert.equal(session.command.from, 'project');
+  const none = broker(settings(row), { env: { PATH: '/usr/bin:/bin' } });
+  await assert.rejects(none.acquire(place, 'shape.go'), Unavailable);
+});
+
+test('a worktree with nothing installed uses the tools of the main checkout, and a virtual environment counts', async () => {
+  const { repo } = project();
+  // The main checkout has the server, in a package of a workspace; a new worktree has no node_modules at all.
+  repo.commit('a package', { 'web/app/view.go': 'package app\n\nfunc view() int { return Measure(nil) }\n' });
+  installOwn(join(repo.dir, 'web'));
+  const tree = join(realpathSync(scratch()), 'fresh-worktree');
+  repo.git('worktree', 'add', '--quiet', '--detach', tree);
+  const row = [{ name: 'go', commands: [['project-lsp']] }];
+  const b = broker(settings(row), { env: { PATH: '/usr/bin:/bin' }, allowed: async () => true });
+  const { session } = await b.acquire({ root: tree, homes: [tree, repo.dir], id: 'r', main: repo.dir }, 'web/app/view.go');
+  assert.equal(session.command.bin, join(repo.dir, 'web', 'node_modules', '.bin', 'project-lsp'), 'found beside the same folder of the main checkout');
+  assert.equal(session.folder, tree, 'and it serves the worktree');
+  // The worktree's own copy, once it has one, comes first.
+  const own = installOwn(join(tree, 'web', 'app'), 'project-lsp', join('.venv', 'bin'));
+  await b.reconsider(tree, false);
+  assert.equal(session.running, false);
+  assert.equal((await b.acquire({ root: tree, homes: [tree, repo.dir], id: 'r', main: repo.dir }, 'web/app/view.go')).session.command.bin, own);
+});
+
+test('answers about repositories are kept in a file, and one answer covers a repository', async () => {
+  const file = join(scratch(), 'state', 'trusted.json');
+  const store = new TrustStore(file);
+  assert.equal(await store.has('/code/gram/.git'), false);
+  assert.deepEqual(await store.list(), []);
+  await Promise.all([store.allow('/code/gram/.git', '/code/gram'), store.allow('/code/other/.git', '/code/other')]);
+  assert.equal(await store.has('/code/gram/.git'), true);
+  // Another process reads the same answers: the command line and a host share them.
+  const second = new TrustStore(file);
+  assert.deepEqual((await second.list()).map((r) => [r.id, r.root]), [['/code/gram/.git', '/code/gram'], ['/code/other/.git', '/code/other']]);
+  const first = (await second.list())[0]!.at;
+  await second.allow('/code/gram/.git', '/code/gram');
+  assert.equal((await second.list())[0]!.at, first, 'allowing again changes nothing');
+  await second.revoke('/code/gram/.git');
+  assert.equal(await store.has('/code/gram/.git'), false, 'the first sees what the second changed');
+  assert.equal(await store.has('/code/other/.git'), true);
+  // A file that cannot be read allows nothing, and the next answer replaces it.
+  writeFileSync(file, '{ not json');
+  assert.equal(await store.has('/code/other/.git'), false);
+  await store.allow('/code/x/.git', '/code/x');
+  assert.deepEqual((await new TrustStore(file).list()).map((r) => r.id), ['/code/x/.git']);
 });
 
 test("a project's environment comes from mise when mise gives it, and from this process when it does not", async () => {

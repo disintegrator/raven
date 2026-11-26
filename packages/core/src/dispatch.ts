@@ -24,6 +24,7 @@ export function handlers(engine: ReviewEngine): Handlers {
     'nav.lookup': ({ changeSetId, name, from }) => engine.lookup(changeSetId, name, from),
     'nav.precise': ({ changeSetId, name, from, wait }) => engine.precise(changeSetId, name, from, wait),
     'lsp.status': ({ changeSetId, start }) => engine.lspStatus(changeSetId, start),
+    'lsp.trust': ({ changeSetId, allowed }) => engine.setTrust(changeSetId, allowed),
     'feedback.preview': ({ changeSetId }) => engine.feedback(changeSetId),
     'history.blame': ({ changeSetId, path }) => engine.blame(changeSetId, path),
     'history.lines': ({ changeSetId, path, start, end }) => engine.lineHistory(changeSetId, path, start, end),

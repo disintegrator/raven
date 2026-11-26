@@ -20,6 +20,9 @@ Commands
   servers [--start]          The language servers this change needs and how each stands; --start starts
                              them and waits until they have read the project
   config                     The settings file, what is wrong in it, and the servers it sets up
+  trust [--revoke] [--list]  Allow this repository's own installed tools to be run: a language server
+                             in its node_modules or virtual environment. One answer covers every
+                             worktree of the repository. --revoke takes it back; --list shows all
 
 Options
   --dir <path>     Repository directory (default: current directory)
@@ -43,6 +46,8 @@ const { values, positionals } = parseArgs({
     title: { type: 'string' },
     approx: { type: 'boolean', default: false },
     start: { type: 'boolean', default: false },
+    revoke: { type: 'boolean', default: false },
+    list: { type: 'boolean', default: false },
     timeout: { type: 'string', default: '300' },
     help: { type: 'boolean', short: 'h', default: false },
   },
@@ -146,6 +151,10 @@ function serversText(s: LspStatus): string {
     for (const x of s.servers) if (x.note) lines.push(`  ${x.name}: ${x.note}`);
   }
   lines.push(`Memory: ${formatBytes(s.used)} in use${s.budget ? ` of ${formatBytes(s.budget)} allowed` : ', no limit set'}`);
+  const offered = [...new Set(s.servers.map((x) => x.own).filter(Boolean))];
+  lines.push(s.trust.allowed
+    ? `This repository's own tools: allowed${s.trust.by === 'settings' ? ' by trust in the settings' : `, for every worktree of ${s.trust.repository}`}`
+    : `This repository's own tools: not allowed${offered.length ? `. It has its own ${offered.join(' and ')}: run "raven trust" here to allow it` : ''}`);
   return lines.join('\n');
 }
 
@@ -242,6 +251,18 @@ async function main() {
           status = await engine.lspStatus(s.id);
         }
         return values.json ? print(status) : console.log(serversText(status));
+      }
+      case 'trust': {
+        if (values.list) {
+          const all = await engine.allowedRepositories();
+          if (values.json) return print(all);
+          return console.log(all.length ? table([['REPOSITORY', 'ALLOWED'], ...all.map((r) => [r.repository, r.at.slice(0, 10)])]) : "No repository's own tools are allowed.");
+        }
+        const { repository } = await engine.allowOwnTools(values.dir!, !values.revoke);
+        if (values.json) return print({ repository, allowed: !values.revoke });
+        return console.log(values.revoke
+          ? `${repository}: its own installed tools are no longer run.`
+          : `${repository}: its own installed tools may now be run, in every worktree of it. A language server in its node_modules or virtual environment is used when none is on the PATH. Take this back with "raven trust --revoke".`);
       }
       case 'config': {
         const settings = await loadSettings();

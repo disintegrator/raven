@@ -314,6 +314,11 @@ export const PreciseAnswer = z.object({
   server: z.string().optional(),
   /** pending: what the server says it is doing. unavailable: why, as a sentence for the reviewer. */
   note: z.string().optional(),
+  /**
+   * unavailable, and only because the server is one of the repository's own installed tools, which
+   * have not been allowed: the program's name ("tsc"). Allowing them (lsp.trust) makes the lookup work.
+   */
+  own: z.string().optional(),
 });
 export type PreciseAnswer = z.infer<typeof PreciseAnswer>;
 
@@ -341,6 +346,8 @@ export const LspServer = z.object({
   note: z.string().optional(),
   /** The tool that gave it the project's own tool versions and variables, when one did: "mise". */
   environment: z.string().optional(),
+  /** For a missing server: the program found among the repository's own installed tools, which are not allowed. */
+  own: z.string().optional(),
 });
 export type LspServer = z.infer<typeof LspServer>;
 
@@ -354,6 +361,17 @@ export const LspStatus = z.object({
   used: z.number(),
   /** The settings file, whether it exists, and mistakes found in it. */
   settings: z.object({ file: z.string(), exists: z.boolean(), problems: z.array(z.string()) }),
+  /**
+   * May this repository's own installed tools be run (a language server in node_modules or a virtual
+   * environment)? The answer is for the repository: it holds in every worktree of it.
+   */
+  trust: z.object({
+    allowed: z.boolean(),
+    /** choice: the person allowed it, in a review or from the command line. settings: a folder under lsp.trust covers it. */
+    by: z.enum(['choice', 'settings']).optional(),
+    /** The repository the answer is for: its main checkout. */
+    repository: z.string(),
+  }),
 });
 export type LspStatus = z.infer<typeof LspStatus>;
 

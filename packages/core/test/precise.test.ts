@@ -210,6 +210,61 @@ test('status lists the servers a change needs, and starting them loads the proje
   assert.match(opened[0]!.uri!, /\/(square|report)\.go$/);
 });
 
+test("the person's answer about a repository's own tools starts its server, and is kept for the repository", async () => {
+  const repo = project();
+  const { chmodSync, mkdirSync } = await import('node:fs');
+  mkdirSync(join(repo.dir, 'node_modules', '.bin'), { recursive: true });
+  writeFileSync(join(repo.dir, 'node_modules', '.bin', 'own-lsp'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}"\n`);
+  chmodSync(join(repo.dir, 'node_modules', '.bin', 'own-lsp'), 0o755);
+  repo.write({ '.gitignore': 'node_modules\n' });
+  repo.commit('ignore');
+  const state = scratch();
+  const make = () => {
+    const s = settings({}, {}, { commands: [['own-lsp']] });
+    const e = new ReviewEngine({ stateRoot: state, settings: s, lsp: { tickMs: 3_600_000, env: { PATH: '/usr/bin:/bin' } } });
+    engines.push(e);
+    return e;
+  };
+  const e = make();
+  const set = await e.open({ dir: repo.dir, base: 'base', head: 'HEAD' });
+  const from = { path: 'square.go', ...at(SQUARE, 'Measure') };
+  const refused = await e.precise(set.id, 'Measure', from, 10_000);
+  assert.deepEqual([refused.status, refused.own], ['unavailable', 'own-lsp']);
+  assert.match(refused.note!, /This repository has its own own-lsp installed, which is not run until you allow/);
+  const before = await e.lspStatus(set.id);
+  assert.deepEqual(before.servers.map((s) => [s.state, s.own]), [['missing', 'own-lsp']]);
+  assert.deepEqual([before.trust.allowed, before.trust.by], [false, undefined]);
+  assert.ok(before.trust.repository.endsWith(repo.dir.split('/').pop()!));
+  assert.deepEqual(await e.allowedRepositories(), []);
+
+  // Allowed: the server starts, and the lookup that was refused is answered.
+  const after = await e.setTrust(set.id, true);
+  assert.deepEqual([after.trust.allowed, after.trust.by], [true, 'choice']);
+  const answer = await e.precise(set.id, 'Measure', from, 10_000);
+  assert.equal(answer.status, 'ready', answer.note);
+  assert.equal(answer.result!.definitions[0]!.path, 'shape.go');
+  assert.equal((await e.allowedRepositories()).length, 1);
+
+  // A worktree of the same repository, made later and somewhere else, is covered by the same answer:
+  // another engine (as after a restart) reads it from the state folder.
+  const { realpathSync } = await import('node:fs');
+  const tree = join(realpathSync(scratch()), 'later-worktree');
+  repo.git('worktree', 'add', '--quiet', '--detach', tree);
+  const again = make();
+  const there = await again.open({ dir: tree, base: 'base', head: 'HEAD' });
+  assert.deepEqual([(await again.lspStatus(there.id)).trust.allowed, (await again.lspStatus(there.id)).trust.by], [true, 'choice']);
+  // It has no node_modules of its own, so the main checkout's server serves it.
+  const elsewhere = await again.precise(there.id, 'Measure', from, 10_000);
+  assert.equal(elsewhere.status, 'ready', elsewhere.note);
+
+  // No longer allowed: the server stops, and lookups say what would bring it back.
+  const stopped = await e.setTrust(set.id, false);
+  assert.equal(stopped.trust.allowed, false);
+  const back = await e.precise(set.id, 'Measure', from, 10_000);
+  assert.deepEqual([back.status, back.own], ['unavailable', 'own-lsp']);
+  assert.equal((await again.lspStatus(there.id)).trust.allowed, false, 'for every worktree');
+});
+
 test('the settings file is read again when it changes, and servers restart under the new settings', async () => {
   const repo = project();
   const file = join(scratch(), 'config.toml');

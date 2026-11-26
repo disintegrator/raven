@@ -3,12 +3,12 @@
 // answer shows at once, the server's answer takes its place, and the header and its sheet say how the
 // servers stand. Needs Chrome (RAVEN_TEST_CHROME, default /usr/bin/google-chrome).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { defaultSettings, type Settings } from '@raven/core';
+import { defaultSettings, type EngineOptions, type Settings } from '@raven/core';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { fixture, type Fixture } from '../../core/test/fixture.ts';
 
@@ -26,13 +26,13 @@ let repo: Fixture;
 let browser: Browser | undefined;
 const servers: Array<{ url: string; close(): Promise<void> }> = [];
 
-/** A review of the fixture served with the given server settings, open in a new page. */
-async function open(env: Record<string, string>, change: (s: Settings) => void = () => {}): Promise<Page> {
+/** A review of the fixture (or another repository) served with the given server settings, open in a new page. */
+async function open(env: Record<string, string>, change: (s: Settings) => void = () => {}, dir = repo.dir, engine: EngineOptions = {}): Promise<Page> {
   const { serve } = await import('../src/serve.ts');
   const settings = defaultSettings(join(scratch, 'config.toml'));
   settings.lsp = { ...settings.lsp, environment: 'none', servers: [{ name: 'go', languages: ['go'], roots: ['go.mod'], commands: [[process.execPath, FAKE]], env, source: 'settings' }] };
   change(settings);
-  const server = await serve({ dir: repo.dir, base: 'base', head: 'HEAD', port: 0, host: '127.0.0.1', engine: { settings, gh: async () => { throw new Error('offline'); } } });
+  const server = await serve({ dir, base: 'base', head: 'HEAD', port: 0, host: '127.0.0.1', engine: { ...engine, settings, gh: async () => { throw new Error('offline'); } } });
   servers.push(server);
   const page = await browser!.newPage({ viewport: { width: 1500, height: 950 } });
   page.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));
@@ -137,5 +137,58 @@ test('with no server to ask, the pane says why and keeps the text-search answer'
   await page.waitForSelector('.sheet .srv .why');
   assert.equal(await page.textContent('.sheet .srv tr:nth-child(2) td:nth-child(3)'), 'not installed');
   await shot(page, 'lookups-6-missing');
+  await page.close();
+});
+
+test("a repository's own server is offered where it matters, and one answer turns lookups precise", { skip }, async () => {
+  // A repository whose dependencies installed a language server; none is on the PATH.
+  const own = fixture();
+  own.commit('first', { 'go.mod': 'module example.test/app\n', 'shape.go': SHAPE, 'square.go': 'package app\n\ntype Square struct{ side int }\n', '.gitignore': 'node_modules\n' });
+  own.git('branch', 'base');
+  own.commit('second', { 'square.go': SQUARE });
+  mkdirSync(join(own.dir, 'node_modules', '.bin'), { recursive: true });
+  writeFileSync(join(own.dir, 'node_modules', '.bin', 'own-lsp'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}"\n`);
+  chmodSync(join(own.dir, 'node_modules', '.bin', 'own-lsp'), 0o755);
+  const page = await open({}, (s) => { s.lsp.servers[0]!.commands = [['own-lsp']]; }, own.dir, { lsp: { env: { PATH: '/usr/bin:/bin' } } });
+  const header = (re: RegExp) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('.btn.lk')?.textContent ?? ''), re.source, { timeout: 15_000 });
+
+  await page.click('.p-home .id[data-name="Measure"]');
+  const pane = page.locator('.pane.trip:has(.sy-name:text-is("Measure"))');
+  // Not run, not asked about in a dialog: the pane keeps its text-search answer and says what would help.
+  await pane.locator('.box.info button').waitFor({ timeout: 10_000 });
+  assert.equal((await pane.locator('.sy-tags .tag').allTextContents())[0], 'approximate: text search');
+  assert.match((await pane.locator('.box.info').textContent())!, /This repository has its own own-lsp installed, which is not run until you allow this repository's own tools/);
+  await header(/text search/);
+  assert.match((await page.getAttribute('.btn.lk .tag', 'title'))!, /has its own own-lsp, which is not run until you allow it here/);
+
+  // The way from the pane to the question.
+  await pane.locator('.box.info button', { hasText: 'Decide in Lookups' }).click();
+  const ask = page.locator('.sheet .box.ask');
+  await ask.waitFor();
+  const asked = (await ask.textContent())!;
+  assert.match(asked, /This repository has its own own-lsp, and it has not been run\./);
+  assert.match(asked, /a pull request can change which one gets installed/);
+  assert.match(asked, /it holds in every worktree of .*, and is kept on this machine/);
+  await shot(page, 'lookups-7-ask');
+
+  // One answer: the server starts, the sheet says so, and the pane that was refused is answered.
+  await ask.locator('button', { hasText: "Allow this repository's tools" }).click();
+  await page.locator('.sheet button', { hasText: 'Stop allowing' }).waitFor({ timeout: 10_000 });
+  assert.match((await page.textContent('.sheet'))!, /Allowed, in every worktree of /);
+  assert.equal(await page.locator('.sheet .box.ask').count(), 0);
+  await page.locator('.sheet .srv .tag.good').waitFor({ timeout: 15_000 });
+  await shot(page, 'lookups-8-allowed');
+  await page.keyboard.press('Escape');
+  await pane.locator('.sy-tags .tag.good').waitFor({ timeout: 15_000 });
+  assert.equal((await pane.locator('.sy-tags .tag').allTextContents())[0], 'precise: fake-lsp 1.0');
+  await header(/precise/);
+
+  // Taken back: the server stops, and the pane is back to the text search and the offer.
+  await page.click('.btn.lk');
+  await page.locator('.sheet button', { hasText: 'Stop allowing' }).click();
+  await page.locator('.sheet .box.ask').waitFor({ timeout: 10_000 });
+  await page.keyboard.press('Escape');
+  await pane.locator('.box.info button').waitFor({ timeout: 15_000 });
+  assert.equal((await pane.locator('.sy-tags .tag').allTextContents())[0], 'approximate: text search');
   await page.close();
 });

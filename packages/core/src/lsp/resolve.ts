@@ -76,7 +76,7 @@ export interface FoundCommand {
 
 export interface CommandSearch {
   pathVar: string | undefined;
-  /** The project's own tool folders (node_modules/.bin), nearest first. Empty unless the repository is trusted. */
+  /** The repository's own tool folders (ownToolFolders), nearest first. Empty unless its own tools are allowed. */
   projectBins: string[];
 }
 
@@ -104,9 +104,16 @@ export async function findCommands(candidates: string[][], search: CommandSearch
   return found;
 }
 
-/** node_modules/.bin folders from the project folder up to the repository root, nearest first. */
-export function projectBins(repoRoot: string, projectFolder: string): string[] {
-  return ancestors(repoRoot, projectFolder).map((dir) => join(dir, 'node_modules', '.bin'));
+/** Where a repository's dependencies put programs: what a package manager installs, and a Python virtual environment. */
+const OWN_TOOL_FOLDERS = [['node_modules', '.bin'], ['.venv', 'bin'], ['venv', 'bin']];
+
+/**
+ * The folders a repository's own installed tools are in, from a folder up to the repository root,
+ * nearest first. Never above the repository: allowing a repository's tools says nothing about the
+ * folders it happens to be inside.
+ */
+export function ownToolFolders(repoRoot: string, from: string): string[] {
+  return ancestors(repoRoot, from).flatMap((dir) => OWN_TOOL_FOLDERS.map((parts) => join(dir, ...parts)));
 }
 
 export interface ProjectEnvironment {

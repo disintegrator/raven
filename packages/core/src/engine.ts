@@ -8,7 +8,7 @@ import type {
   BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer, LspStatus,
   NavResult, PreciseAnswer, PullRequestInfo, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
 } from '@raven/protocol';
-import { loadSettings, type Settings } from './config/config.ts';
+import { isTrusted, loadSettings, type Settings } from './config/config.ts';
 import { tildePath } from './config/paths.ts';
 import { feedbackMarkdown } from './feedback/markdown.ts';
 import { baseOptions } from './git/bases.ts';
@@ -21,11 +21,12 @@ import { defaultBaseRef, openRepo, resolveCommit, treeOf, type Repo } from './gi
 import { ask } from './lsp/ask.ts';
 import { Broker, Unavailable, type BrokerOptions, type RepoPlace } from './lsp/broker.ts';
 import type { Session } from './lsp/session.ts';
+import { TrustStore } from './lsp/trust.ts';
 import { approxLookup, type LookupContext } from './nav/approx.ts';
 import { assemblePrecise } from './nav/precise.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
 import { projectIndex, type ProjectIndex } from './nav/project.ts';
-import { ReviewStore } from './review/store.ts';
+import { ReviewStore, stateRoot } from './review/store.ts';
 import { buildSegments } from './segments/build.ts';
 import { AttrEvaluator, parseAttributesLine, SCOPE_ORDER, toRule } from './triage/attrs.ts';
 import { classify, languageOf } from './triage/classify.ts';
@@ -69,6 +70,9 @@ const PREWARM_SERVERS = 3;
 /** The names the protocol gives languages, where they differ from this tool's. */
 const LSP_LANGUAGE_ID: Record<string, string> = { tsx: 'typescriptreact', jsx: 'javascriptreact', shell: 'shellscript' };
 
+/** The file the person's answers about repositories' own tools are kept in, inside the state folder. */
+const TRUST_FILE = 'trusted.json';
+
 interface PreciseEntry {
   promise: Promise<void>;
   result?: NavResult;
@@ -109,12 +113,14 @@ export class ReviewEngine {
   private readonly homes = new Map<string, Promise<GitHubHome | undefined>>();
   private readonly pulls: PullRequests;
   private readonly options: EngineOptions;
+  private readonly trust: TrustStore;
   private servers: { broker: Broker; settings: Settings; stamp: string; checked: number } | undefined;
   private loadingServers: Promise<{ broker: Broker; settings: Settings }> | undefined;
 
   constructor(options: EngineOptions = {}) {
     this.options = options;
     this.pulls = new PullRequests(options.cacheRoot, options.gh);
+    this.trust = new TrustStore(join(options.stateRoot ?? stateRoot(), TRUST_FILE));
   }
 
   private evaluator(repo: Repo): AttrEvaluator {
@@ -349,8 +355,10 @@ export class ReviewEngine {
     if (current && (this.options.settings || now - current.checked < SETTINGS_CHECK_MS)) return current;
     return (this.loadingServers ??= (async () => {
       try {
+        // The broker asks, each time it starts a server, whether the repository's own tools are allowed.
+        const options: BrokerOptions = { ...this.options.lsp, allowed: async (repo) => repo.id !== undefined && this.trust.has(repo.id) };
         if (this.options.settings) {
-          this.servers = { broker: new Broker(this.options.settings, this.options.lsp), settings: this.options.settings, stamp: '', checked: now };
+          this.servers = { broker: new Broker(this.options.settings, options), settings: this.options.settings, stamp: '', checked: now };
           return this.servers;
         }
         const peek = current?.settings.file;
@@ -360,7 +368,7 @@ export class ReviewEngine {
           return current;
         }
         const settings = await loadSettings();
-        const next = { broker: current?.broker ?? new Broker(settings, this.options.lsp), settings, stamp: await stamp(settings.file), checked: now };
+        const next = { broker: current?.broker ?? new Broker(settings, options), settings, stamp: await stamp(settings.file), checked: now };
         if (current) await current.broker.configure(settings);
         this.servers = next;
         return next;
@@ -370,10 +378,45 @@ export class ReviewEngine {
     })());
   }
 
-  /** Where a repository lives, for the broker: its worktree, and its main checkout for the trust list. */
+  /**
+   * Where a repository lives, for the broker: the worktree under review, the main checkout when that
+   * is another folder, and the git directory all its worktrees share, which is what it is known by.
+   */
   private place(repo: Repo): RepoPlace {
-    const main = basename(repo.commonDir) === '.git' ? dirname(repo.commonDir) : repo.commonDir;
-    return { root: repo.root, homes: [...new Set([repo.root, main])] };
+    // A bare repository has worktrees and no main checkout.
+    const main = basename(repo.commonDir) === '.git' ? dirname(repo.commonDir) : undefined;
+    return { root: repo.root, homes: [...new Set([repo.root, main ?? repo.commonDir])], id: repo.commonDir, ...(main && main !== repo.root ? { main } : {}) };
+  }
+
+  /**
+   * Allows a repository's own installed tools to be run, or stops allowing them. Kept for the
+   * repository, so it holds in every worktree of it. Returns the repository's main checkout.
+   */
+  async allowOwnTools(dir: string, allowed: boolean): Promise<{ repository: string }> {
+    const repo = await openRepo(dir);
+    const place = this.place(repo);
+    const repository = place.main ?? place.root;
+    if (allowed) await this.trust.allow(repo.commonDir, repository);
+    else await this.trust.revoke(repo.commonDir);
+    // Every worktree of the repository that has servers here is looked at again.
+    const { broker } = await this.lsp();
+    const roots = new Set([repo.root, ...[...this.sets.values()].filter((s) => s.repo.commonDir === repo.commonDir).map((s) => s.repo.root)]);
+    await Promise.all([...roots].map((root) => broker.reconsider(root, allowed)));
+    return { repository: tildePath(repository) };
+  }
+
+  /** The repositories whose own tools the person has allowed. */
+  async allowedRepositories(): Promise<Array<{ repository: string; at: string }>> {
+    return (await this.trust.list()).map((r) => ({ repository: tildePath(r.root), at: r.at }));
+  }
+
+  /** The person's answer for the repository under review; then how its servers stand, started anew. */
+  async setTrust(changeSetId: string, allowed: boolean): Promise<LspStatus> {
+    const set = this.get(changeSetId);
+    await this.allowOwnTools(set.repo.root, allowed);
+    // Answers that said "not allowed" are asked again.
+    set.precise?.clear();
+    return this.lspStatus(changeSetId, true);
   }
 
   /**
@@ -422,7 +465,7 @@ export class ReviewEngine {
       entries.delete(key);
       const err = entry.error;
       const note = err instanceof Unavailable ? err.message : `The language server could not answer: ${err instanceof Error ? err.message : String(err)}`;
-      return { status: 'unavailable', note, ...server };
+      return { status: 'unavailable', note, ...server, ...(err instanceof Unavailable && err.own ? { own: err.own } : {}) };
     }
     const doing = entry.session ? entry.session.busy() : 'Starting';
     return { status: 'pending', ...server, ...(doing ? { note: doing } : {}) };
@@ -512,6 +555,7 @@ export class ReviewEngine {
           ...(row.memory ? { memory: row.memory } : {}),
           ...(row.note ? { note: row.note } : {}),
           ...(row.environment ? { environment: row.environment } : {}),
+          ...(row.own ? { own: row.own } : {}),
         });
       }
     }
@@ -522,7 +566,16 @@ export class ReviewEngine {
       budget: settings.lsp.memoryBytes,
       used: live.reduce((n, s) => n + (s.memory ?? 0), 0),
       settings: { file: tildePath(settings.file), exists: settings.exists, problems: settings.problems },
+      trust: await this.trustOf(set.repo, settings),
     };
+  }
+
+  /** Whether the repository's own tools may be run, and on whose word. */
+  private async trustOf(repo: Repo, settings: Settings): Promise<LspStatus['trust']> {
+    const place = this.place(repo);
+    const repository = tildePath(place.main ?? place.root);
+    if (isTrusted(settings, place.homes)) return { allowed: true, by: 'settings', repository };
+    return (await this.trust.has(repo.commonDir)) ? { allowed: true, by: 'choice', repository } : { allowed: false, repository };
   }
 
   /** Starts the server for a file and gives it the file, which is what makes a server load the project. */

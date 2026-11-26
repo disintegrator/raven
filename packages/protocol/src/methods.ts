@@ -87,6 +87,12 @@ export const methods = {
    * servers for the change's languages are started, so the first lookup does not wait for them.
    */
   'lsp.status': { input: z.object({ changeSetId: z.string(), start: z.boolean().optional() }), output: LspStatus },
+  /**
+   * Allows the repository's own installed tools to be run, or stops allowing them. The answer is the
+   * person's: a host calls this only when they say so. It is kept for the repository, on this
+   * machine, and holds in every worktree of it.
+   */
+  'lsp.trust': { input: z.object({ changeSetId: z.string(), allowed: z.boolean() }), output: LspStatus },
   /** Which commit last changed each line of a changed file, at the merge base (the old side of the diff). */
   'history.blame': { input: z.object({ changeSetId: z.string(), path: z.string() }), output: FileBlame },
   /** The commits that shaped lines start to end of a file at the merge base, newest first. */

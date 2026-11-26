@@ -236,6 +236,10 @@ export const STYLE = `
 .raven-root .eg{margin:6px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--s1);font:12px/1.5 var(--mono);overflow:auto;white-space:pre}
 .raven-root ul.plain{margin:4px 0 0;padding-left:18px}
 .raven-root .small{font-size:12px;line-height:1.5}
+.raven-root .box.ask p{margin:0 0 6px}
+.raven-root .box.ask .btn{margin-top:4px}
+.raven-root .box .btn.sm{margin-top:6px}
+.raven-root .sheet p+.btn{margin-top:4px}
 .raven-root .sheet details summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--fg2);padding:8px 0 2px}
 .raven-root .sec{padding:2px 14px 10px}
 .raven-root .sec>h3{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:650;margin:12px 0 6px;padding-top:10px;border-top:1px solid var(--line)}

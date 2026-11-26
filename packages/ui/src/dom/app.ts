@@ -32,7 +32,7 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const QUALIFIER = /([A-Za-z_$][\w$]*)\s*\??\.\s*$/;
 type SymbolTarget = Extract<PaneTarget, { kind: 'symbol' }>;
 /** Where a symbol pane stands with the precise answer: being asked for, arrived, or not coming (note says why). */
-type Asking = { state: 'asking' } | { state: 'done' } | { state: 'none'; note?: string };
+type Asking = { state: 'asking' } | { state: 'done' } | { state: 'none'; note?: string; own?: string };
 /** A language server that has not answered a lookup in this long is no longer waited for in the pane. */
 const PRECISE_GIVE_UP_MS = 6 * 60_000;
 const SERVER_STATE: Record<LspServer['state'], [string, string]> = {
@@ -42,7 +42,7 @@ const SERVER_STATE: Record<LspServer['state'], [string, string]> = {
 const SETTINGS_EXAMPLE = `[lsp]
 memory = "16GiB"                  # all servers together
 idle = "15m"                      # stop a server nobody has asked anything for this long
-trust = ["~/code/my-team"]        # repositories whose own tools may run (node_modules/.bin)
+trust = ["~/code/my-team"]        # folders whose repositories may run their own tools
 
 [lsp.servers.go]                  # change a built-in server
 command = ["/full/path/to/gopls"]
@@ -54,6 +54,8 @@ command = ["zls"]
 
 [languages]                       # file endings the built-in table does not know
 zig = [".zig", ".zon"]`;
+/** "tsc", "tsc and pyright-langserver", "a, b and c". */
+const listed = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const bytes = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(n >= 10 * 1024 ** 3 ? 0 : 1)} GiB` : `${Math.round(n / 1024 ** 2)} MiB`);
 
 const DAY = 86_400;
@@ -410,10 +412,14 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const busy = rows.filter((s) => s.state === 'starting' || s.state === 'loading');
     const good = rows.filter((s) => s.state === 'ready' || s.state === 'idle');
     const bad = rows.filter((s) => s.state === 'missing' || s.state === 'failed');
+    const offered = bad.filter((s) => s.own);
+    const why = offered.length
+      ? `This repository has its own ${listed(offered.map((s) => s.own!))}, which is not run until you allow it here.`
+      : `No language server could be used for ${bad.map((s) => s.name).join(', ')}: those lookups are text searches.`;
     const [text, cls, title] = busy.length ? [`loading ${busy.map((s) => s.name).join(', ')}`, '.warn', 'A language server is reading the project. Until it has, names are looked up by text search.']
       : good.length && !bad.length ? ['precise', '.good', 'Names are looked up by a language server.']
-      : good.length ? [`precise for ${good.map((s) => s.name).join(', ')}`, '.warn', `No language server could be used for ${bad.map((s) => s.name).join(', ')}: those lookups are text searches.`]
-      : ['text search', bad.length ? '.warn' : '', st?.note ?? (bad.length ? 'The language servers for this change could not be used.' : 'Names are looked up by text search.')];
+      : good.length ? [`precise for ${good.map((s) => s.name).join(', ')}`, '.warn', why]
+      : ['text search', bad.length ? '.warn' : '', st?.note ?? (bad.length ? why : 'Names are looked up by text search.')];
     return ['Lookups', h(`span.tag${cls}`, { text, title })];
   }
 
@@ -435,7 +441,9 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
           h('td', null, h(`span.tag${cls}`, { text: word })),
           h('td.nw', { text: s.memory ? bytes(s.memory) : '' }),
           h('td', null, s.command ? h('div.mono.fs', { text: s.command }) : null, s.folder ? h('div.muted.small', { text: `${s.folder === '.' ? 'for the whole repository' : `for ${s.folder}`}${s.environment ? `, with the project's tools from ${s.environment}` : ''}` }) : null)),
-        s.note ? h('tr.why', null, h('td', { colSpan: 5, text: s.note })) : null,
+        // The question about the repository's own tools is asked just below: the row only points at it.
+        s.own && !st.trust.allowed ? h('tr.why', null, h('td', { colSpan: 5, text: `None is on the PATH. This repository has its own ${s.own}, which has not been allowed: see below.` }))
+          : s.note ? h('tr.why', null, h('td', { colSpan: 5, text: s.note })) : null,
       ];
     };
     return [
@@ -449,6 +457,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         text: (st.used ? `All language servers together hold ${bytes(st.used)}${st.budget ? ` of the ${bytes(st.budget)} they may.` : '. No limit is set.'}` : st.budget ? `All language servers together may hold ${bytes(st.budget)}.` : 'No limit is set on the memory language servers hold.')
           + (st.budget ? ' Past that, the one asked longest ago is stopped.' : ''),
       }),
+      h('h3', null, "This repository's own tools"),
+      ...ownToolsView(st),
       h('h3', null, 'Settings'),
       h('p', null, h('span.mono', { text: st.settings.file }), st.settings.exists ? ' is read again whenever it changes.' : ' does not exist yet, so the built-in settings are in use. Create it to change them.',
         ' It is yours: nothing in a repository under review can change which programs run.'),
@@ -457,10 +467,81 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     ];
   }
 
+  /**
+   * The person's answer about the repository's own installed tools: asked for when a server of this
+   * change is among them, and always there to give or take back.
+   */
+  function ownToolsView(st: LspStatus): Array<HTMLElement | null> {
+    const t = st.trust;
+    const offers = [...new Set(st.servers.map((s) => s.own).filter((own): own is string => !!own))];
+    let sent = false;
+    const answer = (allowed: boolean) => async () => {
+      // Pressed once. The button is not disabled meanwhile: a disabled button loses the focus, and
+      // with it the keyboard would leave the sheet.
+      if (sent) return;
+      sent = true;
+      try {
+        S.servers = await client.call('lsp.trust', { changeSetId: id(), allowed });
+      } catch (err) {
+        sent = false;
+        toast(err instanceof Error ? err.message : String(err));
+      }
+      paintServers();
+      void watchServers();
+      // Panes that were told "not allowed" are asked again, and those that had a server no longer do.
+      refreshSymbolPanes();
+    };
+    if (t.allowed) {
+      return [h('p', null,
+        t.by === 'settings'
+          ? 'Allowed by trust in the settings file. '
+          : `Allowed, in every worktree of ${t.repository}. `,
+        'When no server for a language is on the PATH, one that this repository\'s dependencies installed is run.'),
+        t.by === 'choice' ? h('button.btn.sm', { onclick: answer(false) }, 'Stop allowing') : null];
+    }
+    const risk = 'Such a server is a program that the repository\'s dependencies chose, and a pull request can change which one gets installed. Allow it for repositories whose dependencies you trust.';
+    const scope = `Your answer is for the repository: it holds in every worktree of ${t.repository}, and is kept on this machine.`;
+    if (!offers.length) {
+      return [
+        h('p', { text: `Not allowed. A language server that this repository's dependencies installed, in node_modules or a Python virtual environment, is not run. No server of this change is waiting on that. ${scope}` }),
+        h('button.btn.sm', { onclick: answer(true) }, "Allow this repository's tools"),
+      ];
+    }
+    return [h('div.box.warn.ask', null,
+      h('p', null, h('b', { text: `This repository has its own ${listed(offers)}, and it has not been run.` })),
+      h('p', { text: risk }),
+      h('p.muted.small', { text: scope }),
+      h('button.btn.pri', { onclick: answer(true) }, "Allow this repository's tools"))];
+  }
+
+  /** Looks names up again in the panes that have no precise answer, after something that could change that. */
+  function refreshSymbolPanes() {
+    for (const r of S.roots) {
+      for (const p of S.trails.get(keyOf(r.path))) {
+        const body = p.target.kind === 'symbol' ? $('.body', paneEls.get(p.id)) : null;
+        if (body && !$('.tag.asking', body)) void fillTrip(p, body);
+      }
+    }
+  }
+
   function openServers() {
     const body = h('div');
     openSheet('Lookups', body);
-    serversSheet = () => fill(body, ...serversView());
+    let drawn = '';
+    // Redrawn only when what it shows has changed: it is asked about every few seconds while open,
+    // and a redraw must not take the focus from a button or fold the example back up.
+    serversSheet = () => {
+      const now = JSON.stringify(S.servers ?? null, (key, value: unknown) => ((key === 'memory' || key === 'used') && typeof value === 'number' ? bytes(value) : value));
+      if (now === drawn) return;
+      drawn = now;
+      const held = body.contains(document.activeElement);
+      const unfolded = !!$<HTMLDetailsElement>('details', body)?.open;
+      fill(body, ...serversView());
+      const example = $<HTMLDetailsElement>('details', body);
+      if (example) example.open = unfolded;
+      // The button that was pressed may be gone (Allow becomes Stop allowing): keep the keyboard in the sheet.
+      if (held && sheet && !sheet.contains(document.activeElement)) $<HTMLButtonElement>('.sheet-h .btn', sheet)?.focus();
+    };
     serversSheet();
     void watchServers();
   }
@@ -1429,7 +1510,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     }
     if (S.summary?.id !== change) return;
     if (answer.status === 'ready' && answer.result) show(answer.result, { state: 'done' });
-    else show(approx, { state: 'none', ...(answer.note ? { note: answer.note } : {}) });
+    else show(approx, { state: 'none', ...(answer.note ? { note: answer.note } : {}), ...(answer.own ? { own: answer.own } : {}) });
     void watchServers();
   }
 
@@ -1451,7 +1532,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       r.hover?.doc ? h('p.doc', { text: r.hover.doc }) : null,
       precise
         ? (r.gaps?.length ? h('div.box.info', { text: `${r.server ?? 'The language server'} could not answer part of this. ${r.gaps.join('; ')}` }) : null)
-        : asking.state === 'none' && asking.note ? h('div.box.info', { text: o ? asking.note : `${found} ${asking.note}` })
+        : asking.state === 'none' && asking.note ? h('div.box.info', null, o ? asking.note : `${found} ${asking.note}`,
+            asking.own ? h('div', null, h('button.btn.sm', { onclick: () => openServers() }, 'Decide in Lookups')) : null)
           : o ? null : h('div.box.info', { text: asking.state === 'asking' ? `${found} The language server for this file is being asked, and its answer will replace this one.` : found })));
     if (o) {
       out.push(outsideSection(t, o, r.sameName ?? [], r.outsideSource));

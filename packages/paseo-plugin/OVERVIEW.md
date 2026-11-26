@@ -41,8 +41,10 @@ the header says how each stands and why one could not be used. A server holds a 
 memory (gopls on a large Go module, about 11 GiB), so all of them together are kept within a budget
 and stopped when idle. Which program serves which files is set in your own settings file,
 `~/.config/raven/config.toml` (`docs/settings.md` in the repository describes it). A repository
-under review cannot change it, and a project's own installed tools, such as the TypeScript in its
-`node_modules`, are run only for repositories you list there under `trust`. A server reads the
+under review cannot change it. A repository's own installed tools, such as the TypeScript in its
+`node_modules`, are not run until you allow them: when a server is missing and the repository has
+its own, Lookups asks, and one answer covers the repository and every worktree of it. The answer
+is kept in `~/.local/state/raven`, so it outlives the plugin. A server reads the
 files on disk, so it is asked only when the review is of what is checked out; removed lines are
 always looked up by text search.
 

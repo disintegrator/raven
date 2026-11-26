@@ -56,9 +56,21 @@ A review tool is where a person looks at code they have not read yet. So:
   to a folder is refused, since a server starts in the project folder.
 - **A program name is looked for on the PATH.** PATH entries that are not full paths (`.`, an empty
   entry) are passed over, for the same reason.
-- **A project's own installed tools are not run** (`node_modules/.bin`), unless the repository, or a
-  folder above it, is listed under `lsp.trust`. A pull request can change what a package manager
-  installs there. A worktree counts as trusted through its main checkout.
+- **A repository's own installed tools are not run** (a server in `node_modules/.bin` or a virtual
+  environment) until the person allows them for that repository. A pull request can change what
+  gets installed there. The review asks where it matters: when a server for the change is missing
+  from the PATH and the repository has its own, the Lookups sheet offers one button. No dialog
+  interrupts, and nothing runs before the answer.
+- **The answer is for the repository, and raven keeps it.** It is filed under the repository's git
+  directory, which all its worktrees share, so it holds in every worktree wherever one is made: a
+  list of folders in a settings file would not scale to worktrees that agents create by the dozen
+  (the first design, replaced the same day). It lives in `trusted.json` in raven's state folder:
+  not in the repository, and not in a host's plugin settings, which Paseo deletes when a plugin is
+  removed and which no other host would read. `lsp.trust` in the settings still allows whole
+  folders ahead of time.
+- **Own tools are looked for inside the repository only**: from the file's folder up to the
+  worktree's root, then the same folders of the main checkout, since a new worktree often has
+  nothing installed. Never above the repository.
 - **A project's environment is read through mise**, when mise is installed: `mise env --json` in
   the project folder gives the tool versions and variables the project pins. mise gives them only
   for configuration the person has trusted with `mise trust`, and refuses otherwise; then the

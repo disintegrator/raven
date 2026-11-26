@@ -24,7 +24,7 @@ enabled = true            # false: every lookup is a text search
 memory = "16GiB"          # all servers together; 0 for no limit
 idle = "15m"              # stop a server nobody has asked anything for this long; 0 for never
 environment = "auto"      # "auto", "mise" or "none"; see below
-trust = []                # folders; see below
+trust = []                # folders whose repositories may run their own tools; see below
 
 # A row for each language server. The name after "servers." is yours to choose;
 # go, typescript, rust and python are built in, and a row with one of those names changes it.
@@ -80,29 +80,59 @@ program.
 
 A program name is looked for on the `PATH`, in this order:
 
-1. If the repository is trusted (next section): `node_modules/.bin` in the project folder and the
-   folders above it, up to the repository root.
+1. If you have allowed the repository's own tools (next section): the folders its dependencies
+   install programs into.
 2. The project's environment, when mise gives one.
 3. The environment the tool itself started with (for the Paseo plugin: the Paseo daemon's).
 
 Entries of the `PATH` that are not full paths, such as `.`, are passed over.
 
-## `trust`: a project's own installed tools
+## A repository's own installed tools
 
 A TypeScript project usually has its own TypeScript in `node_modules`, and since TypeScript 7 that
-includes the language server. Using it means running a program that the repository's package
-manifest chose, and a pull request can change that manifest. So it is off unless you list the
-repository, or a folder above it:
+includes the language server. A Python project may have one in its virtual environment. Using such
+a server means running a program that the repository's dependencies chose, and a pull request can
+change which one gets installed. So it is not run until you say so, for that repository.
+
+**You are asked where it matters.** When a server for a change is missing from your `PATH` but the
+repository has its own, the review says so: the Lookups button turns amber, a pane that wanted the
+server offers "Decide in Lookups", and the Lookups sheet asks. Press "Allow this repository's tools"
+and the server starts. Nothing is run before you answer, and no dialog interrupts the review.
+
+**One answer covers the repository.** It is filed under the repository's git directory, which every
+worktree shares. So it holds for the main checkout and for every worktree of it, wherever a
+worktree is and whenever it is made: a new agent worktree needs no new answer.
+
+**It is kept on this machine, by raven**: in `trusted.json` in raven's state folder
+(`$XDG_STATE_HOME/raven`, usually `~/.local/state/raven`). Not in a repository, and not in a
+host's own settings, which Paseo deletes when a plugin is removed. The command line and every host
+read the same file. Take an answer back with "Stop allowing" in the sheet.
+
+```sh
+raven trust             # allow the repository you are in
+raven trust --revoke    # take it back
+raven trust --list      # every repository allowed
+```
+
+**Where a repository's own tools are looked for**, nearest first:
+
+1. `node_modules/.bin`, `.venv/bin` and `venv/bin` in the folder of the file being looked up, then
+   in each folder above it, up to the root of the worktree.
+2. The same folders of the repository's main checkout, when the review is of another worktree. A
+   new worktree often has nothing installed yet.
+
+Never above the repository: allowing a repository says nothing about the folders it is inside.
+
+To allow a whole folder of repositories ahead of time, list it in the settings file. Every
+repository in or under a listed folder is allowed, with all its worktrees:
 
 ```toml
 [lsp]
-trust = ["~/code/my-team", "~/code/one-repository"]
+trust = ["~/code/my-team"]
 ```
 
-A worktree anywhere on disk is trusted when its main checkout is in or under a listed folder.
-
-Without it, install a server where your `PATH` reaches it, for example `npm install -g typescript`
-or `mise use -g npm:typescript`.
+Or skip the question altogether: install a server where your `PATH` reaches it, for example
+`npm install -g typescript` or `mise use -g npm:typescript`.
 
 ## `environment`: a project's tool versions
 
@@ -143,7 +173,8 @@ env = { GOGC = "50" }
 ## Checking
 
 ```sh
-raven config                  # the file, mistakes in it, the rows in effect
-raven servers --start         # the servers a change needs; starts them and waits
+raven config                     # the file, mistakes in it, the rows in effect
+raven servers --start            # the servers a change needs; starts them and waits
 raven nav <path>:<line> <name>   # one lookup: the text search, then the server
+raven trust --list               # the repositories whose own tools you have allowed
 ```
