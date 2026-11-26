@@ -1,6 +1,9 @@
 # 0001. Code surface and the strip of panes
 
 - **Status:** proposed. This is the written decision for M0 spikes (a) and (d).
+- **Superseded in part by 0005 (2026-11-26):** the strip of panes became a canvas of trees, one for
+  each opened file. What this document found about the surface still holds: plain DOM in one host
+  `View`, snapping in JavaScript, wrapped lines, hover cards on `document.body`, and the keys.
 - **Date:** 2026-11-26
 - **Plan sections:** "5. Side trips: a strip of panes", "6. Rendering", Milestones M0 (a) and (d), Risk 1.
 - **Prototype:** `spikes/strip-web/`.

@@ -1,6 +1,8 @@
-# 0005 The review canvas (experiment)
+# 0005 The review canvas
 
-Status: experiment on the git branch `canvas`, 2026-11-26. Not merged. `main` keeps the strip of 0001.
+Status: accepted, 2026-11-26. It was built as an experiment on the git branch `canvas`, tried by the
+reviewer through three rounds of feedback, and merged to `main` (commits dc5ad19, 571d4b9, 2a2f193).
+It replaces the strip of panes of 0001.
 
 ## Question
 
@@ -8,7 +10,7 @@ Side trips were one line of panes. A trip opened from an earlier pane was insert
 and pushed the rest to the right, so the line read as one path when it was several. The reviewer's
 view: each branch is a line of inquiry, so the surface should be a tree on a canvas, not a strip.
 
-## What the branch builds
+## What was built
 
 A structured canvas. The tree decides where every pane goes; nothing is arranged by hand.
 
@@ -88,8 +90,10 @@ rules and the map.
 
 ## Walking it back
 
-The experiment touches `packages/ui` only (`model/trail.ts`, `dom/app.ts`, `dom/style.ts`) and its
-tests. To return to the strip: `git switch main`, then `paseo plugin reload paseo-review`.
+The canvas touches `packages/ui` only (`model/trail.ts`, `dom/app.ts`, `dom/style.ts`), its tests
+and the plugin's overview. The strip is the tree at commit 69c7a3e. To return to it, revert the
+three commits above; the outline fix in 2a2f193 (focus after a click in the outline) is worth
+keeping, so re-apply that part.
 
 ## Sources
 
