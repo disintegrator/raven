@@ -176,6 +176,7 @@ export const STYLE = `
 .pr-root .sec>h3{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:650;margin:12px 0 6px;padding-top:10px;border-top:1px solid var(--line)}
 .pr-root .sec h4{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--fg2);margin:10px 0 2px}
 .pr-root .sec .n{color:var(--fg3);font-weight:400}
+.pr-root .sec .lead{margin:2px 0 8px;line-height:1.5;max-width:72ch}
 .pr-root .sec details summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--fg2);padding:8px 0 2px}
 .pr-root .loc{display:block;width:100%;padding:4px 8px;border-radius:6px}
 .pr-root button.loc:hover{background:var(--s2)}

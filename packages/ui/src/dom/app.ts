@@ -1,6 +1,6 @@
 // The review app: header, a sideways strip of panes (outline, your place, side trips), sheets.
 // Plain DOM so any web host can mount it. Host specifics come in through ReviewClient and HostTheme.
-import type { BaseOption, ChangedFile, Comment, DecidedBy, FileView, NavLoc, NavResult, ReviewState, Rule, Segment, Totals } from '@paseo-review/protocol';
+import type { BaseOption, ChangedFile, Comment, DecidedBy, FileView, NavLoc, NavOutside, NavResult, ReviewState, Rule, Segment, Totals } from '@paseo-review/protocol';
 import type { AgentChoice, HostTheme, ReviewClient } from '../client.ts';
 import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
 import { label, Trails, type Pane, type PaneTarget } from '../model/trail.ts';
@@ -25,6 +25,9 @@ const STATUS_LETTER: Record<string, string> = { added: 'A', modified: 'M', delet
 const unitName = (s: Segment) => (s.name.startsWith('~') ? s.name.slice(1) : s.name);
 const unitKind = (s: Segment) => (s.name.startsWith('~') ? '' : s.kind);
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** The name written before a dot at the end of some text: `bufio` in "scanner := bufio.". */
+const QUALIFIER = /([A-Za-z_$][\w$]*)\s*\??\.\s*$/;
+type SymbolTarget = Extract<PaneTarget, { kind: 'symbol' }>;
 const isTest = (p: string) => /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|_test\.py)$/.test(p);
 
 export function describe(d: DecidedBy): string {
@@ -409,8 +412,17 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       commentable ? h('button.cbtn', { title: 'Comment on this line', 'aria-label': `Comment on line ${n}`, text: '+' }) : null);
   }
 
-  const src = (toks: Tok[]) =>
-    h('span.src', null, toks.map((t) => (t.ident ? h(`span.id${t.cls ? '.' + t.cls.split(' ').join('.') : ''}`, { data: { name: t.text }, text: t.text }) : t.cls ? h('span', { class: t.cls, text: t.text }) : t.text)));
+  /** One line of code. Each name carries its column and the qualifier before it, for lookups. */
+  const src = (toks: Tok[]) => {
+    let before = '';
+    return h('span.src', null, toks.map((t) => {
+      const col = before.length;
+      const q = t.ident ? QUALIFIER.exec(before)?.[1] : undefined;
+      before += t.text;
+      if (!t.ident) return t.cls ? h('span', { class: t.cls, text: t.text }) : t.text;
+      return h(`span.id${t.cls ? '.' + t.cls.split(' ').join('.') : ''}`, { data: { name: t.text, col: String(col), ...(q ? { q } : {}) }, text: t.text });
+    }));
+  };
 
   function commentsAt(path: string, row: LineRow): Comment[] {
     const side = row.type === 'remove' ? 'old' : 'new';
@@ -644,7 +656,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const p = S.trails.get(homeKey()).find((x) => x.id === S.focus);
     const origin = p && paneEl(p.from);
     if (!p || !origin) return;
-    if (p.target.kind === 'symbol') for (const e of $$('.id', origin)) { if (e.dataset.name === p.target.name) e.classList.add('on'); }
+    if (p.target.kind === 'symbol') {
+      const { name, qualifier = '' } = p.target;
+      for (const e of $$('.id', origin)) if (e.dataset.name === name && (e.dataset.q ?? '') === qualifier) e.classList.add('on');
+    }
     else for (const e of $$('.loc', origin)) { if (e.dataset.loc === `${p.target.path}:${p.target.line}`) e.classList.add('open'); }
   }
 
@@ -734,23 +749,33 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   async function fillTrip(p: Pane, body: HTMLElement) {
     try {
-      body.replaceChildren(...(p.target.kind === 'symbol' ? await symbolBody(p.target.name, p.target.path, p.target.line) : await placeBody(p.target.path, p.target.line)));
+      body.replaceChildren(...(p.target.kind === 'symbol' ? await symbolBody(p.target) : await placeBody(p.target.path, p.target.line)));
       markOrigins();
     } catch (err) {
       body.replaceChildren(h('div.empty', { text: `Could not load this: ${err instanceof Error ? err.message : String(err)}` }));
     }
   }
 
-  async function symbolBody(name: string, path: string, line: number): Promise<HTMLElement[]> {
-    const r: NavResult = await client.call('nav.lookup', { changeSetId: id(), name, from: { path, line } });
+  async function symbolBody(t: SymbolTarget): Promise<HTMLElement[]> {
+    const from = { path: t.path, line: t.line, ...(t.side ? { side: t.side } : {}), ...(t.col !== undefined ? { col: t.col } : {}) };
+    const r: NavResult = await client.call('nav.lookup', { changeSetId: id(), name: t.name, from });
+    const o = r.outside;
     const out: HTMLElement[] = [];
     out.push(h('div.sy', null,
-      h('div.sy-name', { text: name }),
-      h('div.sy-tags', null, r.precision === 'precise' ? h('span.tag.good', { text: 'precise' }) : h('span.tag.warn', { text: 'approximate: text search' }),
-        h('span.tag', { text: `${r.definitions.length} definition${r.definitions.length === 1 ? '' : 's'}` }),
-        h('span.tag', { text: `${r.references.length}${r.truncated ? '+' : ''} references` })),
-      r.precision === 'approximate' ? h('div.box.info', { text: 'Found by searching the text, so same-named symbols elsewhere can appear. A language server will replace these answers when it is connected.' }) : null));
-    if (r.preview) {
+      h('div.sy-name', { text: label(t) }),
+      h('div.sy-tags', null,
+        o ? h(`span.tag${o.certain ? '' : '.warn'}`, { text: o.certain ? 'outside this repository' : 'probably outside this repository' })
+          : r.precision === 'precise' ? h('span.tag.good', { text: 'precise' }) : h('span.tag.warn', { text: 'approximate: text search' }),
+        o ? null : h('span.tag', { text: `${r.definitions.length} definition${r.definitions.length === 1 ? '' : 's'}` }),
+        h('span.tag', { text: `${r.references.length}${r.truncated ? '+' : ''} ${o ? (r.references.length === 1 ? 'use here' : 'uses here') : 'references'}` })),
+      o || r.precision !== 'approximate' ? null : h('div.box.info', {
+        text: r.scope
+          ? `Found by searching the text in ${r.scope}. A language server will replace these answers when it is connected.`
+          : 'Found by searching the text, so same-named symbols elsewhere can appear. A language server will replace these answers when it is connected.',
+      })));
+    if (o) {
+      out.push(outsideSection(t, o, r.sameName ?? []));
+    } else if (r.preview) {
       const d = r.definitions[0]!;
       out.push(h('section.sec', null,
         h('h3', null, 'Definition'),
@@ -758,7 +783,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         h('div.pv', null, plainCode(r.preview.path, r.preview.start, r.preview.lines, d.line)),
         moveButton(d.path, d.line)));
     } else {
-      out.push(h('section.sec', null, h('h3', null, 'Definition'), h('p.muted', { text: 'No definition found by text search.' })));
+      out.push(h('section.sec', null, h('h3', null, 'Definition'), h('p.muted', { text: r.scope ? `No definition found in ${r.scope}.` : 'No definition found by text search.' })));
     }
     if (r.definitions.length > 1) {
       out.push(h('section.sec', null, h('h3', null, 'Other definitions', h('span.n', { text: String(r.definitions.length - 1) })), ...r.definitions.slice(1, 30).map(locRow)));
@@ -769,7 +794,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       ['Not part of this change', r.references.filter((x) => !x.inChange && !isTest(x.path))],
       ['Tests, not part of this change', r.references.filter((x) => !x.inChange && isTest(x.path))],
     ];
-    const sec = h('section.sec', null, h('h3', null, 'References', h('span.n', { text: `${r.references.length}${r.truncated ? '+' : ''}` })));
+    const sec = h('section.sec', null, h('h3', null, o ? 'Uses in this repository' : 'References', h('span.n', { text: `${r.references.length}${r.truncated ? '+' : ''}` })));
     for (const [title, locs] of groupsOf) {
       if (!locs.length) continue;
       const list = h(title.startsWith('Tests') ? 'details' : 'div', null, title.startsWith('Tests') ? h('summary', { text: `${title} (${locs.length})` }) : h('h4', null, title, h('span.n', { text: String(locs.length) })), ...locs.slice(0, 60).map(locRow), locs.length > 60 ? h('p.muted.fs', { text: `and ${locs.length - 60} more` }) : null);
@@ -778,6 +803,17 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (!r.references.length) sec.append(h('p.muted', { text: 'No references found.' }));
     out.push(sec);
     return out;
+  }
+
+  /** A name defined in the standard library or a dependency: where, how that was worked out, its documentation. */
+  function outsideSection(t: SymbolTarget, o: NavOutside, sameName: NavLoc[]) {
+    const where = o.kind === 'dependency' ? 'a dependency' : languageOfPath(t.path) === 'go' ? 'the Go standard library' : 'a Node.js built-in module';
+    return h('section.sec', null,
+      h('h3', null, 'Definition'),
+      // via starts with a name from the code ("scanner comes from …"), so it must not be capitalised.
+      h('p.lead', { text: `${o.certain ? 'Defined' : 'Probably defined'} in ${o.module}, ${where}, outside this repository${o.via ? `, because ${o.via}` : ''}.` }),
+      o.docs ? h('p.lead', null, h('a.link', { href: o.docs, target: '_blank', rel: 'noopener noreferrer', text: `Documentation for ${o.module}` })) : null,
+      sameName.length ? h('details', null, h('summary', { text: `Same name in this repository (${sameName.length}), in case it is one of these` }), ...sameName.map(locRow)) : null);
   }
 
   function locHead(l: NavLoc) {
@@ -819,7 +855,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   /** Lines with one gutter and live names, for code outside the diff. */
   function plainCode(path: string, start: number, lines: string[], markLine?: number) {
     const toks = highlightLines(languageOfPath(path), lines.join('\n'));
-    return h('div.code.one', null, lines.map((text, i) =>
+    return h('div.code.one', { data: { path } }, lines.map((text, i) =>
       h(`div.ln.context${markLine === start + i ? '.mark' : ''}`, null, h('span.gut', { text: String(start + i) }), h('span.mk'), src(toks[i] ?? [{ text }]))));
   }
   const languageOfPath = (path: string) => fileOf(path)?.language ?? ({ go: 'go', ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mts: 'typescript' } as Record<string, string>)[path.slice(path.lastIndexOf('.') + 1)];
@@ -922,10 +958,13 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const ident = t.closest<HTMLElement>('.id');
     if (ident) {
       const pane = ident.closest<HTMLElement>('.pane');
-      const path = ident.closest<HTMLElement>('.fb')?.dataset.path ?? S.path;
+      const path = ident.closest<HTMLElement>('[data-path]')?.dataset.path ?? S.path;
       const row = ident.closest<HTMLElement>('.ln');
+      // A removed line has only an old line number; every other line is read at head.
+      const side = !row?.dataset.n && row?.dataset.o ? 'old' : 'new';
       const line = Number(row?.dataset.n || row?.dataset.o || row?.querySelector('.gut')?.textContent || 1);
-      openTrip({ kind: 'symbol', name: ident.dataset.name!, path, line }, pane);
+      const { name, col, q } = ident.dataset;
+      openTrip({ kind: 'symbol', name: name!, path, line, side, ...(col ? { col: Number(col) } : {}), ...(q ? { qualifier: q } : {}) }, pane);
     }
   };
   const onKey = (e: KeyboardEvent) => {

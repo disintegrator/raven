@@ -3,7 +3,8 @@
 // there instead of opening it twice. Each home (a guide step or a file) keeps its own trail.
 
 export type PaneTarget =
-  | { kind: 'symbol'; name: string; path: string; line: number; character?: number }
+  /** A name clicked in code: where, on which side of the diff, at which column, and what was before the dot. */
+  | { kind: 'symbol'; name: string; path: string; line: number; side?: 'old' | 'new'; col?: number; qualifier?: string }
   | { kind: 'place'; path: string; line: number; label?: string };
 
 export interface Pane {
@@ -22,17 +23,17 @@ export const WIDTHS = [1, 4 / 3, 2] as const;
 const dirOf = (p: string) => p.slice(0, p.lastIndexOf('/') + 1);
 
 /**
- * A name is the same pane wherever it was clicked: same name, same package. (Approximate navigation
- * cannot tell same-named symbols apart; with a language server the identity is the definition.)
- * A place is the same pane when it is the same line.
+ * A name is the same pane wherever it was clicked: same name, written after the same qualifier
+ * (`bufio.NewScanner` is not `risk.NewScanner`), in the same package. With a language server the
+ * identity will be the definition. A place is the same pane when it is the same line.
  */
 const sameTarget = (a: PaneTarget, b: PaneTarget) =>
   a.kind === 'symbol' && b.kind === 'symbol'
-    ? a.name === b.name && dirOf(a.path) === dirOf(b.path)
+    ? a.name === b.name && (a.qualifier ?? '') === (b.qualifier ?? '') && dirOf(a.path) === dirOf(b.path)
     : a.kind === b.kind && a.path === b.path && a.line === b.line;
 
 export function label(target: PaneTarget): string {
-  if (target.kind === 'symbol') return target.name;
+  if (target.kind === 'symbol') return target.qualifier ? `${target.qualifier}.${target.name}` : target.name;
   return target.label ?? `${target.path.slice(target.path.lastIndexOf('/') + 1)}:${target.line}`;
 }
 

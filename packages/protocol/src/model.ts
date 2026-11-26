@@ -253,6 +253,21 @@ export const NavLoc = z.object({
 });
 export type NavLoc = z.infer<typeof NavLoc>;
 
+/** A name defined outside the repository: in the standard library or a dependency. */
+export const NavOutside = z.object({
+  /** The package or module: "bufio", "github.com/jackc/pgx/v5", "react". */
+  module: z.string(),
+  /** std: Go's standard library or Node's built-in modules; dependency: a third-party package. */
+  kind: z.enum(['std', 'dependency']),
+  /** False when worked out from how a value was made (`x := pkg.F()`), which a generic function can mislead. */
+  certain: z.boolean(),
+  /** How it was worked out, when not from the name itself: "scanner comes from bufio.NewScanner". */
+  via: z.string().optional(),
+  /** Its documentation. */
+  docs: z.string().optional(),
+});
+export type NavOutside = z.infer<typeof NavOutside>;
+
 export const NavResult = z.object({
   name: z.string(),
   /** 'approximate' answers come from a text search and can include same-named symbols. */
@@ -262,5 +277,11 @@ export const NavResult = z.object({
   truncated: z.boolean(),
   /** The first definition's declaration, with its doc comment. */
   preview: z.object({ path: z.string(), start: z.number().int(), lines: z.array(z.string()) }).optional(),
+  /** Where definitions were looked for, when the file the name was clicked in narrowed it: "package ci/cmd/shard". */
+  scope: z.string().optional(),
+  /** Set when the name is defined outside the repository. Definitions are then empty. */
+  outside: NavOutside.optional(),
+  /** When outside is not certain: same-named definitions in the repository, in case one is it. */
+  sameName: z.array(NavLoc).optional(),
 });
 export type NavResult = z.infer<typeof NavResult>;

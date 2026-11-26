@@ -12,6 +12,8 @@ import { diffFiles, mergeBase, snapshotWorktree, type FileDiff } from './git/cha
 import { gitText } from './git/exec.ts';
 import { defaultBaseRef, openRepo, resolveCommit, treeOf, type Repo } from './git/repo.ts';
 import { approxLookup } from './nav/approx.ts';
+import { planLookup, type LookupPlan } from './nav/plan.ts';
+import { projectIndex, type ProjectIndex } from './nav/project.ts';
 import { ReviewStore } from './review/store.ts';
 import { buildSegments } from './segments/build.ts';
 import { AttrEvaluator, parseAttributesLine, SCOPE_ORDER, toRule } from './triage/attrs.ts';
@@ -35,6 +37,8 @@ interface OpenChangeSet {
   texts: Map<string, string | undefined>;
   store: ReviewStore;
   segments?: Segment[];
+  /** Go modules and JavaScript packages of the head tree, read on the first lookup. */
+  project?: Promise<ProjectIndex>;
 }
 
 const totals = (files: Array<{ additions: number; deletions: number }>): Totals => ({
@@ -223,30 +227,52 @@ export class ReviewEngine {
     };
   }
 
+  /** The whole text of any file at head (the working tree on disk for worktree reviews). */
+  private async headText(set: OpenChangeSet, path: string): Promise<string> {
+    if (relative(set.repo.root, join(set.repo.root, path)).startsWith('..')) throw new Error(`${path} is outside the repository`);
+    return set.summary.worktree
+      ? readFile(join(set.repo.root, path), 'utf8')
+      : gitText(['cat-file', 'blob', `${set.summary.headTree}:${path}`], { cwd: set.repo.root });
+  }
+
   /** Lines of any file at head (the working tree on disk for worktree reviews). */
   async read(changeSetId: string, path: string, start: number, end: number): Promise<{ path: string; start: number; lines: string[]; total: number }> {
     const set = this.get(changeSetId);
-    if (relative(set.repo.root, join(set.repo.root, path)).startsWith('..')) throw new Error(`${path} is outside the repository`);
-    const text = set.summary.worktree
-      ? await readFile(join(set.repo.root, path), 'utf8')
-      : await gitText(['cat-file', 'blob', `${set.summary.headTree}:${path}`], { cwd: set.repo.root });
+    const text = await this.headText(set, path);
     const lines = text.split('\n');
     if (lines.at(-1) === '') lines.pop();
     const from = Math.max(1, Math.min(start, lines.length));
     return { path, start: from, lines: lines.slice(from - 1, Math.max(from, end)), total: lines.length };
   }
 
-  /** Definitions and references of a name in the head tree, from a text search (approximate). */
-  async lookup(changeSetId: string, name: string, from?: { path: string; line?: number }): Promise<NavResult> {
+  /**
+   * Definitions and references of a name in the head tree, from a text search (approximate). Where
+   * the name was clicked narrows the search: the file's imports and what is written in front of the
+   * name tell which package a definition can be in, or that it is outside the repository.
+   */
+  async lookup(changeSetId: string, name: string, from?: { path: string; line?: number; side?: 'old' | 'new'; col?: number }): Promise<NavResult> {
     const set = this.get(changeSetId);
     const files = new Map(set.summary.files.map((f) => [f.path, f]));
+    let plan: LookupPlan | undefined;
+    if (from?.line) {
+      const side = from.side ?? 'new';
+      // A changed file's text comes from the change; any other file is the same on both sides.
+      const text = files.has(from.path) ? this.text(changeSetId, from.path, side) : await this.headText(set, from.path).catch(() => undefined);
+      if (text !== undefined) {
+        plan = await planLookup({
+          name, path: from.path, text, line: from.line, oldSide: side === 'old',
+          ...(from.col !== undefined ? { col: from.col } : {}),
+          project: () => (set.project ??= projectIndex(set.repo, set.summary.headTree)),
+        });
+      }
+    }
     return approxLookup({
       repo: set.repo,
       ...(set.summary.worktree ? {} : { tree: set.summary.headTree }),
       changed: (path, line) => set.diffs.get(path)?.added.some(([a, b]) => line >= a && line <= b) ?? false,
       inChange: (path) => files.has(path),
       generated: (path) => files.get(path)?.generated ?? /(^|\/)gen\/|\.sql\.go$|_gen\.go$|\.pb\.go$/.test(path),
-    }, name, from);
+    }, name, from, plan);
   }
 
   async reviewState(changeSetId: string): Promise<ReviewState> {

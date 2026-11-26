@@ -47,7 +47,17 @@ export const methods = {
     output: z.object({ path: z.string(), start: z.number().int(), lines: z.array(z.string()), total: z.number().int() }),
   },
   'nav.lookup': {
-    input: z.object({ changeSetId: z.string(), name: z.string(), from: z.object({ path: z.string(), line: z.number().int().optional() }).optional() }),
+    input: z.object({
+      changeSetId: z.string(),
+      name: z.string(),
+      /** Where the name was clicked: the line on one side of the diff, and the column the name starts at. */
+      from: z.object({
+        path: z.string(),
+        line: z.number().int().optional(),
+        side: z.enum(['old', 'new']).optional(),
+        col: z.number().int().nonnegative().optional(),
+      }).optional(),
+    }),
     output: NavResult,
   },
   'feedback.preview': {

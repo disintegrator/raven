@@ -20,7 +20,10 @@ merge base, so a change cannot hide its own files.
 Click any name in the code to open a pane to the right with its definition and references, split into
 lines this change touched and lines it left alone. Each lookup from that pane opens another pane, so
 your trail stays laid out left to right, and nothing already open is resized. Lookups currently come
-from a text search and are labelled approximate.
+from a text search and are labelled approximate. The file a name is clicked in narrows the search. Its
+imports, and what is written before the name, tell which package or file can hold the definition. A
+name from the standard library or a dependency, such as `bufio.NewScanner`, is shown as defined
+outside the repository, with a link to its documentation, not matched to a same-named function in it.
 
 Comments sit under their line. Send them to an agent in the workspace, with file and line context, or
 copy them as Markdown.

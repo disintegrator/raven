@@ -28,6 +28,22 @@ test('a merged change offers no other base: against main today it is empty', { s
   assert.deepEqual(s.baseOptions.map((o) => o.ref), ['1343e575e4']);
 });
 
+// The bug report: clicking NewScanner in bufio.NewScanner (ci/cmd/shard/affected.go, #8975) opened
+// server/internal/risk's NewScanner, the only same-named function in the repository.
+const reportSkip = skip || (hasRef('c8795eb462') ? false : 'commit c8795eb462 (#8975) not in the clone');
+test('gram#8975: a standard library name is outside the repository, not a same-named function in it', { skip: reportSkip }, async () => {
+  const s = await engine.open({ dir: GRAM, base: 'c8795eb462~1', head: 'c8795eb462', reviewId: 'golden-8975' });
+  const P = 'ci/cmd/shard/affected.go';
+  const ns = await engine.lookup(s.id, 'NewScanner', { path: P, line: 46, col: 18 });
+  assert.deepEqual(ns.definitions, []);
+  assert.deepEqual([ns.outside?.module, ns.outside?.kind, ns.outside?.certain], ['bufio', 'std', true]);
+  assert.ok(ns.references.length > 0 && ns.references.every((r) => r.text.includes('bufio.NewScanner')));
+  const scan = await engine.lookup(s.id, 'Scan', { path: P, line: 47 });
+  assert.deepEqual([scan.outside?.module, scan.outside?.via], ['bufio', 'scanner comes from bufio.NewScanner']);
+  const affected = await engine.lookup(s.id, 'affected', { path: P, line: 128 });
+  assert.deepEqual(affected.definitions.map((d) => `${d.path}:${d.line}`), [`${P}:128`]);
+});
+
 // tsnet-gw/ux was pushed on top of tsnet-gw/lib before either merged. Skipped once those branches go.
 const stackSkip = skip || (hasRef('origin/tsnet-gw/ux') && hasRef('origin/tsnet-gw/lib') ? false : 'tsnet-gw branches not in the clone');
 test('a stacked branch is offered the branch it builds on', { skip: stackSkip }, async () => {
