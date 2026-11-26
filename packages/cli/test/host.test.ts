@@ -133,7 +133,7 @@ test("a call that names a folder is about this review's repository, whatever it 
 test('a waited-for review is answered once, with its comments', async () => {
   const served = await start(repository(), { waiting: { who: 'The command that opened this review' } });
   const page = await ask(served, `/${served.key}`);
-  assert.ok(page.text.includes('"waiting":{"who":"The command that opened this review"}'));
+  assert.ok(page.text.includes('"answers":{"who":"The command that opened this review"}'));
   const opened = await served.opened;
   assert.equal(opened?.total.files, 2, 'the change is read ahead, before the page asks');
   const id = String((await call(served, '/api/open', { scope: 'committed' })).json.id);

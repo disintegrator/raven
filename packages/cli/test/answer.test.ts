@@ -124,3 +124,67 @@ test('with nobody waiting there is no answer to give, and a server that has gone
   await shot(page, 'answer-4-gone');
   await page.close();
 });
+
+test('with the background process, the page stays across commands and shows when one is waiting', { skip }, async () => {
+  const { call: _call, raven, repository: checkout, review, until, world } = await import('./world.ts');
+  void _call;
+  const w = await world('', false);
+  const repo = checkout();
+  const first = review(w, repo);
+  const page = await browser!.newPage({ viewport: { width: 1400, height: 900 }, colorScheme: 'dark' });
+  page.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));
+  await page.goto((await first.link).url);
+  await page.waitForSelector('.p-home .seg-h');
+  const bar = page.locator('.waitbar span');
+  const barSays = (re: RegExp) => page.waitForFunction((source) => new RegExp(source).test(document.querySelector('.waitbar span')?.textContent ?? ''), re.source, { timeout: 10_000 });
+  const barGone = () => page.waitForFunction(() => !document.querySelector('.waitbar'), undefined, { timeout: 10_000 });
+  await barSays(/^A command is waiting for your answer: comments, or approval with none\.$/);
+
+  // Comments are sent to the command that waits. The page does not close: there is more to read.
+  await page.click('.p-home .ln[data-n="5"] .cbtn');
+  await page.fill('.composer textarea', 'Why twice?');
+  await page.click('.composer .btn.pri');
+  await barSays(/You have 1 comment to send\./);
+  await page.click('.waitbar button');
+  assert.match((await page.textContent('.sheet'))!, /Sending gives this comment to a command\. Run the review again to see what was done about it\./);
+  await page.locator('.sheet .crow button', { hasText: /^Send 1 comment$/ }).click();
+  await page.waitForFunction(() => /Sent 1 comment to a command\./.test(document.querySelector('.toast')?.textContent ?? ''));
+  assert.match((await first.done).out, /Why twice\?/);
+  assert.equal(await page.locator('.done').count(), 0);
+  await barGone();
+  assert.equal(await page.textContent('.btn:has-text("Comments") .count'), '0', 'nothing is left unsent');
+  await shot(page, 'answer-5-stays');
+
+  // Nobody is asking now. An answer can be given ahead: it waits for the next command.
+  await page.click('.btn:has-text("Comments")');
+  assert.match((await page.textContent('.sheet'))!, /No command is asking for this review right now\. Approval is kept as your answer for the next one that does\./);
+  await page.locator('.sheet .crow button', { hasText: 'Approve with no comments when asked' }).click();
+  await barSays(/^Your approval goes to the next command that asks for this review\.$/);
+  assert.equal(await page.textContent('.waitbar button'), 'Take it back');
+  await shot(page, 'answer-6-ready');
+  const second = review(w, repo);
+  assert.deepEqual(await second.done.then(({ code, out }) => [code, out]), [0, 'The reviewer approved this change with no comments.\n']);
+  await barGone();
+
+  // Taken back before anybody asks, it reaches nobody.
+  await page.click('.btn:has-text("Comments")');
+  await page.locator('.sheet .crow button', { hasText: 'Approve with no comments when asked' }).click();
+  await barSays(/Your approval goes to the next command/);
+  await page.click('.waitbar button');
+  await barGone();
+
+  // A command that starts waiting shows up on the page by itself, and one that stops goes.
+  const third = review(w, repo);
+  await third.link;
+  await barSays(/^A command is waiting for your answer/);
+  third.child.kill('SIGINT');
+  assert.equal((await third.done).code, 3);
+  await barGone();
+  assert.equal(await bar.count(), 0);
+
+  // The background process ends: the page says that it cannot be reached.
+  raven(w, 'background', 'stop');
+  await page.waitForSelector('#raven-gone', { timeout: 10_000 });
+  assert.ok(await until(() => /not running/.test(raven(w, 'background', 'status').stdout)));
+  await page.close();
+});

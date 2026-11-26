@@ -148,13 +148,18 @@ test('RAVEN_LSP=off turns servers off for one run', async () => {
 });
 
 test('the web settings say whether review pages are published over the tailnet', () => {
-  assert.equal(read('').web.tailscale, false);
+  assert.deepEqual(read('').web, { tailscale: false, port: 7283, idleMs: 30 * 60_000 });
+  const set = read('[web]\nport = 9000\nidle = "2h"\n');
+  assert.deepEqual([set.web.port, set.web.idleMs, set.problems], [9000, 7_200_000, []]);
+  const off = read('[web]\nport = 80\nidle = 0\n');
+  assert.deepEqual([off.web.port, off.web.idleMs], [7283, 30 * 60_000]);
+  assert.ok(off.problems.some((p) => p.includes('web.port must be a port number')) && off.problems.some((p) => p.includes('web.idle must be a time')));
   const on = read('[web]\ntailscale = true\n');
   assert.deepEqual([on.web.tailscale, on.problems], [true, []]);
-  const wrong = read('[web]\ntailscale = "yes"\nport = 80\n');
+  const wrong = read('[web]\ntailscale = "yes"\ncolour = 80\n');
   assert.equal(wrong.web.tailscale, false);
   assert.ok(wrong.problems.some((p) => p.includes('web.tailscale must be true or false')));
-  assert.ok(wrong.problems.some((p) => p.includes('web.port is not a setting')));
+  assert.ok(wrong.problems.some((p) => p.includes('web.colour is not a setting')));
 });
 
 test('sizes and times read the way people write them', () => {

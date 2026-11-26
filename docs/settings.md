@@ -43,6 +43,8 @@ zig = [".zig", ".zon"]               # a language, and the file endings or whole
 
 [web]
 tailscale = false                    # true: publish review pages over your tailnet; see below
+port = 7283                          # where the background process serves review pages
+idle = "30m"                         # it ends after this long with no page open and no command waiting
 ```
 
 Every key is optional. A row for a built-in server keeps the built-in value of whatever it leaves
@@ -162,8 +164,12 @@ they run on (`docs/review-command.md`). When your browser is on another machine,
 tailscale = true
 ```
 
-and each page is published over your tailnet with `tailscale serve` for as long as its command
-runs. `--tailscale` and `--no-tailscale` say the same for one run.
+and the pages are published over your tailnet with `tailscale serve` for as long as the background
+process runs. `--tailscale` and `--no-tailscale` say the same for one run.
+
+`port` is where the background process serves the pages, so that their address is the same from
+day to day; when another program has the port, any free one is used and the command says so. `idle`
+is how long the process stays when no review is open in a browser and no command is waiting.
 
 ## Memory
 

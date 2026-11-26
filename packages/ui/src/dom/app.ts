@@ -4,7 +4,7 @@ import type {
   BaseOption, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
   PreciseAnswer, ReviewState, Rule, Segment, Totals,
 } from '@raven/protocol';
-import type { AgentChoice, HostTheme, ReviewClient } from '../client.ts';
+import type { AgentChoice, AnswerState, HostTheme, ReviewClient } from '../client.ts';
 import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
 import { label, Trails, type Pane, type PaneTarget } from '../model/trail.ts';
 import { $, $$, base, dirOf, fill, fmt, h } from './h.ts';
@@ -201,6 +201,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     servers: undefined as LspStatus | undefined,
     /** The review has been answered and its host has gone: nothing more is asked or drawn. */
     done: false,
+    /** Where the review's answer stands, on hosts where a command can ask for it; asked every few seconds. */
+    answer: undefined as AnswerState | undefined,
   };
   const id = () => S.summary!.id;
 
@@ -336,6 +338,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       S.error = '';
       // Started now, so the project is read by the time a name is looked up.
       void watchServers(true);
+      void watchAnswers();
     } catch (err) {
       S.error = err instanceof Error ? err.message : String(err);
     }
@@ -550,12 +553,36 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     void watchServers();
   }
 
-  /** Shown when whoever opened the review is waiting for its answer: what they wait for, and where to give it. */
+  /** How often the page asks whether a command is waiting for the review's answer. */
+  const ANSWER_POLL_MS = 3000;
+  let answersTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Asks where the answer stands, now and every few seconds: commands start and stop waiting on their own. */
+  async function watchAnswers() {
+    clearTimeout(answersTimer);
+    if (!client.answers || S.done) return;
+    try {
+      const now = await client.answers.state();
+      const before = S.answer;
+      S.answer = now;
+      if (!before || before.waiting !== now.waiting || before.ready !== now.ready) renderHead();
+    } catch {
+      // Asked again below; a host that has gone is said so by the host's own client.
+    }
+    if (!S.done) answersTimer = setTimeout(() => void watchAnswers(), ANSWER_POLL_MS);
+  }
+
+  /** Shown when a command is waiting for the review's answer, or an answer waits for a command: what stands, and what to do. */
   function waitingBar(unsent: number): HTMLElement | null {
-    const w = client.waiting;
-    if (!w) return null;
+    const a = S.answer;
+    if (!client.answers || !a) return null;
+    if (a.ready) {
+      return h('div.basebar.waitbar', { role: 'group', 'aria-label': 'Your answer' },
+        h('span', { text: a.ready === 'approval' ? 'Your approval goes to the next command that asks for this review.' : `Your ${unsent === 1 ? 'comment goes' : 'comments go'} to the next command that asks for this review.` }),
+        h('button.btn.sm', { onclick: async () => { await client.answers!.takeBack().catch(() => {}); void watchAnswers(); } }, 'Take it back'));
+    }
+    if (!a.waiting) return null;
     return h('div.basebar.waitbar', { role: 'group', 'aria-label': 'Answer this review' },
-      h('span', { text: `${w.who} is waiting for your answer${unsent ? `. You have ${unsent} comment${unsent === 1 ? '' : 's'} to send.` : ': comments, or approval with none.'}` }),
+      h('span', { text: `${a.who} is waiting for your answer${unsent ? `. You have ${unsent} comment${unsent === 1 ? '' : 's'} to send.` : ': comments, or approval with none.'}` }),
       h('button.btn.sm.pri', { onclick: () => void openComments() }, 'Answer'));
   }
 
@@ -563,6 +590,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function ended(title: string, text: string) {
     S.done = true;
     clearTimeout(serversTimer);
+    clearTimeout(answersTimer);
     clearTimeout(toastTimer);
     sheet = null;
     serversSheet = undefined;
@@ -1895,37 +1923,47 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       c.quote ? h('pre.mono', { style: { margin: '4px 0', whiteSpace: 'pre-wrap', color: 'var(--fg2)' }, text: c.quote }) : null,
       h('div', { text: c.body })))) : h('p', { text: 'No comments yet. Hover a line and press the + beside its number.' });
     const copy = () => void navigator.clipboard?.writeText(markdown).then(() => toast('Copied as Markdown.'), () => toast('Copy is not available here.'));
-    const w = client.waiting;
-    if (w) {
-      // Somebody is waiting: the comments, or approval with none, is the answer, and it ends the review.
+    const answers = client.answers;
+    if (answers) {
+      // A command can ask for this review's answer: the comments not sent yet, or approval with none.
+      const state = S.answer ?? (await answers.state().catch(() => undefined));
       const n = comments.length;
-      const them = w.who.charAt(0).toLowerCase() + w.who.slice(1);
+      const who = state?.who ?? 'A command';
+      const them = who.charAt(0).toLowerCase() + who.slice(1);
+      const waiting = !!state?.waiting;
       let sent = false;
       const answer = async () => {
         if (sent) return;
         sent = true;
         try {
-          if (n) {
-            const count = await client.send(id(), 'caller');
-            ended(`Sent ${count} comment${count === 1 ? '' : 's'}`, `${w.who} has ${count === 1 ? 'it' : 'them'}, and this review is closed. Your marks are kept for the next one.`);
-          } else {
-            await client.approve?.(id());
-            ended('Approved with no comments', `${w.who} has been told, and this review is closed.`);
+          const result = n ? await answers.send(id()) : { ...(await answers.approve(id())), sent: 0 };
+          const what = n ? `${n} comment${n === 1 ? '' : 's'}` : 'approval';
+          if (result.closed) {
+            return ended(n ? `Sent ${what}` : 'Approved with no comments', n ? `${who} has ${n === 1 ? 'it' : 'them'}, and this review is closed. Your marks are kept for the next one.` : `${who} has been told, and this review is closed.`);
           }
+          // The review stays open: more can be read and written, and the next command that asks is shown.
+          S.state = await client.call('review.get', { changeSetId: id() });
+          closeSheet();
+          await watchAnswers();
+          renderHead();
+          void renderHome(false);
+          toast(result.delivered ? `${n ? `Sent ${what} to` : 'Approval given to'} ${them}.` : `Your ${what} ${n > 1 ? 'go' : 'goes'} to the next command that asks for this review.`);
         } catch (err) {
           sent = false;
           toast(err instanceof Error ? err.message : String(err));
         }
       };
+      const explain = waiting
+        ? (n ? `Sending gives ${n === 1 ? 'this comment' : `these ${n} comments`} to ${them}${state?.closes ? ' and ends this review' : ''}. Run the review again to see what was done about ${n === 1 ? 'it' : 'them'}.` : `With no comments to send, your answer is approval. It goes to ${them}${state?.closes ? ' and ends this review' : ''}.`)
+        : `No command is asking for this review right now. ${n ? `Your ${n === 1 ? 'comment is' : 'comments are'}` : 'Approval is'} kept as your answer for the next one that does.`;
+      const label = n ? `Send ${n} comment${n === 1 ? '' : 's'}${waiting ? '' : ' when asked'}` : `Approve with no comments${waiting ? '' : ' when asked'}`;
       return openSheet('Your answer', list,
-        h('p.muted', { text: n
-          ? `Sending gives ${n === 1 ? 'this comment' : `these ${n} comments`} to ${them} and ends this review. Run the review again to see what was done about ${n === 1 ? 'it' : 'them'}.`
-          : `With no comments to send, your answer is approval. It goes to ${them} and ends this review.` }),
+        h('p.muted', { text: explain }),
         h('div.crow', null,
-          h('button.btn.pri', { onclick: () => void answer() }, n ? `Send ${n} comment${n === 1 ? '' : 's'}` : 'Approve with no comments'),
+          h('button.btn.pri', { onclick: () => void answer() }, label),
           n ? h('button.btn', { onclick: copy }, 'Copy as Markdown') : null));
     }
-    openSheet('Comments', list,
+        openSheet('Comments', list,
       h('div.crow', null,
         agents.length ? pick : h('span.muted', { text: 'No agents in this workspace to send to.' }),
         h('button.btn.pri', { disabled: !comments.length || !agents.length, onclick: () => void send() }, `Send ${comments.length} to the agent`),

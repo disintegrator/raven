@@ -22,7 +22,11 @@ Commands
                                --wait <minutes>    give up when nobody has answered by then
                                --no-pr             do not ask GitHub for the branch's pull request
                                --json              print { decision, message, comments, review }
-                             Exit code 0 when answered, 3 when not
+                               --no-background     serve the page from this command; it ends with the command
+                             Exit code 0 when answered, 3 when not. The page is served by a background
+                             process that the command starts: it keeps the page, and the language
+                             servers, between commands, and ends when nothing has needed it for a while
+  background [status|stop]   How the background process stands and which reviews it has open, or stop it
   serve [--port 4173]        Open the review in a browser and keep it open, with nobody waiting on it
   nav <path>:<line>[:<col>] <name>
                              Look a name up where it is written: by text search at once, then by the
@@ -51,6 +55,7 @@ const { values, positionals } = parseArgs({
     tailscale: { type: 'boolean' },
     open: { type: 'boolean' },
     pr: { type: 'boolean' },
+    background: { type: 'boolean' },
     wait: { type: 'string' },
     dir: { type: 'string', default: process.cwd() },
     base: { type: 'string' },
@@ -228,8 +233,32 @@ async function main() {
           ...(values.open !== undefined ? { open: values.open } : {}),
           ...(minutes ? { waitMinutes: minutes } : {}),
           ...(values.pr === false ? { pullRequests: false } : {}),
+          ...(values.background === false ? { background: false } : {}),
         });
         return;
+      }
+      case 'background': {
+        const [action = 'status'] = rest;
+        const { ask, logPath } = await import('./background.ts');
+        if (action === 'run') {
+          // What `raven review` starts, apart from itself. Not for running by hand.
+          const { runDaemon } = await import('./daemon.ts');
+          await runDaemon();
+          return;
+        }
+        if (action === 'stop') {
+          const said = await ask({ op: 'stop' });
+          return console.log(said ? 'The background process is stopping, and its language servers with it.' : 'The background process is not running.');
+        }
+        if (action !== 'status') throw new Error('Usage: raven background [status|stop]');
+        const status = await ask({ op: 'status' });
+        if (values.json) return print(status ?? { running: false });
+        if (status?.event !== 'status') return console.log(`The background process is not running. \`raven review\` starts it. Its last log is in ${tildePath(logPath())}.`);
+        const lines = [`Running since ${status.startedAt.slice(0, 16).replace('T', ' ')} UTC, pid ${status.pid}, serving on port ${status.port}${status.published ? `, published at ${status.published}` : ''}`];
+        if (status.unpublished) lines.push(status.unpublished);
+        if (!status.sessions.length) lines.push('No review is open.');
+        else lines.push(table([['REVIEW', 'CHECKOUT', 'COMMAND WAITING', 'PAGE'], ...status.sessions.map((s) => [s.title.slice(0, 40), tildePath(s.dir), s.waiting ? 'yes' : 'no', s.tailnet ?? s.url])]));
+        return console.log(lines.join('\n'));
       }
       case 'serve': {
         const { serve } = await import('./serve.ts');

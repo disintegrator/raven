@@ -1,13 +1,15 @@
 // Browser entry for `raven review` and `raven serve`: a ReviewClient over fetch.
-import { DARK_THEME, LIGHT_THEME, type ReviewClient } from '@raven/ui';
+import { DARK_THEME, LIGHT_THEME, type Answered, type AnswerState, type ReviewClient } from '@raven/ui';
 import { mountReview } from '@raven/ui/dom';
 
 interface PageConfig {
   dir: string;
   /** The key of this run. The server answers only calls that carry it. */
   token: string;
-  /** Who is waiting for this review's answer, when somebody is. */
-  waiting: { who: string } | null;
+  /** The path this review is served under: "" when it is the only one, "/r/<id>" among several. */
+  base: string;
+  /** Set when a command can ask for this review's answer: who that is, to start a sentence. */
+  answers: { who: string } | null;
 }
 const config = (window as unknown as { __REVIEW__: PageConfig }).__REVIEW__;
 
@@ -41,7 +43,7 @@ window.addEventListener('unhandledrejection', (event) => {
 async function post<T>(path: string, input: unknown): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-raven-token': config.token }, body: JSON.stringify(input) });
+    res = await fetch(`${config.base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-raven-token': config.token }, body: JSON.stringify(input) });
   } catch {
     unreachable();
     throw new Unreachable('The review cannot be reached.');
@@ -51,24 +53,28 @@ async function post<T>(path: string, input: unknown): Promise<T> {
   return json as T;
 }
 
+/** The review's host goes away with an answer that closes it: after that, not reaching it is not a fault. */
+const closing = <T extends Answered>(result: T): T => {
+  if (result.closed) answered = true;
+  return result;
+};
+
 const client: ReviewClient = {
   dir: config.dir,
   call: (method, input) => post(`/api/rpc/${method}`, input),
   openChange: (scope) => post('/api/open', { scope }),
-  // The one who can be answered is whoever is waiting. With nobody waiting, comments are copied.
-  agents: async () => (config.waiting ? [{ id: 'caller', title: config.waiting.who, status: 'waiting' }] : []),
-  send: async (changeSetId) => {
-    if (!config.waiting) throw new Error('Nobody is waiting on this review. Copy the comments as Markdown instead.');
-    const { sent } = await post<{ sent: number }>('/api/send', { changeSetId });
-    answered = true;
-    return sent;
+  // This host has no agents of its own to pick from: an answer goes to the command that asks for it.
+  agents: async () => [],
+  send: async () => {
+    throw new Error('Nobody is waiting on this review. Copy the comments as Markdown instead.');
   },
-  ...(config.waiting
+  ...(config.answers
     ? {
-        waiting: config.waiting,
-        approve: async (changeSetId: string) => {
-          await post('/api/approve', { changeSetId });
-          answered = true;
+        answers: {
+          state: () => post<AnswerState>('/api/answers', {}),
+          send: async (changeSetId: string) => closing(await post<Answered & { sent: number }>('/api/send', { changeSetId })),
+          approve: async (changeSetId: string) => closing(await post<Answered>('/api/approve', { changeSetId })),
+          takeBack: async () => void (await post('/api/take-back', {})),
         },
       }
     : {}),

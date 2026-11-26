@@ -1,6 +1,6 @@
-// `raven review` as an agent runs it: the command is started, the link it prints is used the way the
-// page would use it, and what the command prints back is read. Tailscale is a stand-in script, so
-// nothing is published anywhere.
+// `raven review --no-background` as an agent runs it: the command serves the page itself, the link it
+// prints is used the way the page would use it, and what the command prints back is read. Tailscale
+// is a stand-in script, so nothing is published anywhere. (The background process: background.test.ts.)
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -61,8 +61,8 @@ interface Run {
 }
 function run(repo: Fixture, args: string[], env: Record<string, string> = {}): Run {
   const home = mkdtempSync(join(scratch, 'home-'));
-  const child = spawn(process.execPath, [BIN, 'review', repo.dir, '--no-open', ...args], {
-    env: { ...process.env, XDG_STATE_HOME: join(home, 'state'), XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'), RAVEN_LSP: 'off', BROWSER: 'none', ...env },
+  const child = spawn(process.execPath, [BIN, 'review', repo.dir, '--no-open', '--no-background', ...args], {
+    env: { ...process.env, XDG_STATE_HOME: join(home, 'state'), XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'), XDG_RUNTIME_DIR: join(home, 'run'), RAVEN_LSP: 'off', BROWSER: 'none', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   running.push(child);

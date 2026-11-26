@@ -52,6 +52,10 @@ export interface LspSettings {
 export interface WebSettings {
   /** Publish the page over the person's tailnet with `tailscale serve`, for a browser on another machine. */
   tailscale: boolean;
+  /** The port the background process serves reviews on, so their address stays the same from day to day. */
+  port: number;
+  /** The background process ends after this long with no review open in a browser and no command waiting. */
+  idleMs: number;
 }
 
 export interface Settings {
@@ -112,7 +116,7 @@ export function defaultSettings(file = configFile()): Settings {
       trust: [],
       servers: BUILT_IN_SERVERS.map((s) => ({ ...s })),
     },
-    web: { tailscale: false },
+    web: { tailscale: false, port: 7283, idleMs: 30 * 60_000 },
   };
 }
 
@@ -171,10 +175,20 @@ export function settingsFrom(doc: unknown, file: string): Settings {
   if (doc.web !== undefined) {
     if (!isTable(doc.web)) bad('web', 'must be a table');
     else {
-      unknown(doc.web, 'web', ['tailscale']);
+      unknown(doc.web, 'web', ['tailscale', 'port', 'idle']);
       if (doc.web.tailscale !== undefined) {
         if (typeof doc.web.tailscale === 'boolean') out.web.tailscale = doc.web.tailscale;
         else bad('web.tailscale', 'must be true or false');
+      }
+      if (doc.web.port !== undefined) {
+        const port = doc.web.port;
+        if (typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535) out.web.port = port;
+        else bad('web.port', 'must be a port number from 1024 to 65535');
+      }
+      if (doc.web.idle !== undefined) {
+        const ms = parseDuration(doc.web.idle);
+        if (ms === undefined || ms <= 0) bad('web.idle', 'must be a time like "30m" or "2h"');
+        else out.web.idleMs = ms;
       }
     }
   }

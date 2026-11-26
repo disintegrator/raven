@@ -1,6 +1,8 @@
 # 0007 A review in the browser, asked for by a command
 
-Status: built on `main`, 2026-11-26. The first slice of a host that needs no Paseo.
+Status: built on `main`, 2026-11-26. The first slice of a host that needs no Paseo. What it says about
+one command serving one page is now `raven review --no-background`; by default a background process
+serves the pages (0008).
 
 ## Question
 
@@ -68,11 +70,7 @@ command, the person reviews in a browser, the command prints what they said?
 
 ## Not built
 
-- **A process that outlives one review.** Each run starts its own language servers and stops them
-  at the end: on a large Go module that is 10 to 30 seconds and several GiB every time. A background
-  process, started on demand and stopped when idle, would keep them warm, give the page one stable
-  address, and let a review outlast the command that asked for it (an agent's tool call that times
-  out ends the session today; marks and comments are kept, the link is not).
+- **A process that outlives one review.** Built since: 0008.
 - **Reviewing a pull request by its address**, without a checkout.
 - **Packaging.** The command runs TypeScript directly on Node 24 and bundles the page when it
   starts. There is no install step yet: it is run from this repository.

@@ -20,13 +20,40 @@ export interface ReviewClient {
   /** The directory rules apply to (the repository the change lives in). */
   readonly dir: string;
   /**
-   * Set where whoever opened the review is waiting for its answer: a command an agent ran. The review
-   * then asks for one, the comments or approval with none, and either ends it. `who` starts a
-   * sentence: "The command that opened this review".
+   * Set where a command can ask for the review's answer and wait for it (raven review). The review
+   * then shows when one is waiting, and gives its answer: the comments, or approval with none. Hosts
+   * that send comments to an agent of their own (Paseo) leave it out.
    */
-  readonly waiting?: { who: string };
-  /** Answers a waited-for review with approval and no comments. Hosts with nobody waiting leave it out. */
-  approve?(changeSetId: string): Promise<void>;
+  readonly answers?: Answers;
+}
+
+/** Where an answer stands. `who` starts a sentence: "The command that opened this review". */
+export interface AnswerState {
+  /** A command is waiting for the answer right now. */
+  waiting: boolean;
+  who: string;
+  /** An answer has been given that no command has yet; it goes to the next that asks. */
+  ready?: 'comments' | 'approval';
+  /** An answer ends the review: its host is the command that waits, and goes with it. */
+  closes?: boolean;
+}
+
+/** What became of an answer: handed to a waiting command or kept for the next, and whether that ended the review. */
+export interface Answered {
+  delivered: boolean;
+  /** The review's host has gone with the answer: the page has nothing more to show. */
+  closed: boolean;
+}
+
+export interface Answers {
+  /** Asked every few seconds, so the page knows when a command starts or stops waiting. */
+  state(): Promise<AnswerState>;
+  /** The comments not sent yet are the answer. */
+  send(changeSetId: string): Promise<Answered & { sent: number }>;
+  /** Approval with no comments is the answer. */
+  approve(changeSetId: string): Promise<Answered>;
+  /** Takes back an answer that no command has yet. */
+  takeBack(): Promise<void>;
 }
 
 /** Colours the app takes from its host; Paseo maps its theme here, the standalone page uses defaults. */

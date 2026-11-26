@@ -1,0 +1,154 @@
+// What the command line and the background process share: where the process is reached, and what
+// they say to each other.
+//
+// They talk over a Unix socket in a folder only the person can enter, one line of JSON a message.
+// A command connects, says what it wants, and for a review keeps the connection open while it waits:
+// the process knows a command is waiting for as long as its connection lasts.
+import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs';
+import { connect as connectSocket, type Socket } from 'node:net';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { stateRoot } from '@raven/core';
+import type { Comment } from '@raven/protocol';
+
+export type Request =
+  | { op: 'review'; dir: string; base?: string; head?: string; title?: string; pullRequests?: boolean; tailscale?: boolean }
+  /** The command has the answer it was sent. */
+  | { op: 'ack' }
+  | { op: 'status' }
+  | { op: 'stop' };
+
+export interface SessionInfo {
+  id: string;
+  title: string;
+  dir: string;
+  /** The review's page on this machine, with its key. */
+  url: string;
+  /** The same page on the tailnet, when it is published there. */
+  tailnet?: string;
+  /** A command is waiting for its answer. */
+  waiting: boolean;
+}
+
+export type Event =
+  | ({ event: 'session'; existing: boolean; pullRequest?: number; summary?: { files: number; additions: number; deletions: number; base: string; head: string }; notes: string[] } & SessionInfo)
+  | { event: 'answer'; decision: 'commented'; markdown: string; comments: Comment[] }
+  | { event: 'answer'; decision: 'approved' }
+  | { event: 'status'; pid: number; port: number; fingerprint: string; startedAt: string; sessions: SessionInfo[]; published?: string; unpublished?: string }
+  | { event: 'stopping' }
+  | { event: 'error'; message: string };
+
+/** The folder the socket is in: the person's runtime folder when the system gives one, else raven's state folder. */
+export function runtimeDir(env: Record<string, string | undefined> = process.env): string {
+  return env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, 'raven') : join(stateRoot(), 'run');
+}
+export const socketPath = (env: Record<string, string | undefined> = process.env) => join(runtimeDir(env), 'background.sock');
+export const logPath = () => join(stateRoot(), 'background.log');
+
+const SOURCES = fileURLToPath(new URL('../..', import.meta.url));
+/**
+ * Which code this is: the newest change among the source files. A background process started from
+ * older code than the command asking it is replaced, when no review depends on it.
+ */
+export function fingerprint(): string {
+  let newest = 0;
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'test' || entry.name.startsWith('.')) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx|json)$/.test(entry.name)) newest = Math.max(newest, statSync(full).mtimeMs);
+    }
+  };
+  try {
+    walk(SOURCES);
+  } catch {
+    // Unreadable sources: every process then counts as the same code.
+  }
+  return String(Math.round(newest));
+}
+
+/** A connection to the background process, or undefined when none is listening. */
+export function connect(env: Record<string, string | undefined> = process.env): Promise<Socket | undefined> {
+  return new Promise((resolve) => {
+    const socket = connectSocket(socketPath(env));
+    socket.once('connect', () => resolve(socket));
+    socket.once('error', () => resolve(undefined));
+  });
+}
+
+export const say = (socket: Socket, message: Request | Event) => void socket.write(`${JSON.stringify(message)}\n`);
+
+/** Calls back with each message that arrives on a connection, and once with undefined when it ends. */
+export function hear<T>(socket: Socket, each: (message: T | undefined) => void): void {
+  let pending = '';
+  socket.setEncoding('utf8');
+  socket.on('data', (chunk: string) => {
+    pending += chunk;
+    for (let at = pending.indexOf('\n'); at >= 0; at = pending.indexOf('\n')) {
+      const line = pending.slice(0, at);
+      pending = pending.slice(at + 1);
+      if (!line.trim()) continue;
+      try {
+        each(JSON.parse(line) as T);
+      } catch {
+        // A line that is not a message is passed over.
+      }
+    }
+  });
+  socket.once('close', () => each(undefined));
+  socket.on('error', () => {});
+}
+
+/** One question and its answer: connects, asks, resolves with the first message back. */
+export async function ask(request: Request, env: Record<string, string | undefined> = process.env): Promise<Event | undefined> {
+  const socket = await connect(env);
+  if (!socket) return undefined;
+  return new Promise((resolve) => {
+    hear<Event>(socket, (message) => {
+      resolve(message);
+      socket.destroy();
+    });
+    say(socket, request);
+  });
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Starts the background process, apart from this command: it goes on when the command ends. */
+function start(env: Record<string, string | undefined>): void {
+  mkdirSync(dirname(logPath()), { recursive: true });
+  const log = openSync(logPath(), 'a');
+  try {
+    const bin = fileURLToPath(new URL('./bin.ts', import.meta.url));
+    const child = spawn(process.execPath, [...process.execArgv, bin, 'background', 'run'], { detached: true, stdio: ['ignore', log, log], env: env as NodeJS.ProcessEnv });
+    child.unref();
+  } finally {
+    closeSync(log);
+  }
+}
+
+/**
+ * A connection to the background process, started first when it is not running. One that runs older
+ * code than this command is stopped and started anew when no review depends on it; when one does, it
+ * is used as it is, and `older` says so.
+ */
+export async function ensure(env: Record<string, string | undefined> = process.env): Promise<{ socket: Socket; older: boolean }> {
+  const status = await ask({ op: 'status' }, env);
+  let older = status?.event === 'status' && status.fingerprint !== fingerprint();
+  if (older && status?.event === 'status' && !status.sessions.length) {
+    await ask({ op: 'stop' }, env);
+    for (let i = 0; i < 50 && (await connect(env).then((s) => (s?.destroy(), !!s))); i++) await sleep(100);
+    older = false;
+  }
+  let socket = await connect(env);
+  if (socket) return { socket, older };
+  start(env);
+  for (let i = 0; i < 150; i++) {
+    await sleep(100);
+    socket = await connect(env);
+    if (socket) return { socket, older: false };
+  }
+  throw new Error(`The background process did not start. What it said is in ${logPath()}. Use --no-background to serve this review from the command itself.`);
+}
