@@ -80,8 +80,9 @@ test('a side trip opens panes to the right without resizing the ones open', { sk
   await page.waitForSelector('.pane.trip .sec h3');
   assert.match(await page.textContent('.pane.trip .where') ?? '', /certificate\.go:188/);
   await page.click('.pane.trip button.loc[data-loc$="certificate.go:471"]');
-  await page.waitForSelector('.pane.trip:nth-of-type(4) .code');
-  await page.click('.pane.trip:nth-of-type(4) .id[data-name="apply"]');
+  const place = page.locator('.pane.trip', { has: page.locator('.ttl2:text-is("certificate.go:471")') });
+  await place.locator('.code').waitFor();
+  await place.locator('.id[data-name="apply"]').first().click();
   await page.waitForFunction(() => document.querySelectorAll('.pane.trip').length === 3);
   const chips = await page.$$eval('.journey .chip', (els) => els.map((e) => e.textContent));
   assert.deepEqual(chips, ['certificate.go', 'decide', 'certificate.go:471', 'apply']);
@@ -90,7 +91,7 @@ test('a side trip opens panes to the right without resizing the ones open', { sk
   await page.waitForTimeout(400);
   await shot('02-trail');
   // Opening a place already on the trail goes there instead of opening it twice.
-  await page.click('.pane.trip:nth-of-type(4) .id[data-name="decide"]');
+  await place.locator('.id[data-name="decide"]').first().click();
   assert.equal(await page.$$eval('.pane.trip', (els) => els.length), 3);
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.querySelector('.strip')!.scrollLeft === 0);
@@ -154,7 +155,7 @@ test('existing lines name the pull request that last changed them, removed code 
   const chips = await page.$$eval('.journey .chip', (els) => els.map((e) => e.textContent));
   assert.deepEqual(chips, ['attestation.go', '#5922']);
   assert.equal(await page.textContent('.journey .tally'), '2 lines of inquiry');
-  const tops = await page.$$eval('.plane > .pane.trip', (els) => els.map((e) => (e as HTMLElement).offsetTop));
+  const tops = await page.$$eval('.plane .span > .pane.trip', (els) => els.map((e) => (e.parentElement as HTMLElement).offsetTop));
   assert.ok(tops[1]! > tops[0]!, 'the commit is on a lane below the history');
   await page.keyboard.press('Escape');
 });
@@ -177,7 +178,10 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
     await p.waitForFunction(() => document.querySelector('.strip')!.scrollLeft > 0);
     await p.waitForTimeout(800);
     assert.equal((await box('.p-out')).left, 0, 'the outline is pinned');
-    assert.equal((await box('.pane.trip')).left, (await box('.p-out')).right + 24, 'the trip lines up a gutter from the outline');
+    const [outline, yours, trip] = [await box('.p-out'), await box('.p-home'), await box('.pane.trip')];
+    assert.equal(trip.right, 1210, 'the trip rests against the right edge of the view');
+    assert.equal(trip.left, yours.right + 24, 'a gutter apart');
+    assert.ok(Math.abs(yours.right - outline.right - (1210 - 280) * 0.1) <= 1, `a tenth of your place stays in sight: ${yours.right - outline.right}px`);
     // o folds it to a rail, the panes widen to two columns, and the choice is kept.
     await p.click('.pane.trip .pane-h');
     await p.keyboard.press('o');
@@ -212,14 +216,35 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
   }
 });
 
-test('side trips form a tree on the canvas: a fork takes its own lane, and the map shows every line', { skip }, async () => {
+test('side trips form a tree on the canvas: forks take lanes, origins stay in sight, the map shows and closes lines', { skip }, async () => {
   const p = await browser!.newPage({ viewport: { width: 1512, height: 900 } });
-  const panes = () => p.$$eval('.plane > .pane.trip', (els) => els.map((e) => {
-    const el = e as HTMLElement;
-    return { name: el.querySelector('.ttl2')?.textContent ?? '', left: el.offsetLeft, top: el.offsetTop, focus: el.classList.contains('focus') };
+  // A pane's place on the plane is its wrapper's: as tall as the lanes it spans.
+  const panes = () => p.$$eval('.plane .span > .pane.trip', (els) => els.map((e) => {
+    const box = e.parentElement as HTMLElement;
+    return { name: e.querySelector('.ttl2')?.textContent ?? '', left: box.offsetLeft, top: box.offsetTop, height: box.offsetHeight, focus: e.classList.contains('focus') };
   }));
+  const names = async () => (await panes()).map((x) => x.name);
+  const focused = async () => (await panes()).find((x) => x.focus)?.name;
   const chips = () => p.$$eval('.journey .chip', (els) => els.map((e) => e.textContent));
-  const trip = (name: string) => p.locator('.plane > .pane.trip', { has: p.locator(`.ttl2:text-is("${name}")`) });
+  const trip = (name: string) => p.locator('.plane .pane.trip', { has: p.locator(`.ttl2:text-is("${name}")`) });
+  /** Where a pane shows in the canvas view, or null when none of it does. */
+  const seen = (sel: ReturnType<typeof trip>) => sel.evaluate((e) => {
+    const r = e.getBoundingClientRect();
+    const v = document.querySelector('.strip')!.getBoundingClientRect();
+    const inset = document.querySelector('.p-out')!.getBoundingClientRect().right;
+    const [l, rt] = [Math.max(r.left, inset), Math.min(r.right, v.right)];
+    return rt > l && r.bottom > v.top && r.top < v.bottom ? { left: Math.round(l - v.left), right: Math.round(rt - v.left), top: Math.round(r.top - v.top), all: l === r.left && rt === r.right } : null;
+  });
+  /** Waits until the canvas has stopped gliding: the same scroll position on two reads, 200 ms apart. */
+  const settled = async () => {
+    const read = () => p.$eval('.strip', (s) => `${s.scrollLeft},${s.scrollTop}`);
+    for (let was = await read(), tries = 0; tries < 30; tries++) {
+      await p.waitForTimeout(200);
+      const now = await read();
+      if (now === was) return;
+      was = now;
+    }
+  };
   try {
     await p.goto(server!.url);
     await p.waitForSelector('.p-home .seg-h');
@@ -233,6 +258,13 @@ test('side trips form a tree on the canvas: a fork takes its own lane, and the m
     await trip('decide').locator('.id[data-name="certState"]').first().click();
     await trip('certState').locator('.sy-name').waitFor();
     assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certState']);
+    // The fork is a lane down, yet the pane it came from is still beside it: decide spans both lanes.
+    await settled();
+    const [origin, fork] = [await seen(trip('decide')), await seen(trip('certState'))];
+    assert.ok(origin?.all && fork?.all && origin.top === 0 && fork.top === 0, 'the fork and its origin are both wholly in view');
+    assert.equal(fork!.left, origin!.right + 24, 'the fork sits a gutter right of the pane it came from');
+    assert.equal(await seen(trip('certificate.go:471')), null, 'the other line is out of sight, a lane up');
+
     // And a third line straight from your place.
     await p.keyboard.press('Escape');
     await p.waitForFunction(() => document.querySelector('.strip')!.scrollTop === 0 && document.querySelector('.strip')!.scrollLeft === 0);
@@ -244,6 +276,7 @@ test('side trips form a tree on the canvas: a fork takes its own lane, and the m
     assert.ok(at.certState!.top > at.decide!.top && at.apply!.top > at.certState!.top, 'each fork takes the next lane down');
     assert.equal(at.certState!.left, at['certificate.go:471']!.left, 'both trips from decide start beside it');
     assert.equal(at.apply!.left, at.decide!.left, 'both trips from your place start beside it');
+    assert.ok(at.decide!.height > at.certState!.height * 2, 'decide spans the two lanes that grew from it');
     assert.equal(await p.$$eval('.links path', (els) => els.length), 4, 'a line joins each pane to the one it was opened from');
     assert.equal(await p.textContent('.p-home .forks'), '2 lines from here');
 
@@ -262,12 +295,13 @@ test('side trips form a tree on the canvas: a fork takes its own lane, and the m
     await p.mouse.move(header.x + 200, header.y + 15);
     await p.mouse.wheel(0, 600);
     await p.waitForFunction((top) => Math.abs(document.querySelector('.strip')!.scrollTop - top) < 2, at.certState!.top);
+    assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certState'], 'the trail bar follows the lane in view');
 
     // The map: every pane in view at once. Clicking one returns to it at full size.
     await p.keyboard.press('m');
     const fits = await p.evaluate(() => {
       const view = document.querySelector('.strip')!.getBoundingClientRect();
-      return [...document.querySelectorAll('.plane > .pane:not(.ghost)')].every((e) => {
+      return [...document.querySelectorAll('.plane .span > .pane')].every((e) => {
         const r = e.getBoundingClientRect();
         return r.left >= view.left && r.right <= view.right && r.top >= view.top && r.bottom <= view.bottom;
       });
@@ -279,14 +313,27 @@ test('side trips form a tree on the canvas: a fork takes its own lane, and the m
     assert.equal(await p.$eval('.pr-root', (e) => e.classList.contains('map')), false);
     assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certificate.go:471']);
 
-    // J goes to the line below; x closes a pane and everything opened from it.
+    // J goes to the line below; h back to the pane both lines came from, without leaving that line.
     await p.keyboard.press('J');
-    assert.equal((await panes()).find((x) => x.focus)?.name, 'certState');
+    assert.equal(await focused(), 'certState');
     await p.keyboard.press('h');
-    assert.equal((await panes()).find((x) => x.focus)?.name, 'decide');
-    await p.keyboard.press('x');
-    assert.deepEqual((await panes()).map((x) => x.name), ['apply']);
+    assert.equal(await focused(), 'decide');
+    assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certState']);
+
+    // On the map, a pane's close button marks what would go, then closes that whole sub-branch.
+    await p.keyboard.press('m');
+    await trip('decide').locator('.shade-x').hover();
+    assert.deepEqual(await p.$$eval('.span.doomed .ttl2', (els) => els.map((e) => e.textContent)), ['decide', 'certificate.go:471', 'certState']);
+    if (SHOTS) await p.screenshot({ path: join(SHOTS, '08-map-close.png') });
+    await trip('decide').locator('.shade-x').click();
+    assert.deepEqual(await names(), ['apply']);
+    assert.match(await p.textContent('.toast') ?? '', /^Closed 3 panes/);
+    assert.equal(await p.$eval('.pr-root', (e) => e.classList.contains('map')), true, 'the map stays open');
     assert.equal(await p.textContent('.journey .tally'), '1 line of inquiry');
+    // And x, at full size, closes the focused pane.
+    await trip('apply').locator('.shade').click();
+    await p.keyboard.press('x');
+    assert.deepEqual(await names(), []);
   } finally {
     await p.close();
   }

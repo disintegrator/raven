@@ -58,15 +58,21 @@ const OUTLINE_W = 280;
 const RAIL_W = 40;
 const OUTLINE_PREF = 'paseo-review.outline';
 // The canvas. Every pane has a gutter on its left, where the line from the pane it was opened from
-// arrives. Lanes, one for each line of inquiry, are a view tall with a gap between them.
+// arrives. Lanes, one for each line of inquiry, are a view tall with a gap between them. A pane spans
+// every lane that grows from it and stays in view on each, so the pane left of any pane is the one it
+// was opened from.
 const GUT = 24;
+/** No pane is wider than this share of the view, so a tenth of the pane before it stays in sight. */
+const PEEK = 0.1;
 const LANE_GAP = 24;
 /** Where a line leaves and enters a pane: the middle of its header. */
 const LINK_Y = 17;
 /** The map never shows the plane larger than this, so it always reads as zoomed out. */
 const MAP_MAX = 0.6;
 const MAP_PAD = 20;
-interface Box { x: number; y: number; w: number; h: number; lane: number }
+/** A pane's place on the plane. Its height covers every lane it spans; the pane itself is one lane tall. */
+interface Box { x: number; y: number; w: number; h: number; lane: number; span: number }
+const covers = (b: Box, lane: number) => lane >= b.lane && lane < b.lane + b.span;
 const SVG = 'http://www.w3.org/2000/svg';
 function readOutlinePref(): boolean {
   try {
@@ -144,6 +150,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     /** Where your place and each side trip lie on the plane at full size, from the last layout. */
     boxes: new Map<string, Box>(),
     laneHeight: 0,
+    /** The lane in view: the line of inquiry the trail bar shows. */
+    lane: 0,
     find: { open: false, q: '', hits: [] as number[], at: -1 },
     shelfOpen: false,
     error: '',
@@ -164,7 +172,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   const ghost = h('section.pane.ghost', { 'aria-hidden': 'true' }, h('div'));
   const links = document.createElementNS(SVG, 'svg');
   links.setAttribute('class', 'links');
-  const plane = h('div.plane', null, home, ghost);
+  // Each pane sits in a wrapper as tall as the lanes it spans, and sticks to the top of the view inside it.
+  const plane = h('div.plane', null, h('div.span', null, home), ghost);
   plane.prepend(links);
   const sizer = h('div.sizer', null, plane);
   strip.append(h('div.space', null, out, sizer));
@@ -318,16 +327,15 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (s && !S.error) toast(`Reviewing against ${s.baseRef}: ${fmt(s.total.files)} files, +${fmt(s.total.additions)} −${fmt(s.total.deletions)}.`);
   }
 
-  /** The trail bar: the line of inquiry the focused pane is on, from your place to the line's end. */
+  /** The trail bar: the line of inquiry in view, from your place to the line's end. */
   function renderJourney() {
     const bar = $('.journey', head);
     if (!bar) return;
     const list = S.trails.get(homeKey());
     bar.hidden = !list.length;
     if (!list.length) return void bar.replaceChildren();
-    // Up to the focused pane, then on along the first trip from each pane: the rest of the same line.
-    const line = S.trails.path(homeKey(), S.focus);
-    for (let next = S.trails.children(homeKey(), line.at(-1)?.id ?? 'home')[0]; next; next = S.trails.children(homeKey(), next.id)[0]) line.push(next);
+    // The lane in view, left to right: every pane that spans it, from your place to the line's end.
+    const line = list.filter((p) => { const b = S.boxes.get(p.id); return !!b && covers(b, S.lane); }).sort((p, q) => S.boxes.get(p.id)!.x - S.boxes.get(q.id)!.x);
     const lines = S.trails.lines(homeKey());
     const chip = (pid: string, text: string, cls = '') => h(`button.chip${cls}`, { data: { chip: pid }, title: text, onclick: () => (S.map ? zoomTo(pid) : setFocus(pid)), text });
     bar.replaceChildren(
@@ -722,9 +730,9 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   // ------------------------------------------------------------------ side trips: the canvas
   /**
    * Lays the canvas out. Pane widths come from the space right of the outline: one column below
-   * 1,080 px of it, three from 2,100. Each pane sits a gutter right of the pane it was opened from, on
-   * the lane of its line of inquiry, and a lane is as tall as the view. For the map, the plane is
-   * scaled to fit.
+   * 1,080 px of it, three from 2,100. Each pane sits a gutter right of the pane it was opened from and
+   * spans the lanes of every line that grows from it; a lane is as tall as the view. For the map, the
+   * plane is scaled to fit.
    */
   function layout() {
     const vw = strip.clientWidth;
@@ -735,9 +743,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     S.inset = anchored && open ? ow : RAIL_W;
     const avail = Math.max(0, vw - S.inset);
     const cols = avail >= 2100 ? 3 : avail >= 1080 ? 2 : 1;
-    // A column is a gutter and a pane.
+    // A column is a gutter and a pane. No pane fills the view: the pane before it keeps a tenth.
     const unit = Math.max(240, Math.floor(avail / cols));
-    const widthOf = (k: number) => (cols === 1 ? unit : Math.round(unit * k)) - GUT;
+    const widest = Math.round(avail * (1 - PEEK)) - GUT;
+    const widthOf = (k: number) => Math.min(widest, (cols === 1 ? unit : Math.round(unit * k)) - GUT);
     strip.style.setProperty('--ow', `${ow}px`);
     strip.style.setProperty('--rail', `${RAIL_W}px`);
     strip.style.setProperty('--vh', `${vh}px`);
@@ -746,53 +755,58 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const list = S.trails.get(homeKey());
     const placed = S.trails.place(homeKey());
     const step = vh + LANE_GAP;
-    const homeBox: Box = { x: GUT, y: 0, w: widthOf(homeWidth), h: vh, lane: 0 };
+    const tall = (span: number) => span * vh + (span - 1) * LANE_GAP;
+    const lanes = placed.get('home')!.span;
+    const homeBox: Box = { x: GUT, y: 0, w: widthOf(homeWidth), h: tall(lanes), lane: 0, span: lanes };
     const boxes = new Map<string, Box>([['home', homeBox]]);
     // Opening order puts a pane after the pane it was opened from, so its origin is always placed first.
     for (const p of list) {
       const origin = boxes.get(p.from) ?? homeBox;
-      const lane = placed.get(p.id)?.lane ?? 0;
-      boxes.set(p.id, { x: origin.x + origin.w + GUT, y: lane * step, w: widthOf(p.width), h: vh, lane });
+      const at = placed.get(p.id) ?? { lane: 0, span: 1 };
+      boxes.set(p.id, { x: origin.x + origin.w + GUT, y: at.lane * step, w: widthOf(p.width), h: tall(at.span), lane: at.lane, span: at.span });
     }
     S.boxes = boxes;
     S.laneHeight = vh;
+    S.lane = Math.min(S.lane, lanes - 1);
     // With no side trip yet, the hint stands where the first one will open.
-    const hint: Box = { x: homeBox.x + homeBox.w + GUT, y: 0, w: widthOf(1), h: vh, lane: 0 };
+    const hint: Box = { x: homeBox.x + homeBox.w + GUT, y: 0, w: widthOf(1), h: vh, lane: 0, span: 1 };
     const all = list.length ? [...boxes.values()] : [homeBox, hint];
-    const lanes = 1 + Math.max(...all.map((b) => b.lane));
-    const right = Math.max(...all.map((b) => b.x + b.w)) + GUT;
-    const height = lanes * vh + (lanes - 1) * LANE_GAP;
-    // Wide enough to bring any pane's gutter to the outline's edge.
-    const width = Math.max(right, Math.max(...all.map((b) => b.x)) - GUT + avail);
+    const right = Math.max(...all.map((b) => b.x + b.w));
+    const height = tall(lanes);
+    const width = Math.max(avail, right);
 
-    const put = (el: HTMLElement | undefined, b: Box) => {
+    const put = (el: HTMLElement | null | undefined, b: Box) => {
       if (el) Object.assign(el.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
     };
-    for (const [pid, b] of boxes) put(paneEl(pid), b);
+    for (const [pid, b] of boxes) put(paneEl(pid)?.parentElement, b);
     put(ghost, hint);
 
-    // A line from each pane back to the pane it was opened from: straight across the gutter along a
-    // lane, and down the gutter first to a new lane.
+    // A line from each pane to the pane it was opened from, across the gutter on the pane's own lane.
+    // A fork's line also runs down the gutter from the trip before it, so forks hang from one spine.
     links.setAttribute('width', String(width));
     links.setAttribute('height', String(height));
+    const before = new Map<string, Box>();
     links.replaceChildren(...list.map((p) => {
       const a = boxes.get(p.from) ?? homeBox;
       const b = boxes.get(p.id)!;
-      const [sx, sy, ex, ey] = [a.x + a.w, a.y + LINK_Y, b.x, b.y + LINK_Y];
+      const [sx, ex, y] = [a.x + a.w, b.x, b.y + LINK_Y];
+      const prev = before.get(p.from);
+      before.set(p.from, b);
       const path = document.createElementNS(SVG, 'path');
-      path.setAttribute('d', a.lane === b.lane ? `M${sx} ${sy}H${ex}` : `M${sx} ${sy}H${sx + GUT / 2}V${ey}H${ex}`);
+      path.setAttribute('d', `M${sx} ${y}H${ex}${prev ? `M${sx + GUT / 2} ${prev.y + LINK_Y}V${y}` : ''}`);
       path.dataset.to = p.id;
       return path;
     }));
 
     // The map shows the whole tree, centred, never larger than MAP_MAX so it always reads as zoomed out.
-    const scale = S.map ? Math.max(0.05, Math.min(MAP_MAX, (avail - 2 * MAP_PAD) / right, (vh - 2 * MAP_PAD) / height)) : 1;
+    const fit = right + GUT;
+    const scale = S.map ? Math.max(0.05, Math.min(MAP_MAX, (avail - 2 * MAP_PAD) / fit, (vh - 2 * MAP_PAD) / height)) : 1;
     root.style.setProperty('--scale', String(scale));
-    const mapW = Math.max(avail, right * scale + 2 * MAP_PAD);
+    const mapW = Math.max(avail, fit * scale + 2 * MAP_PAD);
     const mapH = Math.max(vh, height * scale + 2 * MAP_PAD);
     Object.assign(plane.style, {
       width: `${width}px`, height: `${height}px`,
-      left: S.map ? `${Math.round((mapW - right * scale) / 2)}px` : '0', top: S.map ? `${Math.round((mapH - height * scale) / 2)}px` : '0',
+      left: S.map ? `${Math.round((mapW - fit * scale) / 2)}px` : '0', top: S.map ? `${Math.round((mapH - height * scale) / 2)}px` : '0',
       transform: S.map ? `scale(${scale})` : '',
     });
     Object.assign(sizer.style, S.map ? { width: `${mapW}px`, height: `${mapH}px` } : { width: `${width}px`, height: `${height}px` });
@@ -831,40 +845,61 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       writeOutlinePref(open);
     }
     layout();
-    // Pane widths follow the outline: bring the focused pane back against the outline's edge.
-    reveal(S.focus, 'align');
+    // Pane widths follow the outline: bring the focused pane back to rest.
+    reveal(S.focus, 'rest');
+  }
+
+  /** The line of inquiry in view. The trail bar follows it. */
+  function setLane(lane: number) {
+    if (lane === S.lane) return;
+    S.lane = lane;
+    renderJourney();
   }
 
   function edges() {
     const x = strip.scrollLeft;
-    const y = strip.scrollTop;
     const vw = strip.clientWidth - S.inset;
-    const vh = strip.clientHeight;
     strip.classList.toggle('scrolled', x > 0);
     for (const c of $$('.journey .chip', head)) {
       const b = S.boxes.get(c.dataset.chip!);
       if (!b) continue;
-      const seenX = Math.min(b.x + b.w, x + vw) - Math.max(b.x, x);
-      const seenY = Math.min(b.y + b.h, y + vh) - Math.max(b.y, y);
-      c.classList.toggle('vis', S.map || (seenX > Math.min(b.w, vw) * 0.5 && seenY > b.h * 0.5));
+      const seen = Math.min(b.x + b.w, x + vw) - Math.max(b.x, x);
+      c.classList.toggle('vis', S.map || seen > Math.min(b.w, vw) * 0.5);
       c.classList.toggle('cur', c.dataset.chip === S.focus);
     }
   }
 
   /**
-   * Brings a pane into view: its lane to the top, and sideways only as far as needed. 'align' puts its
-   * gutter at the outline's edge. The outline is pinned and the map shows everything, so both do nothing.
+   * Where a scroll started from here is heading. Opening a pane while another glide is under way ends
+   * that glide early, and the browser reports it as a finished scroll: until this one arrives, such a
+   * report must not snap the view or change the lane. Input from the reviewer cancels it.
    */
-  function reveal(pid: string, how: 'smooth' | 'jump' | 'align' = 'smooth') {
+  let goal: { x: number; y: number; until: number } | undefined;
+  function scrollCanvas(x: number, y: number, smooth: boolean) {
+    goal = smooth ? { x, y, until: performance.now() + 1500 } : undefined;
+    strip.scrollTo({ left: x, top: y, behavior: smooth ? 'smooth' : 'auto' });
+  }
+
+  /**
+   * Where the view rests on a pane: its right edge at the view's edge. That leaves the pane it was
+   * opened from in view on its left: all of it where two fit, a tenth of it where one does.
+   */
+  const restOf = (b: Box) => Math.max(0, b.x + b.w - (strip.clientWidth - S.inset));
+
+  /**
+   * Brings a pane into view. A pane that spans the lane in view is already on it; otherwise the view
+   * goes to the pane's own lane. Sideways, the view moves only when the pane is not wholly in sight
+   * ('rest' moves it regardless). The outline is pinned and the map shows everything: both do nothing.
+   */
+  function reveal(pid: string, how: 'smooth' | 'jump' | 'rest' = 'smooth') {
     const b = S.boxes.get(pid);
     if (!b || S.map) return;
+    const lane = covers(b, S.lane) ? S.lane : b.lane;
     let x = strip.scrollLeft;
-    const showsRight = S.inset + b.x + b.w - strip.clientWidth;
-    if (x < showsRight) x = showsRight;
-    if (x > b.x - GUT || how === 'align') x = b.x - GUT; // never cut a pane on its left, where lines begin
-    x = Math.max(0, x);
-    const y = b.lane * (S.laneHeight + LANE_GAP);
-    if (Math.abs(x - strip.scrollLeft) > 0.5 || Math.abs(y - strip.scrollTop) > 0.5) strip.scrollTo({ left: x, top: y, behavior: how === 'smooth' ? 'smooth' : 'auto' });
+    if (how === 'rest' || b.x < x || b.x + b.w > x + strip.clientWidth - S.inset) x = restOf(b);
+    const y = lane * (S.laneHeight + LANE_GAP);
+    setLane(lane);
+    if (Math.abs(x - strip.scrollLeft) > 0.5 || Math.abs(y - strip.scrollTop) > 0.5) scrollCanvas(x, y, how === 'smooth');
   }
 
   function setFocus(pid: string, opts: { quiet?: boolean } = {}) {
@@ -872,12 +907,9 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (pid === 'out') toggleOutline(true);
     else if (strip.dataset.side === 'floating' && S.floatOpen) toggleOutline(false);
     const el = paneEl(pid) ?? home;
-    const next = paneEl(pid) ? pid : 'home';
-    const moved = next !== S.focus;
-    S.focus = next;
+    S.focus = paneEl(pid) ? pid : 'home';
     for (const p of $$('.pane.focus', strip)) p.classList.remove('focus');
     el.classList.add('focus');
-    if (moved) renderJourney(); // the trail bar follows the focused pane's line
     if (!opts.quiet) reveal(S.focus);
     markOrigins();
     paintLinks();
@@ -902,12 +934,16 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function renderTrips() {
     const list = S.trails.get(homeKey());
     const ids = new Set(list.map((p) => p.id));
-    for (const [pid, el] of paneEls) if (!ids.has(pid) || !el.isConnected) { el.remove(); paneEls.delete(pid); }
+    for (const [pid, el] of paneEls) {
+      if (ids.has(pid) && el.isConnected) continue;
+      el.parentElement?.remove();
+      paneEls.delete(pid);
+    }
     for (const p of list) {
       if (paneEls.has(p.id)) continue;
       const el = tripPane(p);
       paneEls.set(p.id, el);
-      plane.append(el);
+      plane.append(h('div.span', null, el));
     }
     ghost.hidden = list.length > 0;
     ghost.firstElementChild!.replaceChildren(
@@ -945,7 +981,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
   function goHome() {
     setFocus('home', { quiet: true });
-    strip.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+    setLane(0);
+    scrollCanvas(0, 0, true);
   }
 
   /** The map: the whole canvas scaled to fit. Clicking a pane there returns to it at full size. */
@@ -956,11 +993,22 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     layout();
     renderJourney();
     if (on) strip.scrollTo({ left: 0, top: 0 });
-    else reveal(S.focus, 'jump');
+    else reveal(S.focus, 'rest');
   }
   function zoomTo(pid: string) {
     setFocus(pid, { quiet: true });
     toggleMap(false);
+  }
+
+  /** On the map: marks the panes that closing this one would close, while its close button is hovered. */
+  function doom(pid: string, on: boolean) {
+    for (const p of S.trails.subtree(homeKey(), pid)) paneEl(p.id)?.parentElement?.classList.toggle('doomed', on);
+  }
+  /** On the map: closes a pane and everything opened from it, and says how much went. */
+  function closeBranch(pid: string) {
+    const n = S.trails.subtree(homeKey(), pid).length;
+    closeTrip(pid);
+    toast(n === 1 ? 'Closed 1 pane.' : `Closed ${n} panes: that line of inquiry, from there on.`);
   }
 
   function cycleWidth(p: Pane | null) {
@@ -973,30 +1021,38 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       renderHomeHead();
     }
     layout();
-    setFocus(p?.id ?? 'home');
+    reveal(p?.id ?? 'home', 'rest');
+    setFocus(p?.id ?? 'home', { quiet: true });
   }
 
-  /** h and l: back to the pane this one was opened from, and on to the first pane opened from it. */
+  /** h and l: back to the pane this one was opened from, and on to the pane opened from it on the lane in view. */
   function movePane(d: number) {
     if (d < 0) {
       const pane = S.trails.get(homeKey()).find((p) => p.id === S.focus);
       setFocus(S.focus === 'home' ? 'out' : pane?.from ?? 'home');
     } else if (S.focus === 'out') setFocus('home');
     else {
-      const next = S.trails.children(homeKey(), S.focus)[0];
+      const kids = S.trails.children(homeKey(), S.focus);
+      const next = kids.find((k) => { const b = S.boxes.get(k.id); return !!b && covers(b, S.lane); }) ?? kids[0];
       if (next) setFocus(next.id);
     }
   }
 
-  /** J and K: to the nearest pane on the lane below or above, which is the next line of inquiry. */
+  /**
+   * J and K: the lane below or above, which is the next line of inquiry. Focus goes to the pane on it
+   * nearest the focused one. A pane that spans both lanes keeps the focus, and only the view moves.
+   */
   function moveLane(d: number) {
+    const lane = S.lane + d;
     const cur = S.boxes.get(S.focus) ?? S.boxes.get('home')!;
     let best: string | undefined;
     for (const [pid, b] of S.boxes) {
-      if (b.lane !== cur.lane + d) continue;
+      if (!covers(b, lane)) continue;
       if (!best || Math.abs(b.x - cur.x) < Math.abs(S.boxes.get(best)!.x - cur.x)) best = pid;
     }
-    if (best) setFocus(best);
+    if (!best) return;
+    setLane(lane);
+    setFocus(best);
   }
 
   function tripPane(p: Pane): HTMLElement {
@@ -1013,7 +1069,14 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       h('button.btn.sm.wbtn', { onclick: () => cycleWidth(p), title: 'Width of this pane (w)' }, sizeName(p.width)),
       h('button.x', { onclick: () => closeTrip(p.id), title: 'Close this pane and what was opened from it (x)', 'aria-label': 'Close this pane' }, '×')),
       body,
-      h('div.shade', { onclick: () => zoomTo(p.id) }, h('div.shade-lab', { text: label(p.target) })));
+      // On the map: a card to click, with a button that closes this pane and all that grew from it.
+      h('div.shade', { onclick: () => zoomTo(p.id) },
+        h('div.shade-lab', { text: label(p.target) }),
+        h('button.shade-x', {
+          title: 'Close this pane and everything opened from it', 'aria-label': `Close ${label(p.target)} and everything opened from it`,
+          onmouseenter: () => doom(p.id, true), onmouseleave: () => doom(p.id, false),
+          onclick: (e: Event) => { e.stopPropagation(); closeBranch(p.id); },
+        }, '×')));
     void fillTrip(p, body);
     return el;
   }
@@ -1411,7 +1474,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const pane = S.trails.get(homeKey()).find((p) => p.id === S.focus) ?? null;
     const act: Record<string, () => void> = {
       j: () => next(1), k: () => next(-1), h: () => movePane(-1), l: () => movePane(1),
-      J: () => moveLane(1), K: () => moveLane(-1), m: () => toggleMap(),
+      J: () => moveLane(1), K: () => moveLane(-1), m: () => toggleMap(), Enter: () => toggleMap(false),
       v: () => void markFile(false), t: () => setMode(S.mode === 'outline' ? 'files' : 'outline'),
       '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), x: () => (pane ? closeTrip(pane.id) : undefined), o: () => toggleOutline(),
     };
@@ -1430,14 +1493,20 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   strip.addEventListener('scroll', () => requestAnimationFrame(edges), { passive: true });
   // Snapping in JavaScript, not CSS (decision 0001): CSS snapping pulled every wheel notch and small
   // swipe back to the pane it started from. When scrolling ends and the wheel is idle, glide to the
-  // nearest lane, and on it to a pane's gutter: the next one in the direction of travel for short
-  // moves, the nearest otherwise. A lane is a view tall, so it changes only on a deliberate scroll.
+  // nearest lane, and on it to a pane's rest position: the next one in the direction of travel for
+  // short moves, the nearest otherwise. A lane is a view tall, so it changes only on a deliberate scroll.
   let rest = { x: 0, y: 0 };
   let lastWheel = 0;
   let snapTimer: ReturnType<typeof setTimeout> | undefined;
-  strip.addEventListener('wheel', () => { lastWheel = performance.now(); }, { passive: true });
+  strip.addEventListener('wheel', () => { lastWheel = performance.now(); goal = undefined; }, { passive: true });
+  strip.addEventListener('touchstart', () => { goal = undefined; }, { passive: true });
   const snapNow = () => {
     if (S.map) return;
+    if (goal) {
+      const arrived = Math.abs(strip.scrollLeft - goal.x) <= 1 && Math.abs(strip.scrollTop - goal.y) <= 1;
+      if (!arrived && performance.now() < goal.until) return;
+      goal = undefined;
+    }
     const idle = performance.now() - lastWheel;
     if (idle < 160) {
       clearTimeout(snapTimer);
@@ -1448,9 +1517,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const y = strip.scrollTop;
     const step = S.laneHeight + LANE_GAP;
     const boxes = [...S.boxes.values()];
-    const lane = Math.max(0, Math.min(Math.max(...boxes.map((b) => b.lane)), Math.round(y / step)));
-    const max = strip.scrollWidth - strip.clientWidth;
-    const lefts = [...new Set(boxes.filter((b) => b.lane === lane).map((b) => Math.max(0, Math.min(b.x - GUT, max))))].sort((a, b) => a - b);
+    const lane = Math.max(0, Math.min((S.boxes.get('home')?.span ?? 1) - 1, Math.round(y / step)));
+    // Every pane that spans the lane is on it. The view rests with a pane's right edge at its own edge.
+    const lefts = [...new Set(boxes.filter((b) => covers(b, lane)).map(restOf))].sort((a, b) => a - b);
+    setLane(lane);
     const travel = x - rest.x;
     const width = (S.boxes.get(S.focus) ?? S.boxes.get('home'))?.w || strip.clientWidth / 2;
     let tx = lefts.reduce((best, e) => (Math.abs(e - x) < Math.abs(best - x) ? e : best), lefts[0] ?? 0);

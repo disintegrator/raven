@@ -16,18 +16,28 @@ A structured canvas. The tree decides where every pane goes; nothing is arranged
   its line of inquiry. Each later trip from the same pane is a fork: a new line.
 - **Lanes.** Each line of inquiry has its own lane, a row as tall as the view. A fork takes the next
   lane below everything that grew from the earlier trips, so a line and its forks stay together.
+- **Spans.** A pane spans every lane that grows from it, and stays in view on each of them (a sticky
+  pane in a wrapper as tall as its lanes). So each lane, read from the left, is one whole line of
+  inquiry from your place to its end, and the pane left of any pane is the one it was opened from.
 - **Columns.** A pane sits one gutter (24 px) right of the pane it was opened from. Both trips from
   one pane therefore start at the same place, one below the other.
-- **Lines.** A line joins each pane to its origin: straight across the gutter along a lane, down the
-  gutter to a new lane. The lines from your place to the focused pane are marked.
+- **The peek.** The view rests with a pane's right edge at its own right edge, and no pane is wider
+  than 90% of the view less a gutter. So the pane it was opened from stays in sight: all of it where
+  two panes fit, a tenth of the view where one does.
+- **Lines.** A line joins each pane to its origin across the gutter on the pane's own lane. A fork's
+  line also runs down the gutter from the trip before it, so forks hang from one spine. The lines
+  from your place to the focused pane are marked.
 - **The map.** `m`, or the Map button, scales the whole plane to fit the view (never above 60%).
-  Panes are live miniatures with labels that keep a readable size. A click on a pane returns to it at
-  full size.
-- **Moving.** `h` goes back to the pane this one was opened from; `l` goes on along the line; `J` and
-  `K` go to the nearest pane on the lane below or above. Escape returns to your place.
-- **Closing.** `x` closes a pane and everything opened from it: that line, from there on.
-- **The trail bar** shows the line the focused pane is on, from your place to the line's end, and how
-  many lines of inquiry exist.
+  Panes are live miniatures with labels that keep a readable size, and each wrapper shows as a band:
+  how far down the lines that grew from its pane reach. A click on a pane returns to it at full size.
+  A pane's close button marks what would go while hovered, then closes that whole sub-branch.
+- **Moving.** `h` goes back to the pane this one was opened from; `l` goes on along the lane in
+  view; `J` and `K` go to the lane below or above, where a pane that spans both keeps the focus.
+  Escape returns to your place.
+- **Closing.** `x`, or a close button, closes a pane and everything opened from it: that line, from
+  there on.
+- **The trail bar** shows the lane in view, from your place to the line's end, and how many lines of
+  inquiry exist.
 
 ## How the earlier concerns are handled
 
@@ -41,21 +51,28 @@ arranging (Code Bubbles against Patchworks; see the sources below).
 | Small accidental moves | Snapping settles on the nearest lane. A lane is a view tall, so only a deliberate scroll changes it. Sideways snapping is as in 0001, against the outline's edge. |
 | Arranging | None. Layout is a function of the tree (`Trails.place`). |
 | Panes moving | Opening a fork moves the lanes below it down by one. Panes on other lanes keep their column. |
+| Losing the origin on a fork | The origin spans the fork's lane, so it is the pane on the fork's left. |
 
 Measured at a 1,512 px window: wheel over code leaves the canvas at (0, 0), also past the end of the
 file; 200 px of wheel on a pane header springs back; 600 px settles on the next lane. The browser test
 "side trips form a tree on the canvas" in `packages/cli/test/ui.test.ts` holds the tree, the wheel
 rules and the map.
 
-## What to judge while trying it
+## Feedback so far (2026-11-26)
 
-1. Does a fork landing on a lane below, out of sight of its origin, read as "a new line of inquiry",
-   or does it lose the context of where it came from?
-2. Is the map the way to move between lines, or are `J` and `K` enough?
-3. Lanes are a full view tall. Would shorter lanes, with two lines visible at once, be better on a
-   large screen?
-4. Closing a pane closes its whole subtree. Is that what `x` should do?
-5. The same name reached from two lines is still one pane (the first one). Should each line get its own?
+1. A fork landed a lane below and a column right of its origin, out of its sight. Asked for: about a
+   tenth of the previous pane kept in view, for continuity. Answered with spans and the peek above.
+   A peek alone could not do it: the origin was diagonal to the fork.
+2. Lanes a full view tall: "looking great". Kept.
+3. `x` closing the whole subtree: yes. Asked for: closing a sub-branch from the map. Added.
+
+## Still to judge
+
+1. Is the map the way to move between lines, or are `J` and `K` enough?
+2. The same name reached from two lines is still one pane (the first one). Should each line get its own?
+3. A scroll started from script is left alone until it arrives (`goal` in `app.ts`): a glide ended
+   early by a new pane is reported by the browser as a finished scroll, which once snapped the view to
+   the wrong lane. Watch for snapping that feels late after a keyboard move.
 
 ## Walking it back
 

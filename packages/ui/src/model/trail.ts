@@ -23,12 +23,17 @@ export interface Pane {
   section?: 'definition' | 'references' | 'implementations';
 }
 
-/** Where a pane lies on the canvas. Home is depth 0 on lane 0. */
+/** Where a pane lies on the canvas. Home is depth 0, from lane 0, across every lane. */
 export interface Placement {
   /** Panes between it and home, counting itself. */
   depth: number;
-  /** Its line of inquiry, counted from the top. Lane 0 runs straight out of home. */
+  /** The first lane it lies on, counted from the top. Lane 0 runs straight out of home. */
   lane: number;
+  /**
+   * How many lanes it spans: its own line and every line that forks from it or from what it led to.
+   * So each lane, read from the left, is one whole line of inquiry from home to its end.
+   */
+  span: number;
 }
 
 export const WIDTHS = [1, 4 / 3, 2] as const;
@@ -102,18 +107,27 @@ export class Trails {
   place(home: string): Map<string, Placement> {
     const kids = new Map<string, Pane[]>();
     for (const p of this.get(home)) (kids.get(p.from) ?? kids.set(p.from, []).get(p.from)!).push(p);
-    const out = new Map<string, Placement>([['home', { depth: 0, lane: 0 }]]);
+    const out = new Map<string, Placement>();
+    /** Places a pane and all opened from it; returns the last lane they use. */
     const walk = (id: string, depth: number, lane: number): number => {
+      const at: Placement = { depth, lane, span: 1 };
+      out.set(id, at);
       let last = lane;
       (kids.get(id) ?? []).forEach((k, i) => {
-        const at = i === 0 ? lane : last + 1;
-        out.set(k.id, { depth: depth + 1, lane: at });
-        last = walk(k.id, depth + 1, at);
+        last = walk(k.id, depth + 1, i === 0 ? lane : last + 1);
       });
+      at.span = last - lane + 1;
       return last;
     };
     walk('home', 0, 0);
     return out;
+  }
+
+  /** A pane and everything opened from it, oldest first. */
+  subtree(home: string, id: string): Pane[] {
+    const within = new Set([id]);
+    // Panes are in opening order, so a pane always comes after the one it was opened from.
+    return this.get(home).filter((p) => (p.id === id || within.has(p.from)) && within.add(p.id));
   }
 
   /** How many lines of inquiry there are: one for each pane nothing was opened from. */
@@ -128,10 +142,8 @@ export class Trails {
     const list = this.trails.get(home) ?? [];
     const pane = list.find((p) => p.id === id);
     if (!pane) return 'home';
-    const gone = new Set([id]);
-    // Panes are in opening order, so a pane always comes after the one it was opened from.
-    for (const p of list) if (gone.has(p.from)) gone.add(p.id);
-    this.trails.set(home, list.filter((p) => !gone.has(p.id)));
+    const gone = new Set(this.subtree(home, id));
+    this.trails.set(home, list.filter((p) => !gone.has(p)));
     return pane.from;
   }
 

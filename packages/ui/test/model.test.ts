@@ -47,7 +47,9 @@ test('side trips form a tree: the first trip from a pane carries its line on, la
   const a = t.open(H, sym('decide', 188), 'home').pane;
   const b = t.open(H, { kind: 'place', path: 'c.go', line: 471 }, a.id).pane;
   const c = t.open(H, sym('apply', 207), b.id).pane;
-  assert.deepEqual([...t.place(H)], [['home', { depth: 0, lane: 0 }], [a.id, { depth: 1, lane: 0 }], [b.id, { depth: 2, lane: 0 }], [c.id, { depth: 3, lane: 0 }]]);
+  assert.deepEqual([...t.place(H)], [
+    ['home', { depth: 0, lane: 0, span: 1 }], [a.id, { depth: 1, lane: 0, span: 1 }], [b.id, { depth: 2, lane: 0, span: 1 }], [c.id, { depth: 3, lane: 0, span: 1 }],
+  ]);
   assert.equal(t.lines(H), 1);
 
   // Back at decide, another name: a second line, on the lane below the first.
@@ -60,6 +62,10 @@ test('side trips form a tree: the first trip from a pane carries its line on, la
   const lane = (id: string) => t.place(H).get(id)!.lane;
   assert.deepEqual([a, b, c, g, d, e, f].map((p) => [lane(p.id), t.place(H).get(p.id)!.depth]), [[0, 1], [0, 2], [0, 3], [1, 3], [2, 2], [2, 3], [3, 1]]);
   assert.equal(t.lines(H), 4);
+  // A pane spans every lane that grows from it, so each lane reads as one whole line from your place.
+  const span = (id: string) => t.place(H).get(id)!.span;
+  assert.deepEqual(['home', a.id, b.id, c.id, d.id, f.id].map(span), [4, 3, 2, 1, 1, 1]);
+  assert.deepEqual(t.subtree(H, b.id).map((p) => p.id), [b.id, c.id, g.id]);
   assert.deepEqual(t.path(H, e.id).map((p) => p.id), [a.id, d.id, e.id]);
   assert.deepEqual(t.children(H, a.id).map((p) => p.id), [b.id, d.id]);
 

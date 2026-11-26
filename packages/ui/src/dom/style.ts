@@ -90,7 +90,11 @@ export const STYLE = `
 .pr-root .sizer{position:relative;flex:none}
 .pr-root .plane{position:absolute;left:0;top:0;transform-origin:0 0;background-image:radial-gradient(circle,color-mix(in srgb,var(--fg3) 45%,transparent) 1px,transparent 1.5px);background-size:24px 24px}
 .pr-root .pane{min-width:0;display:flex;flex-direction:column;background:var(--s1)}
-.pr-root .plane>.pane{position:absolute;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+/* A pane's wrapper is as tall as the lanes it spans. The pane sticks to the top of the view inside it,
+   so on every line that grows from a pane, that pane stays in sight on the left. */
+.pr-root .span{position:absolute}
+.pr-root .span>.pane{position:sticky;top:0;height:var(--vh,100%);border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+.pr-root .plane>.pane.ghost{position:absolute}
 .pr-root .pane.p-out{flex:0 0 var(--ow,280px);height:var(--vh,100%);position:sticky;left:0;top:0;z-index:7;border-right:1px solid var(--line)}
 .pr-root .links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
 .pr-root .links path{fill:none;stroke:var(--fg3);stroke-width:1.5;vector-effect:non-scaling-stroke}
@@ -101,7 +105,14 @@ export const STYLE = `
 .pr-root.map .shade{display:grid;place-items:center;position:absolute;inset:0;z-index:6;cursor:zoom-in;background:color-mix(in srgb,var(--s0) 30%,transparent)}
 .pr-root.map .shade:hover{background:color-mix(in srgb,var(--accent2) 16%,transparent)}
 .pr-root .shade-lab{max-width:92%;padding:.35em .7em;border:1px solid var(--line2);border-radius:.45em;background:var(--s0);color:var(--fg);font:600 calc(14px / var(--scale,1))/1.3 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pr-root.map .plane>.pane.focus{outline:calc(2px / var(--scale,1)) solid var(--accent2)}
+.pr-root.map .span>.pane.focus{outline:calc(2px / var(--scale,1)) solid var(--accent2)}
+/* On the map a wrapper shows as a band: how far down the lines that grew from its pane reach. */
+.pr-root.map .span{border-radius:8px;background:color-mix(in srgb,var(--fg3) 12%,transparent)}
+.pr-root .shade-x{display:none}
+.pr-root.map .shade-x{display:grid;place-items:center;position:absolute;top:calc(8px / var(--scale,1));right:calc(8px / var(--scale,1));width:calc(24px / var(--scale,1));height:calc(24px / var(--scale,1));border:calc(1px / var(--scale,1)) solid var(--line2);border-radius:calc(6px / var(--scale,1));background:var(--s0);color:var(--fg2);font:calc(16px / var(--scale,1))/1 var(--ui);cursor:pointer}
+.pr-root.map .shade-x:hover{background:var(--bad);border-color:var(--bad);color:var(--s0)}
+.pr-root.map .span.doomed>.pane{outline:calc(2px / var(--scale,1)) solid var(--bad)}
+.pr-root.map .span.doomed .shade{background:color-mix(in srgb,var(--bad) 24%,transparent)}
 .pr-root.map .ghost{visibility:hidden}
 .pr-root .strip[data-out="closed"] .pane.p-out{flex-basis:var(--rail,40px)}
 .pr-root .strip.scrolled .pane.p-out{box-shadow:6px 0 14px -10px rgba(0,0,0,.6)}
