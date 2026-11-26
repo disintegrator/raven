@@ -22,6 +22,8 @@ export function handlers(engine: ReviewEngine): Handlers {
     'comment.remove': async ({ changeSetId, id }) => (await engine.removeComment(changeSetId, id), {}),
     'text.read': ({ changeSetId, path, start, end }) => engine.read(changeSetId, path, start, end),
     'nav.lookup': ({ changeSetId, name, from }) => engine.lookup(changeSetId, name, from),
+    'nav.precise': ({ changeSetId, name, from, wait }) => engine.precise(changeSetId, name, from, wait),
+    'lsp.status': ({ changeSetId, start }) => engine.lspStatus(changeSetId, start),
     'feedback.preview': ({ changeSetId }) => engine.feedback(changeSetId),
     'history.blame': ({ changeSetId, path }) => engine.blame(changeSetId, path),
     'history.lines': ({ changeSetId, path, start, end }) => engine.lineHistory(changeSetId, path, start, end),

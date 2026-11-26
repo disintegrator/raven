@@ -151,18 +151,42 @@ export async function approxLookup(ctx: LookupContext, name: string, from?: { pa
 }
 
 /** The whole declaration around a definition, from the head tree, with its doc comment. */
-async function preview(ctx: LookupContext, loc: NavLoc): Promise<NavResult['preview']> {
+export async function preview(ctx: LookupContext, loc: Pick<NavLoc, 'path' | 'line'>): Promise<NonNullable<NavResult['preview']>> {
   const text = ctx.tree
     ? await gitText(['cat-file', 'blob', `${ctx.tree}:${loc.path}`], { cwd: ctx.repo.root }).catch(() => '')
     : await readFile(join(ctx.repo.root, loc.path), 'utf8').catch(() => '');
+  return { path: loc.path, ...declarationAround(loc.path, text, loc.line) };
+}
+
+/** The lines of the declaration a line is in, with its doc comment; a long one is cut to a screenful around the line. */
+export function declarationAround(path: string, text: string, line: number): { start: number; lines: string[] } {
   const lines = text.split('\n');
-  const part = partition(outline(languageOf(loc.path), text), lineCountOf(text))?.find((p) => loc.line >= p.start && loc.line <= p.end);
-  let start = part ? part.start : Math.max(1, loc.line - 3);
-  let end = part ? part.end : loc.line + 12;
+  const part = partition(outline(languageOf(path), text), lineCountOf(text))?.find((p) => line >= p.start && line <= p.end);
+  let start = part ? part.start : Math.max(1, line - 3);
+  let end = part ? part.end : line + 12;
   while (end > start && !lines[end - 1]?.trim()) end--;
   if (end - start + 1 > PREVIEW_LINES) {
-    start = Math.max(start, loc.line - 4);
+    start = Math.max(start, line - 4);
     end = start + PREVIEW_LINES - 1;
   }
-  return { path: loc.path, start, lines: lines.slice(start - 1, end) };
+  return { start, lines: lines.slice(start - 1, end) };
+}
+
+/**
+ * The sqlc queries named `name`: the source of a generated Go method, which is what to review. No
+ * language server follows this last step, so it is taken from the SQL whoever answers the lookup.
+ */
+export async function sqlcQueries(ctx: LookupContext, name: string): Promise<NavLoc[]> {
+  if (!IDENT.test(name)) return [];
+  const source = ctx.tree ? [ctx.tree] : ['--untracked'];
+  const out = await gitText(['grep', '-n', '-I', '--full-name', '--no-color', '-E', '-e', `^--[[:space:]]*name:[[:space:]]*${escape(name)}([^[:alnum:]_]|$)`, ...source, '--', '*.sql'], { cwd: ctx.repo.root, okCodes: [1] }).catch(() => '');
+  const prefix = ctx.tree ? `${ctx.tree}:` : '';
+  const found: NavLoc[] = [];
+  for (const raw of out.split('\n')) {
+    const m = raw.startsWith(prefix) ? /^(.*?):(\d+):(.*)$/.exec(raw.slice(prefix.length)) : null;
+    if (!m) continue;
+    const line = Number(m[2]);
+    found.push({ path: m[1]!, line, text: m[3]!.slice(0, 300), changed: ctx.changed(m[1]!, line), inChange: ctx.inChange(m[1]!), generated: ctx.generated(m[1]!) });
+  }
+  return found;
 }

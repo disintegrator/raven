@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // paseo-review: drives the review engine from a terminal. Every command takes --json for scripts and tests.
 import { parseArgs } from 'node:util';
-import { ReviewEngine } from '@paseo-review/core';
-import type { ChangedFile, ChangeSetSummary, DecidedBy, Segment } from '@paseo-review/protocol';
+import { formatBytes, loadSettings, ReviewEngine, tildePath } from '@paseo-review/core';
+import type { ChangedFile, ChangeSetSummary, DecidedBy, LspStatus, NavLoc, NavResult, PreciseAnswer, Segment } from '@paseo-review/protocol';
 
 const HELP = `Usage: paseo-review <command> [options]
 
@@ -14,6 +14,12 @@ Commands
   rules add <pattern> <show|skip> [--global]
   rules remove <line> [--global]
   serve [--port 4173]        Open the review in a browser (the same app Paseo shows)
+  nav <path>:<line>[:<col>] <name>
+                             Look a name up where it is written: by text search at once, then by the
+                             language server for that file (--approx for the text search alone)
+  servers [--start]          The language servers this change needs and how each stands; --start starts
+                             them and waits until they have read the project
+  config                     The settings file, what is wrong in it, and the servers it sets up
 
 Options
   --dir <path>     Repository directory (default: current directory)
@@ -21,6 +27,7 @@ Options
                    builds on another branch, summary lists the other bases it could be reviewed against
   --head <ref>     The change to review, or WORKTREE for uncommitted work (default: HEAD)
   --json           Print JSON instead of text
+  --timeout <s>    How long nav and servers --start wait for a language server (default: 300)
 `;
 
 const { values, positionals } = parseArgs({
@@ -34,6 +41,9 @@ const { values, positionals } = parseArgs({
     global: { type: 'boolean', default: false },
     port: { type: 'string', default: '4173' },
     title: { type: 'string' },
+    approx: { type: 'boolean', default: false },
+    start: { type: 'boolean', default: false },
+    timeout: { type: 'string', default: '300' },
     help: { type: 'boolean', short: 'h', default: false },
   },
 });
@@ -106,6 +116,41 @@ function segmentsText(segments: Segment[], keys: boolean): string {
   ].join('\n');
 }
 
+const locLine = (l: NavLoc) => `    ${`${l.path}:${l.line}`.padEnd(48)} ${(l.changed ? 'changed line' : l.inChange ? 'changed file' : 'unchanged').padEnd(13)}${l.generated ? 'generated  ' : ''}${l.text.trim().slice(0, 100)}`;
+
+function navText(r: NavResult): string {
+  const lines = [`${r.name}  ${r.precision === 'precise' ? `precise, from ${r.server}` : `approximate, from a text search${r.scope ? ` in ${r.scope}` : ''}`}`];
+  if (r.hover?.signature) lines.push(...r.hover.signature.split('\n').map((l) => `  ${l}`));
+  if (r.hover?.doc) lines.push(`  ${r.hover.doc.split('\n')[0]}`);
+  if (r.outside) {
+    lines.push(`  Defined in ${r.outside.module}, ${r.outside.kind === 'std' ? 'a standard library' : 'a dependency'}, outside this repository${r.outside.certain ? '' : ' (probably)'}${r.outside.docs ? `: ${r.outside.docs}` : ''}`);
+    if (r.outsideSource) lines.push(`  Source: ${r.outsideSource.label}:${r.outsideSource.line}`, ...r.outsideSource.lines.slice(0, 12).map((l) => `    | ${l}`));
+  }
+  lines.push(`  Definitions (${r.definitions.length})`, ...r.definitions.slice(0, 10).map(locLine));
+  if (r.implementations?.length) lines.push(`  Implementations (${r.implementations.length})`, ...r.implementations.slice(0, 20).map(locLine));
+  const changed = r.references.filter((x) => x.changed).length;
+  lines.push(`  References (${r.references.length}${r.truncated ? '+' : ''}, ${changed} on changed lines)`, ...r.references.slice(0, 20).map(locLine));
+  if (r.references.length > 20) lines.push(`    and ${r.references.length - 20} more`);
+  if (r.gaps?.length) lines.push(`  Not answered: ${r.gaps.join('; ')}`);
+  return lines.join('\n');
+}
+
+function serversText(s: LspStatus): string {
+  const lines = [`Settings: ${s.settings.file}${s.settings.exists ? '' : ' (not there: built-in settings are in use)'}`];
+  for (const p of s.settings.problems) lines.push(`  problem: ${p}`);
+  if (!s.enabled) lines.push('Language servers are turned off.');
+  if (s.note) lines.push(s.note);
+  if (!s.servers.length) lines.push('No file in this change has a language server set up for it.');
+  else {
+    lines.push(table([['SERVER', 'STATE', 'FILES', 'FOLDER', 'MEMORY', 'RUNS'], ...s.servers.map((x) => [x.name, x.state, String(x.files), x.folder ?? '', x.memory ? formatBytes(x.memory) : '', [x.product, x.command].filter(Boolean).join(', ')])]));
+    for (const x of s.servers) if (x.note) lines.push(`  ${x.name}: ${x.note}`);
+  }
+  lines.push(`Memory: ${formatBytes(s.used)} in use${s.budget ? ` of ${formatBytes(s.budget)} allowed` : ', no limit set'}`);
+  return lines.join('\n');
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 async function main() {
   const [command = 'summary', ...rest] = positionals;
   if (values.help) return void process.stdout.write(HELP);
@@ -152,6 +197,67 @@ async function main() {
         await new Promise<void>((resolve) => process.once('SIGINT', () => resolve()));
         await server.close();
         return;
+      }
+      case 'nav': {
+        const [where, name] = rest;
+        const m = /^(.+?):(\d+)(?::(\d+))?$/.exec(where ?? '');
+        if (!m || !name) throw new Error('Usage: paseo-review nav <path>:<line>[:<col>] <name>');
+        const from = { path: m[1]!, line: Number(m[2]), ...(m[3] ? { col: Number(m[3]) } : {}) };
+        const s = await engine.open(target);
+        const approximate = await engine.lookup(s.id, name, from);
+        if (!values.json) console.log(navText(approximate));
+        if (values.approx) return values.json ? print({ approximate }) : undefined;
+        const deadline = Date.now() + Number(values.timeout) * 1000;
+        const began = Date.now();
+        let precise: PreciseAnswer = await engine.precise(s.id, name, from, 2000);
+        let said = '';
+        while (precise.status === 'pending' && Date.now() < deadline) {
+          const now = `${precise.server ?? 'language server'}: ${precise.note ?? 'working'}`;
+          if (now !== said && !values.json) process.stderr.write(`  … ${(said = now)}\n`);
+          precise = await engine.precise(s.id, name, from, 5000);
+        }
+        if (values.json) return print({ approximate, precise, seconds: (Date.now() - began) / 1000 });
+        console.log('');
+        if (precise.status === 'ready') console.log(`${navText(precise.result!)}\n  (answered in ${((Date.now() - began) / 1000).toFixed(1)} s)`);
+        else console.log(precise.status === 'pending' ? `No precise answer within ${values.timeout} s: ${precise.note ?? 'the server is still working'}` : `No precise answer. ${precise.note}`);
+        return;
+      }
+      case 'servers': {
+        const s = await engine.open(target);
+        let status = await engine.lspStatus(s.id, values.start);
+        if (values.start) {
+          const deadline = Date.now() + Number(values.timeout) * 1000;
+          const working = (x: LspStatus) => x.servers.some((v) => v.state === 'starting' || v.state === 'loading' || v.state === 'idle');
+          let said = '';
+          // A server reports loading a moment after it starts: look twice before believing it is ready.
+          for (let settled = 0; settled < 2 && Date.now() < deadline; ) {
+            await sleep(1000);
+            status = await engine.lspStatus(s.id);
+            settled = working(status) && status.enabled && !status.note ? 0 : settled + 1;
+            const now = status.servers.map((v) => `${v.name} ${v.state}${v.note && v.state === 'loading' ? ` (${v.note})` : ''}`).join(', ');
+            if (now !== said && !values.json) process.stderr.write(`  … ${(said = now)}\n`);
+          }
+          // Memory is measured on a timer; give it one more reading before reporting.
+          await sleep(5500);
+          status = await engine.lspStatus(s.id);
+        }
+        return values.json ? print(status) : console.log(serversText(status));
+      }
+      case 'config': {
+        const settings = await loadSettings();
+        if (values.json) return print(settings);
+        const lines = [`Settings file: ${tildePath(settings.file)}${settings.exists ? '' : ' (not there: built-in settings are in use)'}`];
+        for (const p of settings.problems) lines.push(`  problem: ${p}`);
+        const l = settings.lsp;
+        lines.push(
+          `Language servers: ${l.enabled ? 'on' : 'off'}`,
+          `  memory ${l.memoryBytes ? formatBytes(l.memoryBytes) : 'no limit'}, idle ${l.idleMs ? `${Math.round(l.idleMs / 60_000)} min` : 'never stopped'}, environment ${l.environment}`,
+          `  trust: ${l.trust.length ? l.trust.map((t) => tildePath(t)).join(', ') : 'no repository (project tools in node_modules are not run)'}`,
+          table([['  SERVER', 'LANGUAGES', 'PROJECT MARKERS', 'COMMANDS', 'FROM'], ...l.servers.map((x) => [`  ${x.name}`, x.languages.join(' '), x.roots.slice(0, 3).join(' ') + (x.roots.length > 3 ? ' …' : ''), x.commands.map((c) => c.join(' ')).join('  |  '), x.source])]),
+        );
+        const added = Object.entries(settings.languages);
+        if (added.length) lines.push(`Languages added: ${added.map(([ending, language]) => `${ending} is ${language}`).join(', ')}`);
+        return console.log(lines.join('\n'));
       }
       default:
         process.stderr.write(HELP);

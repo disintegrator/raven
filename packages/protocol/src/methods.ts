@@ -2,8 +2,8 @@
 // Paseo RPCs in the plugin, JSON-RPC over stdio or WebSocket in the CLI.
 import { z } from 'zod';
 import {
-  ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, NavResult, PullRequestInfo, ReviewPosition,
-  ReviewState, Rule, RuleValue, Segment,
+  ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,
+  PullRequestInfo, ReviewPosition, ReviewState, Rule, RuleValue, Segment,
 } from './model.ts';
 
 const ChangeSetRef = z.object({ changeSetId: z.string() });
@@ -63,6 +63,30 @@ export const methods = {
     }),
     output: NavResult,
   },
+  /**
+   * The same lookup, answered by a language server. nav.lookup answers at once from a text search;
+   * this replaces that answer when the server has one. The call waits up to `wait` milliseconds and
+   * says pending when the server needs longer (it may be reading a large project): ask again.
+   */
+  'nav.precise': {
+    input: z.object({
+      changeSetId: z.string(),
+      name: z.string(),
+      from: z.object({
+        path: z.string(),
+        line: z.number().int().optional(),
+        side: z.enum(['old', 'new']).optional(),
+        col: z.number().int().nonnegative().optional(),
+      }),
+      wait: z.number().int().min(0).max(25_000).optional(),
+    }),
+    output: PreciseAnswer,
+  },
+  /**
+   * The language servers for a change: which serve its files and how each stands. With start, the
+   * servers for the change's languages are started, so the first lookup does not wait for them.
+   */
+  'lsp.status': { input: z.object({ changeSetId: z.string(), start: z.boolean().optional() }), output: LspStatus },
   /** Which commit last changed each line of a changed file, at the merge base (the old side of the diff). */
   'history.blame': { input: z.object({ changeSetId: z.string(), path: z.string() }), output: FileBlame },
   /** The commits that shaped lines start to end of a file at the merge base, newest first. */

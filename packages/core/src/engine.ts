@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { basename, dirname, join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type {
-  BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, NavResult, PullRequestInfo,
-  ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
+  BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer, LspStatus,
+  NavResult, PreciseAnswer, PullRequestInfo, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
 } from '@paseo-review/protocol';
+import { loadSettings, type Settings } from './config/config.ts';
+import { tildePath } from './config/paths.ts';
 import { feedbackMarkdown } from './feedback/markdown.ts';
 import { baseOptions } from './git/bases.ts';
 import { blobSizes, decodeText, readBlobHead, readBlobs } from './git/blobs.ts';
@@ -14,7 +18,11 @@ import { gitText } from './git/exec.ts';
 import { blameFile, commitDetail, ignoredRevs, lineHistory, type GitHubHome } from './history/git.ts';
 import { githubHome, PullRequests, type GhRun } from './history/github.ts';
 import { defaultBaseRef, openRepo, resolveCommit, treeOf, type Repo } from './git/repo.ts';
-import { approxLookup } from './nav/approx.ts';
+import { ask } from './lsp/ask.ts';
+import { Broker, Unavailable, type BrokerOptions, type RepoPlace } from './lsp/broker.ts';
+import type { Session } from './lsp/session.ts';
+import { approxLookup, type LookupContext } from './nav/approx.ts';
+import { assemblePrecise } from './nav/precise.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
 import { projectIndex, type ProjectIndex } from './nav/project.ts';
 import { ReviewStore } from './review/store.ts';
@@ -36,10 +44,39 @@ export interface EngineOptions {
   gh?: GhRun;
   /** A commit changing at least this many files is folded in histories as a sweeping change. */
   sweepingFiles?: number;
+  /**
+   * Settings to use instead of the person's settings file. Tests give them; a host may too. Without
+   * this the file is read on first use and again whenever it changes.
+   */
+  settings?: Settings;
+  /** How the language-server broker runs; tests shorten its timers. */
+  lsp?: BrokerOptions;
 }
 
 /** Blames kept in memory, most recent last; a blame at a fixed commit never changes. */
 const MAX_BLAMES = 200;
+/** Precise answers kept for each change set, most recent last. */
+const MAX_PRECISE = 300;
+/** A language server that has not answered a lookup in this long is given up on, for that lookup. */
+const PRECISE_TIMEOUT_MS = 5 * 60_000;
+/** The longest one call waits for a precise answer; hosts cap calls (Paseo at 30 seconds). */
+const MAX_WAIT_MS = 25_000;
+/** How often the settings file is checked for changes, at most. */
+const SETTINGS_CHECK_MS = 2000;
+/** Servers started when a review opens: those serving the most changed files. */
+const PREWARM_SERVERS = 3;
+
+/** The names the protocol gives languages, where they differ from this tool's. */
+const LSP_LANGUAGE_ID: Record<string, string> = { tsx: 'typescriptreact', jsx: 'javascriptreact', shell: 'shellscript' };
+
+interface PreciseEntry {
+  promise: Promise<void>;
+  result?: NavResult;
+  error?: unknown;
+  /** The server asked, once it is known. */
+  server?: string;
+  session?: Session;
+}
 
 interface OpenChangeSet {
   repo: Repo;
@@ -51,6 +88,10 @@ interface OpenChangeSet {
   segments?: Segment[];
   /** Go modules and JavaScript packages of the head tree, read on the first lookup. */
   project?: Promise<ProjectIndex>;
+  /** Precise answers, running or done, by where the name was clicked. */
+  precise?: Map<string, PreciseEntry>;
+  /** Every path in the head tree: the files under review, as opposed to what else is in the folder. */
+  paths?: Promise<Set<string>>;
 }
 
 const totals = (files: Array<{ additions: number; deletions: number }>): Totals => ({
@@ -68,6 +109,8 @@ export class ReviewEngine {
   private readonly homes = new Map<string, Promise<GitHubHome | undefined>>();
   private readonly pulls: PullRequests;
   private readonly options: EngineOptions;
+  private servers: { broker: Broker; settings: Settings; stamp: string; checked: number } | undefined;
+  private loadingServers: Promise<{ broker: Broker; settings: Settings }> | undefined;
 
   constructor(options: EngineOptions = {}) {
     this.options = options;
@@ -282,13 +325,206 @@ export class ReviewEngine {
         });
       }
     }
-    return approxLookup({
+    return approxLookup(this.navContext(set), name, from, plan);
+  }
+
+  /** What lookups need to know about a place: whether it is part of the change, and generated. */
+  private navContext(set: OpenChangeSet): LookupContext {
+    const files = new Map(set.summary.files.map((f) => [f.path, f]));
+    return {
       repo: set.repo,
       ...(set.summary.worktree ? {} : { tree: set.summary.headTree }),
       changed: (path, line) => set.diffs.get(path)?.added.some(([a, b]) => line >= a && line <= b) ?? false,
       inChange: (path) => files.has(path),
       generated: (path) => files.get(path)?.generated ?? /(^|\/)gen\/|\.sql\.go$|_gen\.go$|\.pb\.go$/.test(path),
-    }, name, from, plan);
+    };
+  }
+
+  // ------------------------------------------------------------------ language servers
+
+  /** The person's settings and the broker running under them. The file is read again when it changes. */
+  private async lsp(): Promise<{ broker: Broker; settings: Settings }> {
+    const now = Date.now();
+    const current = this.servers;
+    if (current && (this.options.settings || now - current.checked < SETTINGS_CHECK_MS)) return current;
+    return (this.loadingServers ??= (async () => {
+      try {
+        if (this.options.settings) {
+          this.servers = { broker: new Broker(this.options.settings, this.options.lsp), settings: this.options.settings, stamp: '', checked: now };
+          return this.servers;
+        }
+        const peek = current?.settings.file;
+        const stamp = async (file: string) => stat(file).then((s) => `${s.mtimeMs}:${s.size}`, () => 'none');
+        if (current && peek && (await stamp(peek)) === current.stamp) {
+          current.checked = now;
+          return current;
+        }
+        const settings = await loadSettings();
+        const next = { broker: current?.broker ?? new Broker(settings, this.options.lsp), settings, stamp: await stamp(settings.file), checked: now };
+        if (current) await current.broker.configure(settings);
+        this.servers = next;
+        return next;
+      } finally {
+        this.loadingServers = undefined;
+      }
+    })());
+  }
+
+  /** Where a repository lives, for the broker: its worktree, and its main checkout for the trust list. */
+  private place(repo: Repo): RepoPlace {
+    const main = basename(repo.commonDir) === '.git' ? dirname(repo.commonDir) : repo.commonDir;
+    return { root: repo.root, homes: [...new Set([repo.root, main])] };
+  }
+
+  /**
+   * Why a language server cannot be asked about this change, when it cannot: a server reads the
+   * files on disk, so they must be the files under review.
+   */
+  private async notOnDisk(set: OpenChangeSet): Promise<string | undefined> {
+    if (set.summary.worktree) return undefined;
+    const head = (await gitText(['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: set.repo.root, okCodes: [1] })).trim();
+    if (head === set.summary.headSha) return undefined;
+    return `This review is of ${set.summary.head === 'HEAD' ? set.summary.headSha.slice(0, 9) : set.summary.head}, which is not what is checked out in ${tildePath(set.repo.root)}. A language server reads the files in that folder, so lookups here use text search.`;
+  }
+
+  /** Every path in the head tree. */
+  private treePaths(set: OpenChangeSet): Promise<Set<string>> {
+    return (set.paths ??= gitText(['ls-tree', '-r', '-z', '--name-only', set.summary.headTree], { cwd: set.repo.root }).then((out) => new Set(out.split('\0').filter(Boolean))));
+  }
+
+  /**
+   * The same lookup as `lookup`, answered by a language server. Waits up to waitMs for it; a server
+   * that needs longer leaves the answer pending, and asking again picks the same lookup back up.
+   */
+  async precise(changeSetId: string, name: string, from: { path: string; line?: number; side?: 'old' | 'new'; col?: number }, waitMs = 0): Promise<PreciseAnswer> {
+    const set = this.get(changeSetId);
+    if (!from.line) return { status: 'unavailable', note: 'A language server needs the place the name was written at.' };
+    if (from.side === 'old') return { status: 'unavailable', note: 'This is removed code. A language server reads the code as it is now, so removed lines are looked up by text search.' };
+    const where = { path: from.path, line: from.line, ...(from.col !== undefined ? { col: from.col } : {}) };
+    const key = [where.path, where.line, where.col ?? '', name].join('\0');
+    const entries = (set.precise ??= new Map());
+    let entry = entries.get(key);
+    if (!entry) {
+      const fresh: PreciseEntry = { promise: Promise.resolve() };
+      fresh.promise = this.runPrecise(set, changeSetId, name, where, fresh).then((result) => void (fresh.result = result), (err: unknown) => void (fresh.error = err ?? new Error('unknown')));
+      entries.set(key, (entry = fresh));
+      for (const k of entries.keys()) if (entries.size > MAX_PRECISE) entries.delete(k);
+    }
+    if (!entry.result && entry.error === undefined && waitMs > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([entry.promise, new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.min(waitMs, MAX_WAIT_MS))))]);
+      clearTimeout(timer);
+    }
+    const server = entry.server ? { server: entry.server } : {};
+    if (entry.result) return { status: 'ready', result: entry.result, ...server };
+    if (entry.error !== undefined) {
+      // Not kept: the next time the name is looked up, the server is asked afresh.
+      entries.delete(key);
+      const err = entry.error;
+      const note = err instanceof Unavailable ? err.message : `The language server could not answer: ${err instanceof Error ? err.message : String(err)}`;
+      return { status: 'unavailable', note, ...server };
+    }
+    const doing = entry.session ? entry.session.busy() : 'Starting';
+    return { status: 'pending', ...server, ...(doing ? { note: doing } : {}) };
+  }
+
+  private async runPrecise(set: OpenChangeSet, changeSetId: string, name: string, from: { path: string; line: number; col?: number }, entry: PreciseEntry): Promise<NavResult> {
+    const { broker } = await this.lsp();
+    // Only when a server would be asked: its absence is the more useful thing to say otherwise.
+    if (broker.serves(from.path)) {
+      const off = await this.notOnDisk(set);
+      if (off) throw new Unavailable(off);
+    }
+    const { session, language, spec } = await broker.acquire(this.place(set.repo), from.path);
+    entry.session = session;
+    entry.server = session.product ?? spec.name;
+    await broker.sync(session, set.repo.root, set.summary.headTree);
+    const inChange = set.summary.files.some((f) => f.path === from.path);
+    const text = inChange ? this.text(changeSetId, from.path, 'new') : await this.headText(set, from.path).catch(() => undefined);
+    if (text === undefined) throw new Unavailable(`${from.path} cannot be read as text, so it is not given to the language server.`);
+    const line = text.split('\n')[from.line - 1] ?? '';
+    // The column the name starts at, as clicked; found on the line when it was not given or does not fit.
+    let col = from.col;
+    if (col === undefined || !line.startsWith(name, col)) {
+      const found = new RegExp(`(^|[^\\w$])${name.replace(/[$]/g, '\\$&')}(?![\\w$])`).exec(line);
+      if (!found) throw new Unavailable(`${name} is not on line ${from.line} of ${from.path} as the file is now.`);
+      col = found.index + found[1]!.length;
+    }
+    const uri = pathToFileURL(join(set.repo.root, from.path)).href;
+    session.open(uri, LSP_LANGUAGE_ID[language] ?? language, text);
+    const answers = await ask(session, uri, from.line - 1, col, AbortSignal.timeout(PRECISE_TIMEOUT_MS));
+    const paths = await this.treePaths(set);
+    const result = await assemblePrecise({
+      repoRoot: set.repo.root, name, from, answers,
+      server: session.product ?? spec.name,
+      ctx: this.navContext(set),
+      inTree: (path) => paths.has(path),
+      // A changed file is read as the change has it; any other as it is at head.
+      readText: async (path) => this.text(changeSetId, path, 'new') ?? this.headText(set, path).catch(() => undefined),
+    });
+    if (!result) throw new Unavailable(`${session.product ?? spec.name} has nothing on ${name} at this place. It may be written in a comment or in text.`);
+    return result;
+  }
+
+  /**
+   * The language servers for a change: one row for each server that serves its files, as it stands.
+   * With start, those serving the most files are started and given a file, so the project is loaded
+   * by the time a name is looked up.
+   */
+  async lspStatus(changeSetId: string, start = false): Promise<LspStatus> {
+    const set = this.get(changeSetId);
+    const { broker, settings } = await this.lsp();
+    const groups = new Map<string, { languages: Set<string>; files: string[] }>();
+    for (const f of set.summary.files) {
+      if (f.status === 'deleted' || f.binary) continue;
+      const served = broker.serves(f.path);
+      if (!served) continue;
+      let group = groups.get(served.spec.name);
+      if (!group) groups.set(served.spec.name, (group = { languages: new Set(), files: [] }));
+      group.languages.add(served.language);
+      // Hand-written files first: the one given to a server at the start should be one worth loading.
+      if (f.disposition === 'shown') group.files.unshift(f.path);
+      else group.files.push(f.path);
+    }
+    const off = settings.lsp.enabled && groups.size ? await this.notOnDisk(set) : undefined;
+    const ranked = [...groups].sort(([, a], [, b]) => b.files.length - a.files.length);
+    if (start && settings.lsp.enabled && !off) {
+      for (const [, group] of ranked.slice(0, PREWARM_SERVERS)) void this.warm(set, changeSetId, group.files[0]!).catch(() => {});
+    }
+    const live = broker.status();
+    const here = live.filter((s) => s.folder === set.repo.root || s.folder.startsWith(`${set.repo.root}/`));
+    const servers: LspServer[] = [];
+    for (const [name, group] of ranked) {
+      const base = { name, languages: [...group.languages].sort(), files: group.files.length };
+      const rows = here.filter((s) => s.name === name);
+      if (!rows.length) servers.push({ ...base, state: settings.lsp.enabled ? 'idle' : 'off' });
+      for (const row of rows) {
+        servers.push({
+          ...base, state: row.state, folder: relative(set.repo.root, row.folder).split('\\').join('/') || '.',
+          ...(row.command ? { command: tildePath(row.command) } : {}),
+          ...(row.product ? { product: row.product } : {}),
+          ...(row.memory ? { memory: row.memory } : {}),
+          ...(row.note ? { note: row.note } : {}),
+        });
+      }
+    }
+    return {
+      enabled: settings.lsp.enabled,
+      ...(off ? { note: off } : {}),
+      servers,
+      budget: settings.lsp.memoryBytes,
+      used: live.reduce((n, s) => n + (s.memory ?? 0), 0),
+      settings: { file: tildePath(settings.file), exists: settings.exists, problems: settings.problems },
+    };
+  }
+
+  /** Starts the server for a file and gives it the file, which is what makes a server load the project. */
+  private async warm(set: OpenChangeSet, changeSetId: string, path: string): Promise<void> {
+    const { broker } = await this.lsp();
+    const { session, language } = await broker.acquire(this.place(set.repo), path);
+    await broker.sync(session, set.repo.root, set.summary.headTree);
+    const text = this.text(changeSetId, path, 'new');
+    if (text !== undefined) session.open(pathToFileURL(join(set.repo.root, path)).href, LSP_LANGUAGE_ID[language] ?? language, text);
   }
 
   // ------------------------------------------------------------------ history of existing code
@@ -465,5 +701,8 @@ export class ReviewEngine {
     this.stores.clear();
     this.blames.clear();
     this.homes.clear();
+    await this.loadingServers?.catch(() => {});
+    await this.servers?.broker.dispose();
+    this.servers = undefined;
   }
 }

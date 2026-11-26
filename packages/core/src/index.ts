@@ -10,5 +10,8 @@ export { GitError } from './git/exec.ts';
 export { ReviewStore, stateRoot } from './review/store.ts';
 export { feedbackMarkdown } from './feedback/markdown.ts';
 export type { EngineOptions } from './engine.ts';
+export { defaultSettings, loadSettings, settingsFrom, BUILT_IN_SERVERS, type ServerSpec, type Settings } from './config/config.ts';
+export { configDir, configFile, tildePath } from './config/paths.ts';
+export { formatBytes } from './lsp/broker.ts';
 export { isDefinition } from './nav/approx.ts';
 export { handlers, type Handlers } from './dispatch.ts';

@@ -283,8 +283,77 @@ export const NavResult = z.object({
   outside: NavOutside.optional(),
   /** When outside is not certain: same-named definitions in the repository, in case one is it. */
   sameName: z.array(NavLoc).optional(),
+  // The rest come only with precise answers.
+  /** The language server that answered: "gopls 0.24.0". */
+  server: z.string().optional(),
+  /** What the server says the name is: its declaration as the server prints it, and its documentation. */
+  hover: z.object({ signature: z.string().optional(), doc: z.string().optional() }).optional(),
+  /** Types that implement an interface, or the interface methods a method implements. */
+  implementations: z.array(NavLoc).optional(),
+  /** For a name defined outside the repository whose source is on this machine: its declaration. */
+  outsideSource: z.object({
+    /** A short way to write where it is: "bufio/scan.go". */
+    label: z.string(),
+    line: z.number().int(),
+    start: z.number().int(),
+    lines: z.array(z.string()),
+  }).optional(),
+  /** Questions the server could not answer, when it answered only some: "implementations: …". */
+  gaps: z.array(z.string()).optional(),
 });
 export type NavResult = z.infer<typeof NavResult>;
+
+/**
+ * A precise answer, or where it stands. pending: the server is starting or still reading the project;
+ * ask again. unavailable: no server can answer this, and note says why.
+ */
+export const PreciseAnswer = z.object({
+  status: z.enum(['ready', 'pending', 'unavailable']),
+  result: NavResult.optional(),
+  /** The server asked, once one is known: "gopls 0.24.0", or the row's name while it starts. */
+  server: z.string().optional(),
+  /** pending: what the server says it is doing. unavailable: why, as a sentence for the reviewer. */
+  note: z.string().optional(),
+});
+export type PreciseAnswer = z.infer<typeof PreciseAnswer>;
+
+/** One language server as it stands for a review. */
+export const LspServer = z.object({
+  /** The server's row in the settings: "go". */
+  name: z.string(),
+  /**
+   * off: language servers are turned off. idle: not started. missing: no command of the row is
+   * installed. failed: it would not start, kept stopping, or used too much memory.
+   */
+  state: z.enum(['off', 'idle', 'starting', 'loading', 'ready', 'missing', 'failed']),
+  languages: z.array(z.string()),
+  /** Changed files in this review that it serves. */
+  files: z.number().int(),
+  /** The project folder it serves, from the repository root; "." is the root. */
+  folder: z.string().optional(),
+  /** The program that runs, as a full path. */
+  command: z.string().optional(),
+  /** What the server calls itself: "gopls 0.24.0". */
+  product: z.string().optional(),
+  /** Memory it holds, in bytes. */
+  memory: z.number().optional(),
+  /** What it is doing while loading, or why it is missing or failed. */
+  note: z.string().optional(),
+});
+export type LspServer = z.infer<typeof LspServer>;
+
+export const LspStatus = z.object({
+  enabled: z.boolean(),
+  /** Why no server can be asked about this change, when that is so. */
+  note: z.string().optional(),
+  servers: z.array(LspServer),
+  /** Bytes all servers may hold together (0 for no limit), and what all of them hold now. */
+  budget: z.number(),
+  used: z.number(),
+  /** The settings file, whether it exists, and mistakes found in it. */
+  settings: z.object({ file: z.string(), exists: z.boolean(), problems: z.array(z.string()) }),
+});
+export type LspStatus = z.infer<typeof LspStatus>;
 
 // ------------------------------------------------------------------ history of existing code
 
