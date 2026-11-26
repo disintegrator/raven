@@ -1,7 +1,6 @@
 # 0008 A background process that serves reviews between commands
 
-Status: built on branch `background`, 2026-11-26, to be tried before it is merged. Lifts the first
-limit of 0007.
+Status: accepted and merged to `main`, 2026-11-26. Lifts the first limit of 0007.
 
 ## Question
 
