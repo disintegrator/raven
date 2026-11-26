@@ -459,8 +459,9 @@ export class ReviewEngine {
       server: session.product ?? spec.name,
       ctx: this.navContext(set),
       inTree: (path) => paths.has(path),
-      // A changed file is read as the change has it; any other as it is at head.
-      readText: async (path) => this.text(changeSetId, path, 'new') ?? this.headText(set, path).catch(() => undefined),
+      // A changed file is read as the change has it. Any other is read from disk: that is what the
+      // server read, and a lookup can name hundreds of files.
+      readText: async (path) => this.text(changeSetId, path, 'new') ?? readFile(join(set.repo.root, path), 'utf8').catch(() => this.headText(set, path).catch(() => undefined)),
     });
     if (!result) throw new Unavailable(`${session.product ?? spec.name} has nothing on ${name} at this place. It may be written in a comment or in text.`);
     return result;

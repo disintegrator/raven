@@ -82,6 +82,10 @@ export function formatBytes(bytes: number): string {
   return `${Math.max(0, Math.round(bytes / 1024))} KiB`;
 }
 
+/** Brokers with servers that must not outlive this process. One hook serves them all. */
+const LIVE = new Set<Broker>();
+let hooked = false;
+
 export class Broker {
   private settings: Settings;
   private readonly env: Record<string, string | undefined>;
@@ -96,10 +100,6 @@ export class Broker {
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
   private disposed = false;
-  /** If this process goes without warning, its servers must not be left running. */
-  private readonly onExit = () => {
-    for (const session of this.sessions.values()) session.kill();
-  };
 
   constructor(settings: Settings, options: BrokerOptions = {}) {
     this.settings = settings;
@@ -107,7 +107,18 @@ export class Broker {
     this.tickMs = options.tickMs ?? 5000;
     this.table = options.table ?? processTable;
     this.startTimeoutMs = options.startTimeoutMs;
-    process.on('exit', this.onExit);
+    LIVE.add(this);
+    if (!hooked) {
+      hooked = true;
+      process.on('exit', () => {
+        for (const broker of LIVE) broker.killAll();
+      });
+    }
+  }
+
+  /** Ends every server at once: for when this process is going and there is no time to ask. */
+  killAll(): void {
+    for (const session of this.sessions.values()) session.kill();
   }
 
   /** New settings: every server stops and starts again, when next asked, under the new ones. */
@@ -138,7 +149,8 @@ export class Broker {
       throw new Unavailable(language ? `No language server is set up for ${language} files.` : 'No language server is set up for this kind of file.');
     }
     const { language, spec } = served;
-    const folder = await projectRoot(repo.root, dirname(join(repo.root, path)), spec.roots);
+    const fileDir = dirname(join(repo.root, path));
+    const folder = await projectRoot(repo.root, fileDir, spec.roots);
     const key = `${spec.name}\0${folder}`;
     const live = this.sessions.get(key);
     if (live?.running) return { session: live, language, spec };
@@ -149,7 +161,7 @@ export class Broker {
     }
     let start = this.starting.get(key);
     if (!start) {
-      start = { name: spec.name, folder, promise: this.start(key, spec, folder, repo).finally(() => this.starting.delete(key)) };
+      start = { name: spec.name, folder, promise: this.start(key, spec, folder, repo, fileDir).finally(() => this.starting.delete(key)) };
       this.starting.set(key, start);
     }
     return { session: await start.promise, language, spec };
@@ -160,11 +172,13 @@ export class Broker {
     return new Unavailable(reason);
   }
 
-  private async start(key: string, spec: ServerSpec, folder: string, repo: RepoPlace): Promise<Session> {
+  private async start(key: string, spec: ServerSpec, folder: string, repo: RepoPlace, fileDir: string): Promise<Session> {
     const environment = await projectEnvironment(folder, this.settings.lsp.environment, this.env);
     const env = { ...environment.env, ...spec.env };
     const trusted = isTrusted(this.settings, repo.homes);
-    const bins = projectBins(repo.root, folder);
+    // From the file's folder up: in a workspace of packages a server may be installed in the
+    // package the file is in, not at the workspace's root.
+    const bins = projectBins(repo.root, fileDir);
     const found = await findCommands(spec.commands, { pathVar: env.PATH, projectBins: trusted ? bins : [] });
     const names = [...new Set(spec.commands.map((c) => basename(c[0]!)))];
     const file = tildePath(this.settings.file);
@@ -326,7 +340,7 @@ export class Broker {
   /** Stops every server. The broker cannot be used afterwards. */
   async dispose(): Promise<void> {
     this.disposed = true;
-    process.off('exit', this.onExit);
+    LIVE.delete(this);
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     await this.stopAll('the review engine shut down');
