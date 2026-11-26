@@ -8,7 +8,7 @@ import { contracts, METHOD_NAMES, rpc, type Caller } from '../shared/contracts.t
 import { followCodeFont, mountReviewOnWeb, type CodeFont, type MountedReview } from './web.ts';
 
 /** A word that only appears in the hidden probe block. */
-const PROBE = 'paseo_review_font_probe';
+const PROBE = 'raven_font_probe';
 
 type Colors = PluginWorkspacePanelProps['theme']['colors'];
 
