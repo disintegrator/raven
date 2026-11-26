@@ -530,3 +530,29 @@ Open the prototype with these query options:
 | `contain` | `0` (reproduces the scroll bug) |
 | `snap` | `mandatory`, `proximity`, `none` or `js` |
 | `hover` | delay in ms |
+
+## Addendum, 2026-11-26: the outline stays in view
+
+Feedback after review on a laptop: the outline must travel with the horizontal scroll, it must fold
+away whether it floats or is anchored, and the side-trip hint must not squeeze into the space that is
+left. This replaces the plan's "the outline is a pane too, so it slides away during a trip".
+
+- **Pinned.** The outline is the strip's first child, with `position: sticky; left: 0`. Panes scroll beneath it.
+- **Anchored** from a 900 px panel. It takes its own column: 280 px open, or a 40 px rail when folded. The choice is kept in `localStorage`.
+- **Floating** below 900 px. It opens over the panes, with a negative right margin. It closes when a file is picked, on Escape, or when focus moves to a pane. The rail's 40 px is always reserved, so opening it moves no pane.
+- **Controls.** The « button, the rail and the key `o` fold and open it. `h` from your place opens it.
+- **Pane widths** come from the space right of the outline: one column below 1,080 px of it, two up to 2,100 px, three above. Folding the outline on a laptop panel gives two columns.
+- **Snapping** and `reveal` measure pane edges against the outline's edge, so no pane starts beneath it.
+- **The hint** is at least one pane wide, and it extends the scroll area.
+- **The header** puts its actions on their own toolbar row below a 1,100 px panel (a container query), instead of wrapping them.
+
+Measured at a 1,210 px panel, the reviewer's laptop:
+
+| State | Your place | Hint |
+|---|---|---|
+| Before, widened to two thirds | 807 px | 123 px, one word per line |
+| Outline open | 930 px, one column | 930 px, in the scroll area |
+| Outline folded | 585 px, two columns | 585 px |
+| Folded, widened to two thirds | 780 px | 585 px, in the scroll area |
+
+On a side trip, the trip pane starts exactly at the outline's edge (`ui.test.ts`, "the outline stays pinned").

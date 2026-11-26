@@ -152,6 +152,59 @@ test('existing lines name the pull request that last changed them, removed code 
   await page.keyboard.press('Escape');
 });
 
+test('the outline stays pinned while panes scroll, folds to a rail, and floats on a narrow panel', { skip }, async () => {
+  // A laptop panel: the outline is anchored, and the space right of it holds one pane.
+  const p = await browser!.newPage({ viewport: { width: 1210, height: 800 } });
+  const strip = () => p.$eval('.strip', (s) => ({ side: (s as HTMLElement).dataset.side, out: (s as HTMLElement).dataset.out, cols: (s as HTMLElement).dataset.cols }));
+  const box = (sel: string) => p.$eval(sel, (e) => {
+    const r = e.getBoundingClientRect();
+    const s = document.querySelector('.strip')!.getBoundingClientRect();
+    return { left: Math.round(r.left - s.left), right: Math.round(r.right - s.left), width: Math.round(r.width) };
+  });
+  try {
+    await p.goto(server!.url);
+    await p.waitForSelector('.p-home .seg-h');
+    assert.deepEqual(await strip(), { side: 'anchored', out: 'open', cols: '1' });
+    // A side trip slides your place away under the outline, which stays; the trip starts at its edge.
+    await p.click('.p-home .code .id');
+    await p.waitForFunction(() => document.querySelector('.strip')!.scrollLeft > 0);
+    await p.waitForTimeout(800);
+    assert.equal((await box('.p-out')).left, 0, 'the outline is pinned');
+    assert.equal((await box('.pane.trip')).left, (await box('.p-out')).right, 'the trip lines up against the outline');
+    // o folds it to a rail, the panes widen to two columns, and the choice is kept.
+    await p.click('.pane.trip .pane-h');
+    await p.keyboard.press('o');
+    assert.deepEqual(await strip(), { side: 'anchored', out: 'closed', cols: '2' });
+    assert.equal((await box('.p-out')).width, 40);
+    await p.reload();
+    await p.waitForSelector('.p-home .seg-h');
+    assert.equal((await strip()).out, 'closed', 'remembered');
+    // The hint is a pane wide: widening your place pushes it into the scroll area instead of squeezing it.
+    await p.click('.p-home .pane-h .wbtn');
+    assert.ok((await box('.ghost')).width >= 500, 'the hint keeps a pane width');
+    await p.click('.p-out .rail');
+    assert.equal((await strip()).out, 'open');
+  } finally {
+    await p.close();
+  }
+  // A narrow panel: the outline floats over the panes, moves none of them, and closes once a file is picked.
+  const n = await browser!.newPage({ viewport: { width: 800, height: 800 } });
+  try {
+    await n.goto(server!.url);
+    await n.waitForSelector('.p-home .seg-h');
+    const homeLeft = () => n.$eval('.p-home', (e) => Math.round(e.getBoundingClientRect().left));
+    const before = await homeLeft();
+    assert.equal(await n.$eval('.strip', (s) => (s as HTMLElement).dataset.side), 'floating');
+    await n.click('.p-out .rail');
+    assert.equal(await n.$eval('.strip', (s) => (s as HTMLElement).dataset.out), 'open');
+    assert.equal(await homeLeft(), before, 'opening it moves no pane');
+    await n.click('.p-out .fr');
+    assert.equal(await n.$eval('.strip', (s) => (s as HTMLElement).dataset.out), 'closed');
+  } finally {
+    await n.close();
+  }
+});
+
 test('light theme renders', { skip }, async () => {
   const light = await browser!.newPage({ viewport: { width: 1280, height: 800 } });
   await light.goto(`${server!.url}?theme=light`);

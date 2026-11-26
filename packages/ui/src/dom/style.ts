@@ -29,6 +29,7 @@ export const STYLE = `
    --code-size are probed from Paseo's own code blocks. The defaults are Paseo's platform stacks. */
 .pr-root{--ui:var(--paseo-ui-font,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif);--mono:SFMono-Regular,Menlo,Monaco,Consolas,'Liberation Mono','Courier New',monospace;--code-size:12px;--code-line:19px;
   position:absolute;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr);font:13px/1.45 var(--ui);color:var(--fg);background:var(--s1);overflow:hidden;outline:none;-webkit-font-smoothing:antialiased}
+.pr-root{container-type:inline-size}
 .pr-root *{box-sizing:border-box}
 .pr-root [hidden]{display:none!important}
 .pr-root button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
@@ -57,9 +58,15 @@ export const STYLE = `
 
 .pr-root .head{padding:10px 14px 8px;border-bottom:1px solid var(--line);background:var(--s1);min-width:0}
 .pr-root .head-top{display:flex;align-items:flex-start;gap:14px}
-.pr-root .ttl{font-size:15px;font-weight:600;line-height:1.3;overflow:hidden;text-overflow:ellipsis}
+.pr-root .ttl{font-size:15px;font-weight:600;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pr-root .meta{display:flex;flex-wrap:wrap;gap:2px 12px;color:var(--fg2);font-size:12px;margin-top:2px}
-.pr-root .acts{display:flex;align-items:center;gap:7px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
+.pr-root .acts{display:flex;align-items:center;gap:7px;margin-left:auto;flex:none;justify-content:flex-end}
+/* Laptop panels and below: the actions move under the title as one toolbar row instead of wrapping. */
+@container (max-width:1100px){
+  .pr-root .head-top{flex-direction:column;align-items:stretch;gap:8px}
+  .pr-root .acts{margin-left:0;justify-content:flex-start;overflow-x:auto;scrollbar-width:none}
+  .pr-root .cap{flex-wrap:wrap}
+}
 .pr-root .basebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px;padding:6px 10px;border-radius:6px;background:color-mix(in srgb,var(--accent2) 10%,transparent);font-size:12px;line-height:1.45}
 .pr-root .basebar .btn .muted{font-size:11px}
 .pr-root .base-note{flex-basis:100%;color:var(--warn)}
@@ -77,7 +84,16 @@ export const STYLE = `
 .pr-root .wrap{position:relative;display:flex;min-height:0;min-width:0}
 .pr-root .strip{position:relative;flex:1;min-width:0;display:flex;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain}
 .pr-root .pane{flex:0 0 calc(var(--w,640px) * var(--k,1));min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--s1)}
-.pr-root .pane.p-out{flex:0 0 var(--ow,280px)}
+.pr-root .pane.p-out{flex:0 0 var(--ow,280px);position:sticky;left:0;z-index:5;background:var(--s1)}
+.pr-root .strip[data-out="closed"] .pane.p-out{flex-basis:var(--rail,40px)}
+.pr-root .strip.scrolled .pane.p-out{box-shadow:6px 0 14px -10px rgba(0,0,0,.6)}
+.pr-root .strip[data-side="floating"][data-out="open"] .pane.p-out{margin-right:calc(var(--rail,40px) - var(--ow));box-shadow:var(--shadow)}
+.pr-root .strip[data-out="closed"] .p-out>.body,.pr-root .strip[data-out="open"] .p-out>.rail{display:none}
+.pr-root .rail{display:flex;flex-direction:column;align-items:center;gap:12px;height:100%;padding-top:8px;cursor:pointer}
+.pr-root .rail:hover{background:var(--s2)}
+.pr-root .rail-btn{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--fg2);font-size:15px}
+.pr-root .rail-lab{writing-mode:vertical-rl;color:var(--fg3);font-size:12px}
+.pr-root .strip[data-cols="1"] .wbtn{display:none}
 .pr-root .strip[data-cols="1"] .pane.p-home,.pr-root .strip[data-cols="1"] .pane.trip{flex:0 0 var(--w)}
 .pr-root .pane.trip{background:var(--s0)}
 .pr-root .pane.enter{animation:pr-enter 1s ease-out}
@@ -89,12 +105,13 @@ export const STYLE = `
 .pr-root .body{position:relative;flex:1;min-height:0;overflow:auto}
 .pr-root .left{padding:8px 6px 24px}
 .pr-root .main{padding:12px 18px 80px}
-.pr-root .ghost{flex:1 0 0;border-right:0;display:grid;place-items:center;padding:20px}
+/* As wide as a pane at least, so it reads as where side trips will land and scrolls like one. */
+.pr-root .ghost{flex:1 0 var(--w,400px);border-right:0;display:grid;place-items:center start;padding:20px 28px}
 .pr-root .ghost div{max-width:36ch;padding:14px 16px;border:1px dashed var(--line2);border-radius:10px;color:var(--fg2);line-height:1.55}
 .pr-root .x{width:22px;height:22px;border-radius:6px;display:inline-grid;place-items:center;color:var(--fg2);font-size:16px;flex:none}
 .pr-root .x:hover{background:var(--s2);color:var(--fg)}
 
-.pr-root .lhead{display:flex;align-items:center;justify-content:space-between;padding:2px 8px 6px;gap:8px}
+.pr-root .lhead{display:flex;align-items:center;gap:8px;padding:8px 4px 6px 8px;margin-top:-8px;position:sticky;top:-8px;z-index:1;background:var(--s1)}
 .pr-root .lt{font-weight:600}
 .pr-root .note2{color:var(--fg2);font-size:12px;line-height:1.45;padding:0 8px 8px}
 .pr-root .grp{font-size:11.5px;color:var(--fg3);padding:9px 8px 2px;font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:6px}

@@ -49,6 +49,29 @@ const dateOf = (time: number) => new Date(time * 1000).toISOString().slice(0, 10
 /** How a commit is named in the review: its pull request, else its short sha. */
 const prLabel = (c: { pr?: number; sha: string }) => (c.pr ? `#${c.pr}` : c.sha.slice(0, 7));
 /** A subject for a sentence, without a conventional commit prefix: "feat(x): add y" reads "add y". */
+// The outline sits at the strip's left and stays there while panes scroll beneath it. From ANCHOR_AT
+// it is anchored: it takes its own column, open or folded to a rail, and the choice is remembered. On
+// narrower panels it floats over the panes when open and closes once a file is picked. Either way the
+// rail's width is reserved, so opening a floating outline never moves the panes.
+const ANCHOR_AT = 900;
+const OUTLINE_W = 280;
+const RAIL_W = 40;
+const OUTLINE_PREF = 'paseo-review.outline';
+function readOutlinePref(): boolean {
+  try {
+    return localStorage.getItem(OUTLINE_PREF) !== 'closed';
+  } catch {
+    return true;
+  }
+}
+function writeOutlinePref(open: boolean) {
+  try {
+    localStorage.setItem(OUTLINE_PREF, open ? 'open' : 'closed');
+  } catch {
+    // No storage here: the choice lasts this session.
+  }
+}
+
 /** Two texts that differ only in line endings and surrounding space. */
 const same = (a: string, b: string) => a.replace(/\r\n/g, '\n').trim() === b.replace(/\r\n/g, '\n').trim();
 const plainSubject = (s: string) => s.replace(/^[a-z]+(\([^)]*\))?!?:\s*/i, '');
@@ -99,6 +122,12 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     /** Show which commit last changed each existing line, and where removed code came from. */
     history: true,
     blames: new Map<string, Promise<FileBlame>>(),
+    /** The anchored outline: open, or folded to a rail. */
+    outlineOpen: readOutlinePref(),
+    /** The floating outline: open over the panes until a file is picked. */
+    floatOpen: false,
+    /** The width the outline takes at the strip's left. Panes line up against it. */
+    inset: RAIL_W,
     find: { open: false, q: '', hits: [] as number[], at: -1 },
     shelfOpen: false,
     error: '',
@@ -108,7 +137,11 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   // Skeleton: header, then the strip of panes.
   const head = h('header.head');
   const strip = h('div.strip');
-  const out = h('section.pane.p-out', { data: { pane: 'out' }, 'aria-label': 'Outline' }, h('nav.body.left'));
+  const out = h('section.pane.p-out', { data: { pane: 'out' }, 'aria-label': 'Outline' },
+    h('nav.body.left'),
+    h('div.rail', { onclick: () => toggleOutline(true) },
+      h('button.rail-btn', { title: 'Show the outline (o)', 'aria-label': 'Show the outline' }, '»'),
+      h('span.rail-lab', { text: 'Outline' })));
   const home = h('section.pane.p-home', { data: { pane: 'home' }, 'aria-label': 'Your place in the review' }, h('header.pane-h'), h('main.body.main'));
   const ghost = h('section.pane.ghost', { 'aria-hidden': 'true' }, h('div'));
   strip.append(out, home, ghost);
@@ -198,7 +231,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     head.replaceChildren(
       h('div.head-top', null,
         h('div', { style: { minWidth: '0' } },
-          h('h1.ttl', { text: s.title }),
+          h('h1.ttl', { text: s.title, title: s.title }),
           h('div.meta', null,
             s.pullRequest ? h('b', { text: `#${s.pullRequest}` }) : null,
             h('span.mono', { text: `${s.worktree ? 'working tree' : s.head} against ${s.baseRef}` }),
@@ -285,7 +318,11 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const y = body.scrollTop;
     const items: Array<HTMLElement | null> = [];
     if (S.summary) {
-      items.push(h('div.lhead', null, h('div.lt', { text: S.mode === 'outline' ? 'Outline' : 'Files' }), h('span.muted.fs', { text: `${shown().length} files` })));
+      items.push(h('div.lhead', null,
+        h('div.lt', { text: S.mode === 'outline' ? 'Outline' : 'Files' }),
+        h('span.sp'),
+        h('span.muted.fs', { text: `${shown().length} files` }),
+        h('button.x.fold', { title: 'Hide the outline (o)', 'aria-label': 'Hide the outline', onclick: () => toggleOutline(false) }, '«')));
       if (S.mode === 'outline') {
         items.push(h('p.note2', { text: 'Grouped by package, largest change first; tests after the code they test. An agent-written guide will replace this order.' }));
         for (const g of groups()) {
@@ -348,7 +385,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       h('span.tag.good', { text: 'your place' }),
       h('span.ttl2.mono', { title: S.path, text: S.path ? base(S.path) : '' }),
       h('span.sp'),
-      h('button.btn.sm', { onclick: () => cycleWidth(null), title: 'Width of this pane (w)' }, sizeName(homeWidth)));
+      h('button.btn.sm.wbtn', { onclick: () => cycleWidth(null), title: 'Width of this pane (w)' }, sizeName(homeWidth)));
   }
   let homeWidth = 1;
 
@@ -650,39 +687,65 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   // ------------------------------------------------------------------ side trips: the strip
+  /** Pane widths come from the space right of the outline: one column below 1,080 px of it, three from 2,100. */
   function layout() {
     const vw = strip.clientWidth;
-    const cols = vw >= 2100 ? 3 : vw >= 900 ? 2 : 1;
-    const ow = vw < 700 ? vw : Math.min(280, vw);
-    strip.style.setProperty('--w', `${cols > 1 ? Math.floor(vw / cols) : vw < 700 ? vw : vw - ow}px`);
+    const anchored = vw >= ANCHOR_AT;
+    const open = anchored ? S.outlineOpen : S.floatOpen;
+    const ow = anchored ? OUTLINE_W : Math.min(320, Math.round(vw * 0.86));
+    S.inset = anchored && open ? ow : RAIL_W;
+    const avail = Math.max(0, vw - S.inset);
+    const cols = avail >= 2100 ? 3 : avail >= 1080 ? 2 : 1;
+    strip.style.setProperty('--w', `${Math.floor(avail / cols)}px`);
     strip.style.setProperty('--ow', `${ow}px`);
-    strip.dataset.cols = String(cols);
+    strip.style.setProperty('--rail', `${RAIL_W}px`);
+    Object.assign(strip.dataset, { cols: String(cols), side: anchored ? 'anchored' : 'floating', out: open ? 'open' : 'closed' });
     edges();
+  }
+
+  /** Opens or folds the outline. Anchored, the choice is remembered; floating, it lasts until a file is picked. */
+  function toggleOutline(open = strip.dataset.out !== 'open') {
+    if (open === (strip.dataset.out === 'open')) return;
+    const focused = paneEl(S.focus) ?? home;
+    if (strip.dataset.side === 'floating') S.floatOpen = open;
+    else {
+      S.outlineOpen = open;
+      writeOutlinePref(open);
+    }
+    layout();
+    // Pane widths follow the outline: keep the focused pane where it was, against the outline's edge.
+    if (focused !== out) strip.scrollTo({ left: Math.max(0, focused.offsetLeft - S.inset) });
   }
 
   function edges() {
     const x = strip.scrollLeft;
     const vw = strip.clientWidth;
+    strip.classList.toggle('scrolled', x > 0);
     for (const c of $$('.journey .chip', head)) {
       const el = paneEl(c.dataset.chip!);
       if (!el) continue;
-      const seen = Math.min(el.offsetLeft + el.offsetWidth, x + vw) - Math.max(el.offsetLeft, x);
+      const seen = Math.min(el.offsetLeft + el.offsetWidth, x + vw) - Math.max(el.offsetLeft, x + S.inset);
       c.classList.toggle('vis', seen > Math.min(el.offsetWidth, vw) * 0.5);
       c.classList.toggle('cur', c.dataset.chip === S.focus);
     }
   }
 
   function reveal(el: HTMLElement) {
+    if (el === out) return; // pinned at the left
     const l = el.offsetLeft;
     const r = l + el.offsetWidth;
     const vw = strip.clientWidth;
     let x = strip.scrollLeft;
     if (r > x + vw) x = r - vw;
-    if (l < x) x = l; // never cut a pane on its left, where lines begin
+    if (l < x + S.inset) x = l - S.inset; // never cut a pane on its left, where lines begin
+    x = Math.max(0, x);
     if (x !== strip.scrollLeft) strip.scrollTo({ left: x, behavior: 'smooth' });
   }
 
   function setFocus(pid: string, opts: { quiet?: boolean } = {}) {
+    // Moving to the outline opens it; moving away closes it when it floats over the panes.
+    if (pid === 'out') toggleOutline(true);
+    else if (strip.dataset.side === 'floating' && S.floatOpen) toggleOutline(false);
     const el = paneEl(pid) ?? home;
     S.focus = paneEl(pid) ? pid : 'home';
     for (const p of $$('.pane.focus', strip)) p.classList.remove('focus');
@@ -759,7 +822,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       const w = S.trails.widen(homeKey(), p.id);
       const el = paneEl(p.id)!;
       el.style.setProperty('--k', String(w));
-      $('.pane-h .btn', el)!.textContent = sizeName(w);
+      $('.pane-h .wbtn', el)!.textContent = sizeName(w);
       setFocus(p.id);
     } else {
       const i = SIZES.findIndex(([v]) => Math.abs(v - homeWidth) < 0.01);
@@ -785,7 +848,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       h('span.ttl2.mono', { title: label(p.target), text: label(p.target) }),
       h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, `from ${fromPane ? label(fromPane.target) : base(S.path)}`),
       h('span.sp'),
-      h('button.btn.sm', { onclick: () => cycleWidth(p), title: 'Width of this pane (w)' }, sizeName(p.width)),
+      h('button.btn.sm.wbtn', { onclick: () => cycleWidth(p), title: 'Width of this pane (w)' }, sizeName(p.width)),
       h('button.x', { onclick: () => closeTrip(p.id), title: 'Close this pane (x)', 'aria-label': 'Close this pane' }, '×')), body);
     void fillTrip(p, body);
     return el;
@@ -1179,13 +1242,13 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const t = e.target as HTMLElement;
     if (e.defaultPrevented || e.isComposing || t.matches('input,textarea,select')) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') return void (sheet ? closeSheet() : goHome());
+    if (e.key === 'Escape') return void (sheet ? closeSheet() : strip.dataset.side === 'floating' && S.floatOpen ? toggleOutline(false) : goHome());
     if (sheet) return;
     const pane = S.trails.get(homeKey()).find((p) => p.id === S.focus) ?? null;
     const act: Record<string, () => void> = {
       j: () => next(1), k: () => next(-1), h: () => movePane(-1), l: () => movePane(1),
       v: () => void markFile(false), t: () => setMode(S.mode === 'outline' ? 'files' : 'outline'),
-      '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), x: () => (pane ? closeTrip(pane.id) : undefined),
+      '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), x: () => (pane ? closeTrip(pane.id) : undefined), o: () => toggleOutline(),
     };
     const f = act[e.key];
     if (f) { e.preventDefault(); e.stopPropagation(); f(); }
@@ -1216,8 +1279,9 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     }
     const pos = strip.scrollLeft;
     const max = strip.scrollWidth - strip.clientWidth;
-    const panes = Array.from(strip.querySelectorAll<HTMLElement>('.pane')).filter((p) => !p.hidden && !p.classList.contains('ghost'));
-    const lefts = [...new Set(panes.map((p) => Math.min(p.offsetLeft, max)))].sort((a, b) => a - b);
+    // Pane edges, measured against the outline's edge: a pane lines up right of the pinned outline.
+    const panes = Array.from(strip.querySelectorAll<HTMLElement>('.pane')).filter((p) => !p.hidden && !p.classList.contains('ghost') && p !== out);
+    const lefts = [...new Set(panes.map((p) => Math.max(0, Math.min(p.offsetLeft - S.inset, max))))].sort((a, b) => a - b);
     const travel = pos - restLeft;
     const width = (paneEl(S.focus) ?? home).offsetWidth || strip.clientWidth / 2;
     let target = lefts.reduce((best, e) => (Math.abs(e - pos) < Math.abs(best - pos) ? e : best), lefts[0] ?? 0);
