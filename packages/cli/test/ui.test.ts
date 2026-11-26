@@ -35,7 +35,12 @@ before(async () => {
   const { serve } = await import('../src/serve.ts');
   // GitHub stays out of the test: pull request descriptions report that they could not be fetched.
   const gh = async () => { throw new Error('GitHub is not reached from tests'); };
-  server = await serve({ dir: GRAM, base: '1343e575e4', title: 'feat: host private network ingresses on a tsnet tailnet gateway', port: 0, host: '127.0.0.1', engine: { gh } });
+  // No language servers either: these tests are about the review itself, and gopls on gram takes
+  // half a minute and 11 GiB. Lookups through a server are tested in lookups.test.ts.
+  const { defaultSettings } = await import('@paseo-review/core');
+  const settings = defaultSettings(join(process.env.XDG_STATE_HOME!, 'config.toml'));
+  settings.lsp.enabled = false;
+  server = await serve({ dir: GRAM, base: '1343e575e4', title: 'feat: host private network ingresses on a tsnet tailnet gateway', port: 0, host: '127.0.0.1', engine: { gh, settings } });
   browser = await chromium.launch({ executablePath: CHROME, headless: true });
   page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   page.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));

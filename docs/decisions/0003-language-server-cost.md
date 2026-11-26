@@ -1,6 +1,7 @@
 # 0003 Language-server cost on a large repository
 
-Status: decided, 2026-11-26. Spike M0 (c).
+Status: decided, 2026-11-26. Spike M0 (c). The broker is built (0006), which replaces two points
+below: servers are capped by a memory budget, not at two, and the default is 16 GiB, not 12.
 
 ## Question
 

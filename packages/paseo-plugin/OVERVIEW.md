@@ -24,11 +24,27 @@ pane carries its line of inquiry on to the right; a second lookup from the same 
 on its own lane below. A pane stays in view on every line that grew from it, so the pane on the left
 is always the one you came from. Press `m` for a map of every line: click a pane there to return to
 it, or its close button to close it with everything opened from it. `h` and `l` move along a line,
-`J` and `K` between lines, and `x` closes the focused pane the same way. Lookups currently come from a text search and are labelled
-approximate. The file a name is clicked in narrows the search. Its
-imports, and what is written before the name, tell which package or file can hold the definition. A
-name from the standard library or a dependency, such as `bufio.NewScanner`, is shown as defined
-outside the repository, with a link to its documentation, not matched to a same-named function in it.
+`J` and `K` between lines, and `x` closes the focused pane the same way.
+
+A lookup is answered twice. A text search answers at once and is labelled approximate. The file a
+name is clicked in narrows the search: its imports, and what is written before the name, tell which
+package or file can hold the definition. Then the language server for that file answers, and its
+answer takes the first one's place, labelled precise: the right definition among same-named ones,
+what the name is, and for an interface the types that implement it, split into those this change
+touched and those it left alone. A name from the standard library or a dependency, such as
+`bufio.NewScanner`, is shown as defined outside the repository, with a link to its documentation
+and, from the language server, its source.
+
+Language servers start when the review opens. Go (`gopls`), TypeScript and JavaScript, Rust and
+Python work when their server is installed where Paseo's daemon can find it; the Lookups button in
+the header says how each stands and why one could not be used. A server holds a whole project in
+memory (gopls on a large Go module, about 11 GiB), so all of them together are kept within a budget
+and stopped when idle. Which program serves which files is set in your own settings file,
+`~/.config/raven/config.toml` (`docs/settings.md` in the repository describes it). A repository
+under review cannot change it, and a project's own installed tools, such as the TypeScript in its
+`node_modules`, are run only for repositories you list there under `trust`. A server reads the
+files on disk, so it is asked only when the review is of what is checked out; removed lines are
+always looked up by text search.
 
 Line history shows the pull request that last changed each unchanged and removed line, beside the
 line; the lane's edge is brighter the newer the change. Each block of removed lines says which pull
@@ -45,4 +61,5 @@ Review state is kept in `~/.local/state/paseo-review`, outside the repository an
 plugin settings. The panel runs in the desktop app and in the browser; phones show a short notice.
 The plugin reads the workspace's repository with git, and reads pull requests from GitHub with `gh`,
 cached in `~/.cache/paseo-review`. It writes to the repository only to change attributes files when
-you add or remove a rule.
+you add or remove a rule. It starts the language servers named in your settings, in the workspace's
+folder, and stops them when the plugin stops.

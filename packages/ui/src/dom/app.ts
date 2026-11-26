@@ -1,8 +1,8 @@
 // The review app: header, a sideways strip of panes (outline, your place, side trips), sheets.
 // Plain DOM so any web host can mount it. Host specifics come in through ReviewClient and HostTheme.
 import type {
-  BaseOption, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, NavLoc, NavOutside, NavResult, ReviewState, Rule,
-  Segment, Totals,
+  BaseOption, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
+  PreciseAnswer, ReviewState, Rule, Segment, Totals,
 } from '@paseo-review/protocol';
 import type { AgentChoice, HostTheme, ReviewClient } from '../client.ts';
 import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
@@ -31,6 +31,30 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The name written before a dot at the end of some text: `bufio` in "scanner := bufio.". */
 const QUALIFIER = /([A-Za-z_$][\w$]*)\s*\??\.\s*$/;
 type SymbolTarget = Extract<PaneTarget, { kind: 'symbol' }>;
+/** Where a symbol pane stands with the precise answer: being asked for, arrived, or not coming (note says why). */
+type Asking = { state: 'asking' } | { state: 'done' } | { state: 'none'; note?: string };
+/** A language server that has not answered a lookup in this long is no longer waited for in the pane. */
+const PRECISE_GIVE_UP_MS = 6 * 60_000;
+const SERVER_STATE: Record<LspServer['state'], [string, string]> = {
+  off: ['off', ''], idle: ['not started', ''], starting: ['starting', '.warn'], loading: ['reading the project', '.warn'],
+  ready: ['ready', '.good'], missing: ['not installed', '.warn'], failed: ['stopped', '.warn'],
+};
+const SETTINGS_EXAMPLE = `[lsp]
+memory = "16GiB"                  # all servers together
+idle = "15m"                      # stop a server nobody has asked anything for this long
+trust = ["~/code/my-team"]        # repositories whose own tools may run (node_modules/.bin)
+
+[lsp.servers.go]                  # change a built-in server
+command = ["/full/path/to/gopls"]
+
+[lsp.servers.zig]                 # add one
+languages = ["zig"]
+roots = ["build.zig"]
+command = ["zls"]
+
+[languages]                       # file endings the built-in table does not know
+zig = [".zig", ".zon"]`;
+const bytes = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(n >= 10 * 1024 ** 3 ? 0 : 1)} GiB` : `${Math.round(n / 1024 ** 2)} MiB`);
 
 const DAY = 86_400;
 const ageDays = (time: number) => (Date.now() / 1000 - time) / DAY;
@@ -171,6 +195,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     find: { open: false, q: '', hits: [] as number[], at: -1 },
     shelfOpen: false,
     error: '',
+    /** The language servers for this change, as last heard; undefined before that or on a host without them. */
+    servers: undefined as LspStatus | undefined,
   };
   const id = () => S.summary!.id;
 
@@ -304,6 +330,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       }
       home = cur.el;
       S.error = '';
+      // Started now, so the project is read by the time a name is looked up.
+      void watchServers(true);
     } catch (err) {
       S.error = err instanceof Error ? err.message : String(err);
     }
@@ -337,6 +365,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
           h('button.btn', { onclick: () => toggleScope(), title: 'Switch between everything since the base (uncommitted work included) and committed work only' }, S.scope === 'all' ? 'Uncommitted included' : 'Committed only'),
           h(`button.btn${S.history ? '.on' : ''}`, { onclick: () => toggleHistory(), 'aria-pressed': String(S.history), title: 'Show which commit last changed each existing line, and where removed code came from' }, 'Line history'),
           h('button.btn', { onclick: () => openFind(), title: 'Find in this file (/)' }, 'Find'),
+          h('button.btn.lk', { onclick: () => openServers() }, ...lookupsLabel()),
           h('button.btn', { onclick: () => void openRules(), title: 'Rules for generated files (r)' }, 'Rules', h('span.count', { text: String(s.skipped.files), title: 'Files skipped by rules' })),
           h('button.btn', { onclick: () => void openComments() }, 'Comments', h('span.count', { text: String(unsent), title: 'Comments not sent yet' })))),
       ...(bases ? [bases] : []),
@@ -346,6 +375,94 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         h('span', { text: `${s.skipped.files} files skipped by rules (${fmt(s.skipped.additions + s.skipped.deletions)} lines), not counted` })),
       h('div.journey', { hidden: true }));
     renderJourney();
+  }
+
+  // ------------------------------------------------------------------ language servers
+  let serversTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Redraws the sheet about lookups while it is open. */
+  let serversSheet: (() => void) | undefined;
+
+  /**
+   * Asks how the language servers for this change stand; with start, starts them. Asked again while
+   * one is starting or reading the project, and while the sheet about them is open.
+   */
+  async function watchServers(start = false) {
+    clearTimeout(serversTimer);
+    const change = S.summary?.id;
+    if (!change) return;
+    try {
+      const status = await client.call('lsp.status', { changeSetId: change, ...(start ? { start: true } : {}) });
+      if (S.summary?.id !== change) return;
+      S.servers = status;
+    } catch {
+      // The change set has gone, or the host has no language servers: lookups stay on text search.
+      if (S.summary?.id === change) S.servers = undefined;
+    }
+    paintServers();
+    const moving = start || !!S.servers?.servers.some((s) => s.state === 'starting' || s.state === 'loading');
+    if (S.servers && (moving || serversSheet)) serversTimer = setTimeout(() => void watchServers(), moving ? 2000 : 5000);
+  }
+
+  /** How lookups stand, in a word, for the header: precise, loading, or text search. */
+  function lookupsLabel(): Array<string | HTMLElement> {
+    const st = S.servers;
+    const rows = st?.enabled && !st.note ? st.servers : [];
+    const busy = rows.filter((s) => s.state === 'starting' || s.state === 'loading');
+    const good = rows.filter((s) => s.state === 'ready' || s.state === 'idle');
+    const bad = rows.filter((s) => s.state === 'missing' || s.state === 'failed');
+    const [text, cls, title] = busy.length ? [`loading ${busy.map((s) => s.name).join(', ')}`, '.warn', 'A language server is reading the project. Until it has, names are looked up by text search.']
+      : good.length && !bad.length ? ['precise', '.good', 'Names are looked up by a language server.']
+      : good.length ? [`precise for ${good.map((s) => s.name).join(', ')}`, '.warn', `No language server could be used for ${bad.map((s) => s.name).join(', ')}: those lookups are text searches.`]
+      : ['text search', bad.length ? '.warn' : '', st?.note ?? (bad.length ? 'The language servers for this change could not be used.' : 'Names are looked up by text search.')];
+    return ['Lookups', h(`span.tag${cls}`, { text, title })];
+  }
+
+  function paintServers() {
+    $('.btn.lk', head)?.replaceChildren(...lookupsLabel());
+    serversSheet?.();
+  }
+
+  function serversView(): Array<HTMLElement | null> {
+    const st = S.servers;
+    const intro = h('p', { text: 'A name you click is looked up by text search at once. The language server for its file then answers precisely, and its answer replaces the first one.' });
+    if (!st) return [intro, h('p.muted', { text: 'Nothing is known about language servers here yet.' })];
+    const row = (s: LspServer) => {
+      const [word, cls] = SERVER_STATE[s.state];
+      return [
+        h('tr', null,
+          h('td', null, h('b', { text: s.name }), s.product ? h('div.muted.fs', { text: s.product }) : null),
+          h('td', { text: `${s.languages.join(', ')}: ${fmt(s.files)} file${s.files === 1 ? '' : 's'} here` }),
+          h('td', null, h(`span.tag${cls}`, { text: word })),
+          h('td.nw', { text: s.memory ? bytes(s.memory) : '' }),
+          h('td', null, s.command ? h('div.mono.fs', { text: s.command }) : null, s.folder ? h('div.muted.small', { text: s.folder === '.' ? 'for the whole repository' : `for ${s.folder}` }) : null)),
+        s.note ? h('tr.why', null, h('td', { colSpan: 5, text: s.note })) : null,
+      ];
+    };
+    return [
+      intro,
+      st.enabled ? null : h('div.box.warn', { text: 'Language servers are turned off in the settings, so every lookup is a text search.' }),
+      st.note ? h('div.box.warn', { text: st.note }) : null,
+      st.servers.length
+        ? h('table.rt.srv', null, h('tr', null, h('th', { text: 'Server' }), h('th', { text: 'Serves' }), h('th', { text: 'State' }), h('th', { text: 'Memory' }), h('th', { text: 'Runs' })), ...st.servers.flatMap(row))
+        : h('p.muted', { text: 'No file in this change is in a language that a server is set up for.' }),
+      h('p.muted.small', {
+        text: (st.used ? `All language servers together hold ${bytes(st.used)}${st.budget ? ` of the ${bytes(st.budget)} they may.` : '. No limit is set.'}` : st.budget ? `All language servers together may hold ${bytes(st.budget)}.` : 'No limit is set on the memory language servers hold.')
+          + (st.budget ? ' Past that, the one asked longest ago is stopped.' : ''),
+      }),
+      h('h3', null, 'Settings'),
+      h('p', null, h('span.mono', { text: st.settings.file }), st.settings.exists ? ' is read again whenever it changes.' : ' does not exist yet, so the built-in settings are in use. Create it to change them.',
+        ' It is yours: nothing in a repository under review can change which programs run.'),
+      st.settings.problems.length ? h('div.box.warn', null, h('b', { text: 'Mistakes in the file. Each is left at its built-in value.' }), h('ul.plain', null, st.settings.problems.map((p) => h('li', { text: p })))) : null,
+      h('details', null, h('summary', { text: 'What the file can say' }), h('pre.eg', { text: SETTINGS_EXAMPLE })),
+    ];
+  }
+
+  function openServers() {
+    const body = h('div');
+    openSheet('Lookups', body);
+    serversSheet = () => fill(body, ...serversView());
+    serversSheet();
+    void watchServers();
   }
 
   /**
@@ -1268,32 +1385,76 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   async function fillTrip(p: Pane, body: HTMLElement) {
     try {
       const t = p.target;
-      body.replaceChildren(...(t.kind === 'symbol' ? await symbolBody(t) : t.kind === 'place' ? await placeBody(t.path, t.line) : t.kind === 'history' ? await historyBody(t) : await commitBody(t)));
+      if (t.kind === 'symbol') return await fillSymbol(t, body);
+      body.replaceChildren(...(t.kind === 'place' ? await placeBody(t.path, t.line) : t.kind === 'history' ? await historyBody(t) : await commitBody(t)));
       markOrigins();
     } catch (err) {
       body.replaceChildren(h('div.empty', { text: `Could not load this: ${err instanceof Error ? err.message : String(err)}` }));
     }
   }
 
-  async function symbolBody(t: SymbolTarget): Promise<HTMLElement[]> {
-    const from = { path: t.path, line: t.line, ...(t.side ? { side: t.side } : {}), ...(t.col !== undefined ? { col: t.col } : {}) };
-    const r: NavResult = await client.call('nav.lookup', { changeSetId: id(), name: t.name, from });
+  /**
+   * A name's pane: the text-search answer at once, then the language server's in its place. A server
+   * that is already up answers within a moment, and then only its answer is drawn.
+   */
+  async function fillSymbol(t: SymbolTarget, body: HTMLElement) {
+    const change = id();
+    const input = { changeSetId: change, name: t.name, from: { path: t.path, line: t.line, ...(t.side ? { side: t.side } : {}), ...(t.col !== undefined ? { col: t.col } : {}) } };
+    const ask = (wait: number): Promise<PreciseAnswer> => client.call('nav.precise', { ...input, wait })
+      .catch((err: unknown): PreciseAnswer => ({ status: 'unavailable', note: `The language server could not be asked: ${err instanceof Error ? err.message : String(err)}` }));
+    const show = (r: NavResult, asking: Asking) => {
+      const top = body.scrollTop;
+      body.replaceChildren(...symbolView(t, r, asking));
+      body.scrollTop = top;
+      markOrigins();
+    };
+    const first = ask(1500);
+    const approx: NavResult = await client.call('nav.lookup', input);
+    let answer = await Promise.race([first, new Promise<undefined>((r) => setTimeout(() => r(undefined), 180))]);
+    if (!answer) {
+      show(approx, { state: 'asking' });
+      answer = await first;
+    }
+    const began = Date.now();
+    while (answer.status === 'pending') {
+      // The pane was closed, or the review was reloaded: nobody is waiting for this any more.
+      if (S.summary?.id !== change || !body.isConnected) return;
+      if (Date.now() - began > PRECISE_GIVE_UP_MS) {
+        answer = { status: 'unavailable', note: `${answer.server ?? 'The language server'} is still reading the project. Look the name up again in a while.` };
+        break;
+      }
+      const tag = $('.tag.asking', body);
+      if (tag) tag.textContent = `asking ${answer.server ?? 'the language server'}${answer.note ? `: ${answer.note}` : ''}`;
+      answer = await ask(20_000);
+    }
+    if (S.summary?.id !== change) return;
+    if (answer.status === 'ready' && answer.result) show(answer.result, { state: 'done' });
+    else show(approx, { state: 'none', ...(answer.note ? { note: answer.note } : {}) });
+    void watchServers();
+  }
+
+  function symbolView(t: SymbolTarget, r: NavResult, asking: Asking): HTMLElement[] {
     const o = r.outside;
+    const precise = r.precision === 'precise';
     const out: HTMLElement[] = [];
+    const found = r.scope ? `Found by searching the text in ${r.scope}.` : 'Found by searching the text, so same-named symbols elsewhere can appear.';
     out.push(h('div.sy', null,
       h('div.sy-name', { text: label(t) }),
       h('div.sy-tags', null,
-        o ? h(`span.tag${o.certain ? '' : '.warn'}`, { text: o.certain ? 'outside this repository' : 'probably outside this repository' })
-          : r.precision === 'precise' ? h('span.tag.good', { text: 'precise' }) : h('span.tag.warn', { text: 'approximate: text search' }),
+        precise ? h('span.tag.good', { text: `precise: ${r.server ?? 'language server'}`, title: 'Answered by the language server for this file' }) : o ? null : h('span.tag.warn', { text: 'approximate: text search' }),
+        o ? h(`span.tag${o.certain ? '' : '.warn'}`, { text: o.certain ? 'outside this repository' : 'probably outside this repository' }) : null,
+        asking.state === 'asking' ? h('span.tag.asking', { role: 'status', text: 'asking the language server' }) : null,
         o ? null : h('span.tag', { text: `${r.definitions.length} definition${r.definitions.length === 1 ? '' : 's'}` }),
+        r.implementations?.length ? h('span.tag', { text: `${r.implementations.length} implementation${r.implementations.length === 1 ? '' : 's'}` }) : null,
         h('span.tag', { text: `${r.references.length}${r.truncated ? '+' : ''} ${o ? (r.references.length === 1 ? 'use here' : 'uses here') : 'references'}` })),
-      o || r.precision !== 'approximate' ? null : h('div.box.info', {
-        text: r.scope
-          ? `Found by searching the text in ${r.scope}. A language server will replace these answers when it is connected.`
-          : 'Found by searching the text, so same-named symbols elsewhere can appear. A language server will replace these answers when it is connected.',
-      })));
+      r.hover?.signature ? h('pre.sig', { 'aria-label': 'Declaration' }, quietLines(languageOfPath(t.path), r.hover.signature.split('\n')).flatMap((line, i) => (i ? ['\n', line] : [line]))) : null,
+      r.hover?.doc ? h('p.doc', { text: r.hover.doc }) : null,
+      precise
+        ? (r.gaps?.length ? h('div.box.info', { text: `${r.server ?? 'The language server'} could not answer part of this. ${r.gaps.join('; ')}` }) : null)
+        : asking.state === 'none' && asking.note ? h('div.box.info', { text: o ? asking.note : `${found} ${asking.note}` })
+          : o ? null : h('div.box.info', { text: asking.state === 'asking' ? `${found} The language server for this file is being asked, and its answer will replace this one.` : found })));
     if (o) {
-      out.push(outsideSection(t, o, r.sameName ?? []));
+      out.push(outsideSection(t, o, r.sameName ?? [], r.outsideSource));
     } else if (r.preview) {
       const d = r.definitions[0]!;
       out.push(h('section.sec', null,
@@ -1307,31 +1468,43 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (r.definitions.length > 1) {
       out.push(h('section.sec', null, h('h3', null, 'Other definitions', h('span.n', { text: String(r.definitions.length - 1) })), ...r.definitions.slice(1, 30).map(locRow)));
     }
-    const groupsOf: Array<[string, NavLoc[]]> = [
-      ['Changed in this review', r.references.filter((x) => x.changed)],
-      ['In changed files, untouched lines', r.references.filter((x) => !x.changed && x.inChange)],
-      ['Not part of this change', r.references.filter((x) => !x.inChange && !isTest(x.path))],
-      ['Tests, not part of this change', r.references.filter((x) => !x.inChange && isTest(x.path))],
-    ];
-    const sec = h('section.sec', null, h('h3', null, o ? 'Uses in this repository' : 'References', h('span.n', { text: `${r.references.length}${r.truncated ? '+' : ''}` })));
-    for (const [title, locs] of groupsOf) {
-      if (!locs.length) continue;
-      const list = h(title.startsWith('Tests') ? 'details' : 'div', null, title.startsWith('Tests') ? h('summary', { text: `${title} (${locs.length})` }) : h('h4', null, title, h('span.n', { text: String(locs.length) })), ...locs.slice(0, 60).map(locRow), locs.length > 60 ? h('p.muted.fs', { text: `and ${locs.length - 60} more` }) : null);
-      sec.append(list);
+    if (r.implementations?.length) {
+      out.push(h('section.sec', null,
+        h('h3', { title: 'The types that implement this, or the interface methods that this implements' }, 'Implementations', h('span.n', { text: String(r.implementations.length) })),
+        ...locGroups(r.implementations)));
     }
+    const sec = h('section.sec', null, h('h3', null, o ? 'Uses in this repository' : 'References', h('span.n', { text: `${r.references.length}${r.truncated ? '+' : ''}` })), ...locGroups(r.references));
     if (!r.references.length) sec.append(h('p.muted', { text: 'No references found.' }));
     out.push(sec);
     return out;
   }
 
-  /** A name defined in the standard library or a dependency: where, how that was worked out, its documentation. */
-  function outsideSection(t: SymbolTarget, o: NavOutside, sameName: NavLoc[]) {
-    const where = o.kind === 'dependency' ? 'a dependency' : languageOfPath(t.path) === 'go' ? 'the Go standard library' : 'a Node.js built-in module';
+  /** Places in four groups, by what they have to do with the change: what the review changed comes first. */
+  function locGroups(all: NavLoc[]): HTMLElement[] {
+    const groupsOf: Array<[string, NavLoc[]]> = [
+      ['Changed in this review', all.filter((x) => x.changed)],
+      ['In changed files, untouched lines', all.filter((x) => !x.changed && x.inChange)],
+      ['Not part of this change', all.filter((x) => !x.inChange && !isTest(x.path))],
+      ['Tests, not part of this change', all.filter((x) => !x.inChange && isTest(x.path))],
+    ];
+    return groupsOf.filter(([, locs]) => locs.length).map(([title, locs]) =>
+      h(title.startsWith('Tests') ? 'details' : 'div', null, title.startsWith('Tests') ? h('summary', { text: `${title} (${locs.length})` }) : h('h4', null, title, h('span.n', { text: String(locs.length) })), ...locs.slice(0, 60).map(locRow), locs.length > 60 ? h('p.muted.fs', { text: `and ${locs.length - 60} more` }) : null));
+  }
+
+  /** A name defined in the standard library or a dependency: where, how that was worked out, its documentation, its source. */
+  function outsideSection(t: SymbolTarget, o: NavOutside, sameName: NavLoc[], source?: NavResult['outsideSource']) {
+    const lang = languageOfPath(t.path);
+    const library = lang === 'go' ? 'the Go standard library' : lang === 'rust' ? 'the Rust standard library' : lang === 'python' ? 'the Python standard library' : 'a Node.js built-in module';
+    // A module that already says what it is ("TypeScript's built-in library") needs no more said.
+    const where = o.kind === 'dependency' ? ', a dependency' : /library$/.test(o.module) ? '' : `, ${library}`;
     return h('section.sec', null,
       h('h3', null, 'Definition'),
       // via starts with a name from the code ("scanner comes from …"), so it must not be capitalised.
-      h('p.lead', { text: `${o.certain ? 'Defined' : 'Probably defined'} in ${o.module}, ${where}, outside this repository${o.via ? `, because ${o.via}` : ''}.` }),
+      h('p.lead', { text: `${o.certain ? 'Defined' : 'Probably defined'} in ${o.module}${where}, outside this repository${o.via ? `, because ${o.via}` : ''}.` }),
       o.docs ? h('p.lead', null, h('a.link', { href: o.docs, target: '_blank', rel: 'noopener noreferrer', text: `Documentation for ${o.module}` })) : null,
+      source ? h('div.where', null, h('span', { text: `${source.label}:${source.line}` }), h('span.tag', { text: 'on this machine' })) : null,
+      source ? h('div.pv', null, quietCode(source.label, source.start, source.lines, source.line)) : null,
+      source ? h('p.muted.small', { text: 'This file is outside the repository, so the names in it are not links.' }) : null,
       sameName.length ? h('details', null, h('summary', { text: `Same name in this repository (${sameName.length}), in case it is one of these` }), ...sameName.map(locRow)) : null);
   }
 
@@ -1538,7 +1711,16 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     return h('div.code.one', { data: { path } }, lines.map((text, i) =>
       h(`div.ln.context${markLine === start + i ? '.mark' : ''}`, null, h('span.lane'), h('span.gut', { text: String(start + i) }), h('span.mk'), src(toks[i] ?? [{ text }]))));
   }
-  const languageOfPath = (path: string) => fileOf(path)?.language ?? ({ go: 'go', ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mts: 'typescript' } as Record<string, string>)[path.slice(path.lastIndexOf('.') + 1)];
+  /** Coloured lines whose names are not links: for a declaration as a server prints it, and for files outside the repository. */
+  function quietLines(language: string | undefined, lines: string[]): HTMLElement[] {
+    const toks = highlightLines(language, lines.join('\n'));
+    return lines.map((text, i) => h('span.src', null, (toks[i] ?? [{ text }]).map((t) => (t.cls ? h('span', { class: t.cls, text: t.text }) : t.text))));
+  }
+  function quietCode(path: string, start: number, lines: string[], markLine?: number) {
+    return h('div.code.one.quiet', null, quietLines(languageOfPath(path), lines).map((line, i) =>
+      h(`div.ln.context${markLine === start + i ? '.mark' : ''}`, null, h('span.lane'), h('span.gut', { text: String(start + i) }), h('span.mk'), line)));
+  }
+  const languageOfPath = (path: string) => fileOf(path)?.language ?? ({ go: 'go', ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mts: 'typescript', cts: 'typescript', mjs: 'javascript', cjs: 'javascript', rs: 'rust', py: 'python' } as Record<string, string>)[path.slice(path.lastIndexOf('.') + 1)];
 
   // ------------------------------------------------------------------ sheets
   let sheet: HTMLElement | null = null;
@@ -1552,6 +1734,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function closeSheet() {
     sheet?.remove();
     sheet = null;
+    serversSheet = undefined;
     root.focus({ preventScroll: true });
   }
 

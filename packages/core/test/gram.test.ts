@@ -144,3 +144,51 @@ test('gram#8377: a common name resolves to the definition next to where it was c
   const sqlc = await engine.lookup(s.id, 'GetActiveIngressesByDNSName', { path: 'server/internal/netingress/lookup.go', line: 68 });
   assert.equal(`${sqlc.definitions[0]?.path}:${sqlc.definitions[0]?.line}`, 'server/internal/netingress/queries.sql:28', 'the sqlc query is the definition to review');
 });
+
+// The plan's navigation checks, through real gopls. Opt-in on top of the clone, with
+// RAVEN_TEST_GRAM_LSP=1: gopls takes about half a minute to read gram and holds about 11 GiB.
+const lspSkip = skip || (process.env.RAVEN_TEST_GRAM_LSP ? false : 'set RAVEN_TEST_GRAM_LSP=1 to run gopls on gram');
+test('gram#8377 through gopls: implementers outside the change, and a query behind an interface', { skip: lspSkip, timeout: 600_000 }, async () => {
+  const head = execFileSync('git', ['-C', GRAM, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  assert.ok(head.startsWith(target.head), `the clone must have ${target.head} checked out: a language server reads the files on disk`);
+  const { defaultSettings, serverFor } = await import('../src/config/config.ts');
+  const settings = defaultSettings(join(GRAM, '..', 'raven-config.toml'));
+  // The clone is not a trusted mise project, and nothing may be fetched: use what is on this machine.
+  settings.lsp.environment = 'none';
+  serverFor(settings, 'go')!.env = { GOPROXY: 'off' };
+  settings.lsp.servers = settings.lsp.servers.filter((s) => s.name === 'go');
+  const lsp = new ReviewEngine({ settings, lsp: { tickMs: 2000 } });
+  try {
+    const s = await lsp.open(target);
+    const lineOf = (path: string, needle: string, name: string) => {
+      const lines = execFileSync('git', ['-C', GRAM, 'show', `${target.head}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n');
+      const i = lines.findIndex((l) => l.includes(needle));
+      return { path, line: i + 1, col: lines[i]!.indexOf(needle) + needle.indexOf(name) };
+    };
+    const ask = async (name: string, from: { path: string; line: number; col: number }) => {
+      let a = await lsp.precise(s.id, name, from, 20_000);
+      for (let i = 0; i < 25 && a.status === 'pending'; i++) a = await lsp.precise(s.id, name, from, 20_000);
+      assert.equal(a.status, 'ready', a.note);
+      return a.result!;
+    };
+    const began = Date.now();
+    const provisioner = await ask('NetworkIngressProvisioner', lineOf('server/internal/k8s/network_ingress_provisioner.go', 'type NetworkIngressProvisioner interface', 'NetworkIngressProvisioner'));
+    const history = provisioner.implementations!.find((i) => /type historyIngressProvider struct/.test(i.text));
+    assert.ok(history, 'historyIngressProvider implements the interface');
+    assert.deepEqual([history.path, history.inChange], ['server/internal/background/network_ingress_history_setup_test.go', false], 'and it is outside the change');
+    assert.ok(provisioner.implementations!.some((i) => i.changed), 'others are part of it');
+
+    // The call goes through a hand-written interface; the generated method implements it; the query is the source.
+    const query = await ask('GetActiveIngressesByDNSName', lineOf('server/internal/netingress/lookup.go', 'l.repo.GetActiveIngressesByDNSName', 'GetActiveIngressesByDNSName'));
+    assert.deepEqual([query.definitions[0]!.path, query.definitions[0]!.line], ['server/internal/netingress/queries.sql', 28]);
+    assert.equal(query.preview!.path, 'server/internal/netingress/queries.sql');
+    assert.ok(query.implementations!.some((i) => i.path.endsWith('repo/queries.sql.go') && i.generated));
+
+    await new Promise((r) => setTimeout(r, 4500));
+    const status = await lsp.lspStatus(s.id);
+    console.log(`  gopls on gram: first answer after ${((Date.now() - began - 4500) / 1000).toFixed(0)} s, holding ${(status.used / 1024 ** 3).toFixed(1)} GiB`);
+    assert.deepEqual(status.servers.map((x) => [x.name, x.state]), [['go', 'ready']]);
+  } finally {
+    await lsp.dispose();
+  }
+});

@@ -53,6 +53,8 @@ export const STYLE = `
 .pr-root .tag{display:inline-flex;align-items:center;height:19px;padding:0 6px;border-radius:4px;font:600 11px/1 var(--ui);background:var(--s2);color:var(--fg2);white-space:nowrap;flex:none}
 .pr-root .tag.good{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
 .pr-root .tag.warn{background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn)}
+.pr-root .tag.asking{background:transparent;box-shadow:inset 0 0 0 1px var(--line2);font-weight:500;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;display:inline-block;line-height:19px}
+.pr-root .btn.lk .tag{height:17px;font-size:10.5px}
 .pr-root .tag.gen{background:color-mix(in srgb,#a890d5 18%,transparent);color:#a890d5}
 .pr-root .tag.bad{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
 
@@ -228,6 +230,13 @@ export const STYLE = `
 .pr-root .sy{padding:12px 14px 2px}
 .pr-root .sy-name{font:600 15px/1.3 var(--mono);word-break:break-all}
 .pr-root .sy-tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.pr-root .sig{margin:10px 0 0;padding:6px 10px;border-radius:0 6px 6px 0;box-shadow:inset 2px 0 0 var(--accent2);background:var(--s1);font:var(--code-size)/var(--code-line) var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}
+.pr-root .doc{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;max-width:72ch;color:var(--fg2);max-height:9em;overflow:auto}
+.pr-root .srv .why td{border-top:0;padding-top:0;color:var(--fg2);font-size:12px;line-height:1.5}
+.pr-root .eg{margin:6px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--s1);font:12px/1.5 var(--mono);overflow:auto;white-space:pre}
+.pr-root ul.plain{margin:4px 0 0;padding-left:18px}
+.pr-root .small{font-size:12px;line-height:1.5}
+.pr-root .sheet details summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--fg2);padding:8px 0 2px}
 .pr-root .sec{padding:2px 14px 10px}
 .pr-root .sec>h3{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:650;margin:12px 0 6px;padding-top:10px;border-top:1px solid var(--line)}
 .pr-root .sec h4{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--fg2);margin:10px 0 2px}

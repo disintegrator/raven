@@ -49,6 +49,8 @@ export interface PlanInput {
 
 const dirOf = (p: string) => p.slice(0, p.lastIndexOf('/') + 1);
 const dirName = (dir: string) => (dir ? dir.slice(0, -1) : 'the repository root');
+/** "package ci/cmd/shard", or for a package that is the repository's top folder, "the package at the repository root". */
+const packageName = (dir: string) => (dir ? `package ${dir.slice(0, -1)}` : 'the package at the repository root');
 const end = (name: string) => `${escapeRe(name)}(?![\\w$])`;
 /** `name` not after a dot: a use inside its own package or file. */
 const bare = (name: string) => new RegExp(`(^|[^\\w$.])${end(name)}`);
@@ -91,7 +93,7 @@ async function planGo(input: PlanInput, lines: string[], site: Site): Promise<Lo
     if (out) return { outside: out, ref: (l) => qualified([q], name).test(l.text) };
     if ('dir' in target) {
       return {
-        scope: `package ${dirName(target.dir)}`,
+        scope: packageName(target.dir),
         def: (l, kind) => isGo(l) && dirOf(l.path) === target.dir && kind === 'top',
         ref: (l) => qualified([q], name).test(l.text) || (dirOf(l.path) === target.dir && bare(name).test(l.text)),
       };
@@ -104,7 +106,7 @@ async function planGo(input: PlanInput, lines: string[], site: Site): Promise<Lo
     if (q) origin = goOrigin(lines, index, q);
     else if (site.callee?.includes('.')) origin = { kind: 'package', qualifier: site.callee.split('.')[0]!, certain: false, via: `it is called on what ${site.callee} returns` };
     const members = (dir: string | undefined, via?: string): LookupPlan => ({
-      scope: dir === undefined ? 'fields and methods' : `fields and methods in package ${dirName(dir)}${via ? `, as ${via}` : ''}`,
+      scope: dir === undefined ? 'fields and methods' : `fields and methods in ${packageName(dir)}${via ? `, as ${via}` : ''}`,
       // A sqlc query is the source of the method generated from it, wherever the query file is.
       def: (l, kind) => kind === 'query' || (kind === 'member' && isGo(l) && (dir === undefined || dirOf(l.path) === dir)),
       ref: (l) => memberUse(name).test(l.text),
@@ -134,7 +136,7 @@ async function planGo(input: PlanInput, lines: string[], site: Site): Promise<Lo
   const dir = dirOf(path);
   const pkg = goPackageClause(input.text);
   return {
-    scope: `package ${dirName(dir)}`,
+    scope: packageName(dir),
     def: (l, kind) => isGo(l) && dirOf(l.path) === dir && kind !== 'local',
     ref: (l) => (dirOf(l.path) === dir && bare(name).test(l.text)) || (!!pkg && pkg !== 'main' && qualified([pkg], name).test(l.text)),
   };

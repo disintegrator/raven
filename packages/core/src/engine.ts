@@ -488,8 +488,13 @@ export class ReviewEngine {
     }
     const off = settings.lsp.enabled && groups.size ? await this.notOnDisk(set) : undefined;
     const ranked = [...groups].sort(([, a], [, b]) => b.files.length - a.files.length);
+    // Rows being started by this call are reported as starting: the broker hears of them a moment later.
+    const warming = new Set<string>();
     if (start && settings.lsp.enabled && !off) {
-      for (const [, group] of ranked.slice(0, PREWARM_SERVERS)) void this.warm(set, changeSetId, group.files[0]!).catch(() => {});
+      for (const [name, group] of ranked.slice(0, PREWARM_SERVERS)) {
+        warming.add(name);
+        void this.warm(set, changeSetId, group.files[0]!).catch(() => {});
+      }
     }
     const live = broker.status();
     const here = live.filter((s) => s.folder === set.repo.root || s.folder.startsWith(`${set.repo.root}/`));
@@ -497,7 +502,7 @@ export class ReviewEngine {
     for (const [name, group] of ranked) {
       const base = { name, languages: [...group.languages].sort(), files: group.files.length };
       const rows = here.filter((s) => s.name === name);
-      if (!rows.length) servers.push({ ...base, state: settings.lsp.enabled ? 'idle' : 'off' });
+      if (!rows.length) servers.push({ ...base, state: !settings.lsp.enabled ? 'off' : warming.has(name) ? 'starting' : 'idle' });
       for (const row of rows) {
         servers.push({
           ...base, state: row.state, folder: relative(set.repo.root, row.folder).split('\\').join('/') || '.',
