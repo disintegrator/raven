@@ -142,13 +142,20 @@ test('existing lines name the pull request that last changed them, removed code 
   assert.ok(entries.length >= 1 && /^#5922.*created/.test(entries.at(-1)!), entries.join(' | '));
 
   // The commit pane: subject, author and files from git; the pull request from GitHub, here unreachable.
+  // It is a second trip from your place, so it starts a new line of inquiry on the lane below the history.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('.strip')!.scrollLeft === 0);
   await page.click(`${fb} .origin button.link`);
-  await page.waitForSelector('.pane.trip .sy-title');
-  assert.equal(await page.textContent('.pane.trip .sy-title'), 'feat: add private ingress request boundary');
-  assert.match(await page.textContent('.pane.trip .sy .sub') ?? '', /^Written by .+/);
-  await page.waitForFunction(() => document.querySelector('.pane.trip .sec .muted')?.textContent?.startsWith('Could not fetch it'));
+  const commit = page.locator('.pane.trip', { has: page.locator('.sy-title') });
+  await commit.waitFor();
+  assert.equal(await commit.locator('.sy-title').textContent(), 'feat: add private ingress request boundary');
+  assert.match(await commit.locator('.sy .sub').first().textContent() ?? '', /^Written by .+/);
+  await page.waitForFunction(() => [...document.querySelectorAll('.pane.trip .sec .muted')].some((e) => e.textContent?.startsWith('Could not fetch it')));
   const chips = await page.$$eval('.journey .chip', (els) => els.map((e) => e.textContent));
-  assert.deepEqual(chips, ['attestation.go', '#5922', 'NewAttestationVerifier history']);
+  assert.deepEqual(chips, ['attestation.go', '#5922']);
+  assert.equal(await page.textContent('.journey .tally'), '2 lines of inquiry');
+  const tops = await page.$$eval('.plane > .pane.trip', (els) => els.map((e) => (e as HTMLElement).offsetTop));
+  assert.ok(tops[1]! > tops[0]!, 'the commit is on a lane below the history');
   await page.keyboard.press('Escape');
 });
 
@@ -170,7 +177,7 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
     await p.waitForFunction(() => document.querySelector('.strip')!.scrollLeft > 0);
     await p.waitForTimeout(800);
     assert.equal((await box('.p-out')).left, 0, 'the outline is pinned');
-    assert.equal((await box('.pane.trip')).left, (await box('.p-out')).right, 'the trip lines up against the outline');
+    assert.equal((await box('.pane.trip')).left, (await box('.p-out')).right + 24, 'the trip lines up a gutter from the outline');
     // o folds it to a rail, the panes widen to two columns, and the choice is kept.
     await p.click('.pane.trip .pane-h');
     await p.keyboard.press('o');
@@ -202,6 +209,86 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
     assert.equal(await n.$eval('.strip', (s) => (s as HTMLElement).dataset.out), 'closed');
   } finally {
     await n.close();
+  }
+});
+
+test('side trips form a tree on the canvas: a fork takes its own lane, and the map shows every line', { skip }, async () => {
+  const p = await browser!.newPage({ viewport: { width: 1512, height: 900 } });
+  const panes = () => p.$$eval('.plane > .pane.trip', (els) => els.map((e) => {
+    const el = e as HTMLElement;
+    return { name: el.querySelector('.ttl2')?.textContent ?? '', left: el.offsetLeft, top: el.offsetTop, focus: el.classList.contains('focus') };
+  }));
+  const chips = () => p.$$eval('.journey .chip', (els) => els.map((e) => e.textContent));
+  const trip = (name: string) => p.locator('.plane > .pane.trip', { has: p.locator(`.ttl2:text-is("${name}")`) });
+  try {
+    await p.goto(server!.url);
+    await p.waitForSelector('.p-home .seg-h');
+    await p.click(`.fr[data-file="${T}certificate.go"]`);
+    await p.waitForSelector(`.p-home .fb[data-path="${T}certificate.go"]`);
+    // One line: decide, then its call site.
+    await p.click('.p-home .id[data-name="decide"]');
+    await trip('decide').locator('button.loc[data-loc$="certificate.go:471"]').click();
+    await trip('certificate.go:471').locator('.code').waitFor();
+    // Back in decide, another name: a fork, on the lane below, starting where the first line continued.
+    await trip('decide').locator('.id[data-name="certState"]').first().click();
+    await trip('certState').locator('.sy-name').waitFor();
+    assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certState']);
+    // And a third line straight from your place.
+    await p.keyboard.press('Escape');
+    await p.waitForFunction(() => document.querySelector('.strip')!.scrollTop === 0 && document.querySelector('.strip')!.scrollLeft === 0);
+    await p.click('.p-home .id[data-name="apply"]');
+    await trip('apply').locator('.sy-name').waitFor();
+    assert.equal(await p.textContent('.journey .tally'), '3 lines of inquiry');
+    const at = Object.fromEntries((await panes()).map((x) => [x.name, x]));
+    assert.equal(at['certificate.go:471']!.top, at.decide!.top, 'the first trip from a pane stays on its lane');
+    assert.ok(at.certState!.top > at.decide!.top && at.apply!.top > at.certState!.top, 'each fork takes the next lane down');
+    assert.equal(at.certState!.left, at['certificate.go:471']!.left, 'both trips from decide start beside it');
+    assert.equal(at.apply!.left, at.decide!.left, 'both trips from your place start beside it');
+    assert.equal(await p.$$eval('.links path', (els) => els.length), 4, 'a line joins each pane to the one it was opened from');
+    assert.equal(await p.textContent('.p-home .forks'), '2 lines from here');
+
+    // The wheel over code scrolls the code and leaves the canvas alone; over a pane's header it moves
+    // the canvas, which settles on the next lane.
+    const at00 = () => p.waitForFunction(() => document.querySelector('.strip')!.scrollTop === 0 && document.querySelector('.strip')!.scrollLeft === 0);
+    await p.keyboard.press('Escape');
+    await at00();
+    const code = (await p.locator('.p-home .body').boundingBox())!;
+    await p.mouse.move(code.x + 200, code.y + 300);
+    await p.mouse.wheel(0, 600);
+    await p.waitForFunction(() => document.querySelector('.p-home .body')!.scrollTop > 0);
+    await p.waitForTimeout(500);
+    assert.deepEqual(await p.$eval('.strip', (s) => [s.scrollLeft, s.scrollTop]), [0, 0], 'the canvas stays while code scrolls');
+    const header = (await p.locator('.p-home .pane-h').boundingBox())!;
+    await p.mouse.move(header.x + 200, header.y + 15);
+    await p.mouse.wheel(0, 600);
+    await p.waitForFunction((top) => Math.abs(document.querySelector('.strip')!.scrollTop - top) < 2, at.certState!.top);
+
+    // The map: every pane in view at once. Clicking one returns to it at full size.
+    await p.keyboard.press('m');
+    const fits = await p.evaluate(() => {
+      const view = document.querySelector('.strip')!.getBoundingClientRect();
+      return [...document.querySelectorAll('.plane > .pane:not(.ghost)')].every((e) => {
+        const r = e.getBoundingClientRect();
+        return r.left >= view.left && r.right <= view.right && r.top >= view.top && r.bottom <= view.bottom;
+      });
+    });
+    assert.ok(fits, 'the whole tree fits the view');
+    assert.ok(Number(await p.$eval('.pr-root', (e) => getComputedStyle(e).getPropertyValue('--scale'))) < 0.7);
+    if (SHOTS) await p.screenshot({ path: join(SHOTS, '07-map.png') });
+    await trip('certificate.go:471').locator('.shade').click();
+    assert.equal(await p.$eval('.pr-root', (e) => e.classList.contains('map')), false);
+    assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certificate.go:471']);
+
+    // J goes to the line below; x closes a pane and everything opened from it.
+    await p.keyboard.press('J');
+    assert.equal((await panes()).find((x) => x.focus)?.name, 'certState');
+    await p.keyboard.press('h');
+    assert.equal((await panes()).find((x) => x.focus)?.name, 'decide');
+    await p.keyboard.press('x');
+    assert.deepEqual((await panes()).map((x) => x.name), ['apply']);
+    assert.equal(await p.textContent('.journey .tally'), '1 line of inquiry');
+  } finally {
+    await p.close();
   }
 });
 

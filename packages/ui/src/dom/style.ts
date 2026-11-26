@@ -75,6 +75,7 @@ export const STYLE = `
 .pr-root .cap{display:flex;justify-content:space-between;gap:14px;color:var(--fg2);font-size:12px;margin-top:4px}
 .pr-root .journey{display:flex;align-items:center;gap:6px;margin-top:7px;overflow-x:auto;white-space:nowrap;font-size:12px}
 .pr-root .journey .lab{color:var(--fg2);flex:none}
+.pr-root .journey .tally{margin-right:4px}
 .pr-root .journey .sep{color:var(--fg3);flex:none}
 .pr-root .chip{flex:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;height:22px;padding:0 9px;border:1px solid var(--line2);border-radius:11px;color:var(--fg2);font:11.5px var(--mono)}
 .pr-root .chip.home{font-family:var(--ui);font-size:12px}
@@ -82,9 +83,26 @@ export const STYLE = `
 .pr-root .chip.cur{border-color:var(--accent2)}
 
 .pr-root .wrap{position:relative;display:flex;min-height:0;min-width:0}
-.pr-root .strip{position:relative;flex:1;min-width:0;display:flex;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain}
-.pr-root .pane{flex:0 0 calc(var(--w,640px) * var(--k,1));min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--line);background:var(--s1)}
-.pr-root .pane.p-out{flex:0 0 var(--ow,280px);position:sticky;left:0;z-index:5;background:var(--s1)}
+/* The canvas scrolls both ways. The outline is pinned at its left. The plane holds your place and every
+   side trip, placed from script by the tree they form; its dots show the surface between panes. */
+.pr-root .strip{position:relative;flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--s0)}
+.pr-root .space{display:flex;align-items:flex-start;min-width:max-content}
+.pr-root .sizer{position:relative;flex:none}
+.pr-root .plane{position:absolute;left:0;top:0;transform-origin:0 0;background-image:radial-gradient(circle,color-mix(in srgb,var(--fg3) 45%,transparent) 1px,transparent 1.5px);background-size:24px 24px}
+.pr-root .pane{min-width:0;display:flex;flex-direction:column;background:var(--s1)}
+.pr-root .plane>.pane{position:absolute;border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+.pr-root .pane.p-out{flex:0 0 var(--ow,280px);height:var(--vh,100%);position:sticky;left:0;top:0;z-index:7;border-right:1px solid var(--line)}
+.pr-root .links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
+.pr-root .links path{fill:none;stroke:var(--fg3);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.pr-root .links path.on{stroke:var(--accent2);stroke-width:2}
+.pr-root .forks{flex:none;font-size:12px;white-space:nowrap}
+/* The map: the plane scaled to fit. Every pane is a card to click, and its label keeps a readable size. */
+.pr-root .shade{display:none}
+.pr-root.map .shade{display:grid;place-items:center;position:absolute;inset:0;z-index:6;cursor:zoom-in;background:color-mix(in srgb,var(--s0) 30%,transparent)}
+.pr-root.map .shade:hover{background:color-mix(in srgb,var(--accent2) 16%,transparent)}
+.pr-root .shade-lab{max-width:92%;padding:.35em .7em;border:1px solid var(--line2);border-radius:.45em;background:var(--s0);color:var(--fg);font:600 calc(14px / var(--scale,1))/1.3 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pr-root.map .plane>.pane.focus{outline:calc(2px / var(--scale,1)) solid var(--accent2)}
+.pr-root.map .ghost{visibility:hidden}
 .pr-root .strip[data-out="closed"] .pane.p-out{flex-basis:var(--rail,40px)}
 .pr-root .strip.scrolled .pane.p-out{box-shadow:6px 0 14px -10px rgba(0,0,0,.6)}
 .pr-root .strip[data-side="floating"][data-out="open"] .pane.p-out{margin-right:calc(var(--rail,40px) - var(--ow));box-shadow:var(--shadow)}
@@ -94,7 +112,6 @@ export const STYLE = `
 .pr-root .rail-btn{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--fg2);font-size:15px}
 .pr-root .rail-lab{writing-mode:vertical-rl;color:var(--fg3);font-size:12px}
 .pr-root .strip[data-cols="1"] .wbtn{display:none}
-.pr-root .strip[data-cols="1"] .pane.p-home,.pr-root .strip[data-cols="1"] .pane.trip{flex:0 0 var(--w)}
 .pr-root .pane.trip{background:var(--s0)}
 .pr-root .pane.enter{animation:pr-enter 1s ease-out}
 @keyframes pr-enter{from{background-color:color-mix(in srgb,var(--accent2) 22%,var(--s0))}}
@@ -102,11 +119,11 @@ export const STYLE = `
 .pr-root .pane.focus>.pane-h{box-shadow:inset 0 2px 0 var(--accent2)}
 .pr-root .ttl2{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .pr-root .from{color:var(--fg2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:40px}
-.pr-root .body{position:relative;flex:1;min-height:0;overflow:auto}
+.pr-root .body{position:relative;flex:1;min-height:0;overflow:auto;overscroll-behavior-y:contain}
 .pr-root .left{padding:8px 6px 24px}
 .pr-root .main{padding:12px 18px 80px}
-/* As wide as a pane at least, so it reads as where side trips will land and scrolls like one. */
-.pr-root .ghost{flex:1 0 var(--w,400px);border-right:0;display:grid;place-items:center start;padding:20px 28px}
+/* Stands where the first side trip will open, as wide as a pane. */
+.pr-root .plane>.pane.ghost{border:0;background:none;display:grid;place-items:center start;padding:20px 28px}
 .pr-root .ghost div{max-width:36ch;padding:14px 16px;border:1px dashed var(--line2);border-radius:10px;color:var(--fg2);line-height:1.55}
 .pr-root .x{width:22px;height:22px;border-radius:6px;display:inline-grid;place-items:center;color:var(--fg2);font-size:16px;flex:none}
 .pr-root .x:hover{background:var(--s2);color:var(--fg)}

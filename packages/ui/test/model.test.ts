@@ -39,23 +39,44 @@ test('rows carry the key of their review unit', () => {
   assert.deepEqual(rows.map((r) => r.segmentKey), ['x.go#A', 'x.go#A', 'x.go#A']);
 });
 
-test('trails open after their origin, never twice, and belong to one home', () => {
+test('side trips form a tree: the first trip from a pane carries its line on, later ones start new lanes', () => {
   const t = new Trails();
-  const a = t.open('step:6.1', { kind: 'symbol', name: 'decide', path: 'c.go', line: 188 }, 'home').pane;
-  const b = t.open('step:6.1', { kind: 'place', path: 'c.go', line: 471 }, a.id).pane;
-  const c = t.open('step:6.1', { kind: 'symbol', name: 'apply', path: 'c.go', line: 207 }, b.id).pane;
-  // Branching from the middle inserts right after the origin; the rest shift right.
-  const d = t.open('step:6.1', { kind: 'symbol', name: 'certState', path: 'c.go', line: 128 }, a.id).pane;
-  assert.deepEqual(t.get('step:6.1').map((p) => p.id), [a.id, d.id, b.id, c.id]);
-  // Opening a place already on the trail goes there.
-  const again = t.open('step:6.1', { kind: 'symbol', name: 'decide', path: 'c.go', line: 188 }, c.id, 'references');
+  const H = 'step:6.1';
+  const sym = (name: string, line: number) => ({ kind: 'symbol' as const, name, path: 'c.go', line });
+  // One line of inquiry: decide, its call site, apply.
+  const a = t.open(H, sym('decide', 188), 'home').pane;
+  const b = t.open(H, { kind: 'place', path: 'c.go', line: 471 }, a.id).pane;
+  const c = t.open(H, sym('apply', 207), b.id).pane;
+  assert.deepEqual([...t.place(H)], [['home', { depth: 0, lane: 0 }], [a.id, { depth: 1, lane: 0 }], [b.id, { depth: 2, lane: 0 }], [c.id, { depth: 3, lane: 0 }]]);
+  assert.equal(t.lines(H), 1);
+
+  // Back at decide, another name: a second line, on the lane below the first.
+  const d = t.open(H, sym('certState', 128), a.id).pane;
+  const e = t.open(H, sym('phase', 131), d.id).pane;
+  // And a third, from your place: below everything that grew out of decide.
+  const f = t.open(H, sym('failed', 512), 'home').pane;
+  // A fork from the first line again: it goes below that line's own forks, and the third line moves down.
+  const g = t.open(H, sym('renew', 301), b.id).pane;
+  const lane = (id: string) => t.place(H).get(id)!.lane;
+  assert.deepEqual([a, b, c, g, d, e, f].map((p) => [lane(p.id), t.place(H).get(p.id)!.depth]), [[0, 1], [0, 2], [0, 3], [1, 3], [2, 2], [2, 3], [3, 1]]);
+  assert.equal(t.lines(H), 4);
+  assert.deepEqual(t.path(H, e.id).map((p) => p.id), [a.id, d.id, e.id]);
+  assert.deepEqual(t.children(H, a.id).map((p) => p.id), [b.id, d.id]);
+
+  // Opening a place already on the tree goes there.
+  const again = t.open(H, sym('decide', 188), c.id, 'references');
   assert.deepEqual([again.existing, again.pane.id, again.pane.section], [true, a.id, 'references']);
   assert.equal(t.get('step:6.2').length, 0);
-  assert.equal(t.close('step:6.1', d.id), a.id);
-  assert.deepEqual([t.widen('step:6.1', a.id), t.widen('step:6.1', a.id), t.widen('step:6.1', a.id)], [4 / 3, 2, 1]);
-  t.carry('step:6.1', 'file:c.go');
-  assert.deepEqual([t.get('step:6.1').length, t.get('file:c.go').length], [0, 3]);
-  assert.deepEqual(t.order('file:c.go'), ['outline', 'home', a.id, b.id, c.id]);
+
+  // Closing a pane closes what was opened from it, and hands focus to the pane it came from.
+  assert.equal(t.close(H, d.id), a.id);
+  assert.deepEqual(t.get(H).map((p) => p.id), [a.id, b.id, c.id, f.id, g.id]);
+  assert.deepEqual([lane(g.id), lane(f.id)], [1, 2], 'the lanes below close up');
+  assert.deepEqual([t.widen(H, a.id), t.widen(H, a.id), t.widen(H, a.id)], [4 / 3, 2, 1]);
+  t.carry(H, 'file:c.go');
+  assert.deepEqual([t.get(H).length, t.get('file:c.go').length], [0, 5]);
+  // A pane opened from one that is gone hangs from your place.
+  assert.equal(t.open('file:c.go', sym('orphan', 1), 'p999').pane.from, 'home');
 });
 
 test('a name is one pane wherever it was clicked in its package', () => {

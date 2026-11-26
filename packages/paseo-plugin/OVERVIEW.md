@@ -18,9 +18,12 @@ global attributes file (yours, everywhere), or edit them from the panel. Shared 
 merge base, so a change cannot hide its own files.
 
 Click any name in the code to open a pane to the right with its definition and references, split into
-lines this change touched and lines it left alone. Each lookup from that pane opens another pane, so
-your trail stays laid out left to right, and nothing already open is resized. Lookups currently come
-from a text search and are labelled approximate. The file a name is clicked in narrows the search. Its
+lines this change touched and lines it left alone. Panes lie on a canvas as a tree. A lookup from a
+pane carries its line of inquiry on to the right; a second lookup from the same pane starts a new line
+on its own lane below, joined to its origin by a line. Press `m` for a map of every line, and click a
+pane there to return to it. `h` and `l` move along a line, `J` and `K` between lines, and `x` closes a
+pane with everything opened from it. Lookups currently come from a text search and are labelled
+approximate. The file a name is clicked in narrows the search. Its
 imports, and what is written before the name, tell which package or file can hold the definition. A
 name from the standard library or a dependency, such as `bufio.NewScanner`, is shown as defined
 outside the repository, with a link to its documentation, not matched to a same-named function in it.

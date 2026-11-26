@@ -1,6 +1,7 @@
-// The strip of side-trip panes, as plain data. Each lookup opens a pane right after the pane it came
-// from; panes after it shift right and are never resized. Opening a place already on the trail goes
-// there instead of opening it twice. Each home (a guide step or a file) keeps its own trail.
+// Side trips as a tree, as plain data. Each lookup opens a pane from the pane it was clicked in. The
+// first trip from a pane continues that pane's line of inquiry; every later trip from the same pane
+// starts a new line. Opening a place already on the tree goes there instead of opening it twice. Each
+// home (a guide step or a file) keeps its own tree.
 
 export type PaneTarget =
   /** A name clicked in code: where, on which side of the diff, at which column, and what was before the dot. */
@@ -20,6 +21,14 @@ export interface Pane {
   width: number;
   /** Which section to scroll to: definition, references or implementations. */
   section?: 'definition' | 'references' | 'implementations';
+}
+
+/** Where a pane lies on the canvas. Home is depth 0 on lane 0. */
+export interface Placement {
+  /** Panes between it and home, counting itself. */
+  depth: number;
+  /** Its line of inquiry, counted from the top. Lane 0 runs straight out of home. */
+  lane: number;
 }
 
 export const WIDTHS = [1, 4 / 3, 2] as const;
@@ -49,15 +58,16 @@ export function label(target: PaneTarget): string {
 }
 
 export class Trails {
+  /** Each home's panes, in the order they were opened. */
   private readonly trails = new Map<string, Pane[]>();
   private seq = 0;
 
-  /** The trail of one home, in strip order. */
+  /** The panes of one home, oldest first. */
   get(home: string): readonly Pane[] {
     return this.trails.get(home) ?? [];
   }
 
-  /** Opens a pane after `from`, or returns the pane that already shows this target. */
+  /** Opens a pane from `from` ('home' or a pane's id), or returns the pane that already shows this target. */
   open(home: string, target: PaneTarget, from: string, section?: Pane['section']): { pane: Pane; existing: boolean } {
     const list = this.trails.get(home) ?? [];
     const existing = list.find((p) => sameTarget(p.target, target));
@@ -65,20 +75,64 @@ export class Trails {
       if (section) existing.section = section;
       return { pane: existing, existing: true };
     }
-    const origin = list.findIndex((p) => p.id === from);
-    const pane: Pane = { id: `p${++this.seq}`, target, from: origin >= 0 ? from : 'home', width: 1, ...(section ? { section } : {}) };
-    list.splice(origin + 1, 0, pane);
+    const pane: Pane = { id: `p${++this.seq}`, target, from: list.some((p) => p.id === from) ? from : 'home', width: 1, ...(section ? { section } : {}) };
+    list.push(pane);
     this.trails.set(home, list);
     return { pane, existing: false };
   }
 
-  /** Closes one pane and returns the id that should take focus. */
+  /** The panes opened from a pane, oldest first. The first continues its line; the rest are forks. */
+  children(home: string, id: string): Pane[] {
+    return this.get(home).filter((p) => p.from === id);
+  }
+
+  /** From the first pane out of home down to this one. Empty for home. */
+  path(home: string, id: string): Pane[] {
+    const byId = new Map(this.get(home).map((p) => [p.id, p]));
+    const out: Pane[] = [];
+    for (let p = byId.get(id); p; p = byId.get(p.from)) out.unshift(p);
+    return out;
+  }
+
+  /**
+   * Where each pane lies, home included. A pane's first trip stays on its lane, one step deeper. Each
+   * later trip takes the next free lane below everything opened from the earlier ones, so a line of
+   * inquiry and all that grew from it stay together.
+   */
+  place(home: string): Map<string, Placement> {
+    const kids = new Map<string, Pane[]>();
+    for (const p of this.get(home)) (kids.get(p.from) ?? kids.set(p.from, []).get(p.from)!).push(p);
+    const out = new Map<string, Placement>([['home', { depth: 0, lane: 0 }]]);
+    const walk = (id: string, depth: number, lane: number): number => {
+      let last = lane;
+      (kids.get(id) ?? []).forEach((k, i) => {
+        const at = i === 0 ? lane : last + 1;
+        out.set(k.id, { depth: depth + 1, lane: at });
+        last = walk(k.id, depth + 1, at);
+      });
+      return last;
+    };
+    walk('home', 0, 0);
+    return out;
+  }
+
+  /** How many lines of inquiry there are: one for each pane nothing was opened from. */
+  lines(home: string): number {
+    const list = this.get(home);
+    const parents = new Set(list.map((p) => p.from));
+    return list.filter((p) => !parents.has(p.id)).length;
+  }
+
+  /** Closes a pane and everything opened from it. Returns what it was opened from, to take focus. */
   close(home: string, id: string): string {
     const list = this.trails.get(home) ?? [];
-    const idx = list.findIndex((p) => p.id === id);
-    if (idx < 0) return 'home';
-    list.splice(idx, 1);
-    return idx > 0 ? list[idx - 1]!.id : 'home';
+    const pane = list.find((p) => p.id === id);
+    if (!pane) return 'home';
+    const gone = new Set([id]);
+    // Panes are in opening order, so a pane always comes after the one it was opened from.
+    for (const p of list) if (gone.has(p.from)) gone.add(p.id);
+    this.trails.set(home, list.filter((p) => !gone.has(p.id)));
+    return pane.from;
   }
 
   closeAll(home: string): void {
@@ -94,16 +148,11 @@ export class Trails {
     return pane.width;
   }
 
-  /** Moves a trail to a new home, for the guided and classic toggle. */
+  /** Moves a tree to a new home, for the guided and classic toggle. */
   carry(from: string, to: string): void {
     const list = this.trails.get(from);
     if (!list?.length || this.trails.get(to)?.length) return;
     this.trails.set(to, list);
     this.trails.delete(from);
-  }
-
-  /** Pane order for moving focus with h and l: 'outline', 'home', then the trail. */
-  order(home: string): string[] {
-    return ['outline', 'home', ...this.get(home).map((p) => p.id)];
   }
 }
