@@ -48,6 +48,12 @@ export interface LspSettings {
   servers: ServerSpec[];
 }
 
+/** For the review opened in a browser by the command line (raven review, raven serve). */
+export interface WebSettings {
+  /** Publish the page over the person's tailnet with `tailscale serve`, for a browser on another machine. */
+  tailscale: boolean;
+}
+
 export interface Settings {
   /** The file settings were read from, whether or not it exists. */
   file: string;
@@ -57,6 +63,7 @@ export interface Settings {
   /** File endings (".zig") and exact file names ("BUILD") to language, added to the built-in table. */
   languages: Record<string, string>;
   lsp: LspSettings;
+  web: WebSettings;
 }
 
 const GIB = 1024 ** 3;
@@ -105,6 +112,7 @@ export function defaultSettings(file = configFile()): Settings {
       trust: [],
       servers: BUILT_IN_SERVERS.map((s) => ({ ...s })),
     },
+    web: { tailscale: false },
   };
 }
 
@@ -159,7 +167,17 @@ export function settingsFrom(doc: unknown, file: string): Settings {
     }
   };
   if (!isTable(doc)) return out;
-  unknown(doc, '', ['languages', 'lsp']);
+  unknown(doc, '', ['languages', 'lsp', 'web']);
+  if (doc.web !== undefined) {
+    if (!isTable(doc.web)) bad('web', 'must be a table');
+    else {
+      unknown(doc.web, 'web', ['tailscale']);
+      if (doc.web.tailscale !== undefined) {
+        if (typeof doc.web.tailscale === 'boolean') out.web.tailscale = doc.web.tailscale;
+        else bad('web.tailscale', 'must be true or false');
+      }
+    }
+  }
 
   if (doc.languages !== undefined) {
     if (!isTable(doc.languages)) bad('languages', 'must be a table of language = ["ending", …]');

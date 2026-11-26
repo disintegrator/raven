@@ -40,6 +40,9 @@ settings = { }                       # given when it asks (LSP workspace/configu
 
 [languages]
 zig = [".zig", ".zon"]               # a language, and the file endings or whole file names in it
+
+[web]
+tailscale = false                    # true: publish review pages over your tailnet; see below
 ```
 
 Every key is optional. A row for a built-in server keeps the built-in value of whatever it leaves
@@ -148,6 +151,19 @@ mise refuses, the server starts with the tool's own environment and the Lookups 
 
 mise trusts a configuration file by its path. An edit to a file you already trusted takes effect
 here just as it does in a shell in that folder.
+
+## `[web]`: the review in a browser
+
+`raven review` and `raven serve` open the review in a browser page that listens only on the machine
+they run on (`docs/review-command.md`). When your browser is on another machine, set
+
+```toml
+[web]
+tailscale = true
+```
+
+and each page is published over your tailnet with `tailscale serve` for as long as its command
+runs. `--tailscale` and `--no-tailscale` say the same for one run.
 
 ## Memory
 

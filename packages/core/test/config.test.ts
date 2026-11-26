@@ -147,6 +147,16 @@ test('RAVEN_LSP=off turns servers off for one run', async () => {
   assert.equal((await loadSettings({ file, env: { RAVEN_LSP: 'off' } })).lsp.enabled, false);
 });
 
+test('the web settings say whether review pages are published over the tailnet', () => {
+  assert.equal(read('').web.tailscale, false);
+  const on = read('[web]\ntailscale = true\n');
+  assert.deepEqual([on.web.tailscale, on.problems], [true, []]);
+  const wrong = read('[web]\ntailscale = "yes"\nport = 80\n');
+  assert.equal(wrong.web.tailscale, false);
+  assert.ok(wrong.problems.some((p) => p.includes('web.tailscale must be true or false')));
+  assert.ok(wrong.problems.some((p) => p.includes('web.port is not a setting')));
+});
+
 test('sizes and times read the way people write them', () => {
   assert.equal(parseBytes('12GiB'), 12 * 1024 ** 3);
   assert.equal(parseBytes('512 MiB'), 512 * 1024 ** 2);

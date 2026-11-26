@@ -42,7 +42,7 @@ before(async () => {
   settings.lsp.enabled = false;
   server = await serve({ dir: GRAM, base: '1343e575e4', title: 'feat: host private network ingresses on a tsnet tailnet gateway', port: 0, host: '127.0.0.1', engine: { gh, settings } });
   browser = await chromium.launch({ executablePath: CHROME, headless: true });
-  page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, colorScheme: 'dark' });
   page.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));
   await page.goto(server.url);
   await page.waitForSelector('.p-home .seg-h');
@@ -418,7 +418,7 @@ test('a file clicked in the outline starts its own tree and leaves the explorati
 
 test('light theme renders', { skip }, async () => {
   const light = await browser!.newPage({ viewport: { width: 1280, height: 800 } });
-  await light.goto(`${server!.url}?theme=light`);
+  await light.goto(`${server!.url}&theme=light`);
   await light.waitForSelector('.p-home .seg-h');
   if (SHOTS) await light.screenshot({ path: join(SHOTS, '05-light.png') });
   await light.close();

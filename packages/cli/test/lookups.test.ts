@@ -34,7 +34,7 @@ async function open(env: Record<string, string>, change: (s: Settings) => void =
   change(settings);
   const server = await serve({ dir, base: 'base', head: 'HEAD', port: 0, host: '127.0.0.1', engine: { ...engine, settings, gh: async () => { throw new Error('offline'); } } });
   servers.push(server);
-  const page = await browser!.newPage({ viewport: { width: 1500, height: 950 } });
+  const page = await browser!.newPage({ viewport: { width: 1500, height: 950 }, colorScheme: 'dark' });
   page.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));
   await page.goto(server.url);
   await page.waitForSelector('.p-home .seg-h');
@@ -65,7 +65,7 @@ after(async () => {
 
 test('the text-search answer shows at once and the language server\'s answer takes its place', { skip }, async () => {
   // The server takes a while to read the project, as gopls does on a large one.
-  const page = await open({ FAKE_LSP_LOAD_MS: '2500', FAKE_LSP_OUTSIDE: join(scratch, 'go', '1.27.4', 'src', 'bufio', 'scan.go') });
+  const page = await open({ FAKE_LSP_LOAD_MS: '4000', FAKE_LSP_OUTSIDE: join(scratch, 'go', '1.27.4', 'src', 'bufio', 'scan.go') });
   assert.match((await page.textContent('.btn.lk'))!, /Lookups\s*(loading go|text search|precise)/);
   await page.click('.p-home .id[data-name="Measure"]');
   await page.waitForSelector('.pane.trip .sy-name');

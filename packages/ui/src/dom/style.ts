@@ -71,6 +71,11 @@ export const STYLE = `
 }
 .raven-root .basebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px;padding:6px 10px;border-radius:6px;background:color-mix(in srgb,var(--accent2) 10%,transparent);font-size:12px;line-height:1.45}
 .raven-root .basebar .btn .muted{font-size:11px}
+.raven-root .waitbar{background:color-mix(in srgb,var(--warn) 14%,transparent)}
+.raven-root .waitbar .btn{margin-left:auto}
+.raven-root .done{grid-row:1/-1;align-self:center;justify-self:center;display:flex;flex-direction:column;gap:6px;width:100%;max-width:60ch;padding:24px}
+.raven-root .done h1{font-size:20px;font-weight:650}
+.raven-root .done p{line-height:1.55}
 .raven-root .base-note{flex-basis:100%;color:var(--warn)}
 .raven-root .bar{display:flex;gap:2px;height:6px;margin-top:9px;border-radius:3px;overflow:hidden;background:var(--s2)}
 .raven-root .bar i{display:block;background:var(--accent)}

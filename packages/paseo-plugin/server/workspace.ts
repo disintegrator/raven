@@ -1,4 +1,5 @@
 import type { PluginHandlerContext } from '@getpaseo/plugin/server';
+import { reviewIdFor } from '@raven/core';
 import { gitText } from './git.ts';
 
 /** The parts of Paseo's workspace snapshot this plugin reads. */
@@ -36,10 +37,13 @@ export async function reviewTarget(paseo: PluginHandlerContext['paseo'], workspa
     base = exists.trim() ? remote : pr.baseRefName;
   }
   const title = pr?.title ?? branch ?? snapshot?.name ?? dir;
+  // The same name every host saves the review under, so it can be carried on outside Paseo.
+  const reviewId = reviewIdFor({ pullRequest: pr?.number, branch });
   return {
     dir,
     ...(base ? { base, baseReason: "the pull request's base" } : {}),
-    ...(pr?.number ? { reviewId: `pr-${pr.number}`, pullRequest: pr.number } : branch ? { reviewId: `branch-${branch}` } : {}),
+    ...(reviewId ? { reviewId } : {}),
+    ...(pr?.number ? { pullRequest: pr.number } : {}),
     title,
   };
 }

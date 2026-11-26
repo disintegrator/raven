@@ -13,5 +13,8 @@ export type { EngineOptions } from './engine.ts';
 export { defaultSettings, loadSettings, settingsFrom, BUILT_IN_SERVERS, type ServerSpec, type Settings } from './config/config.ts';
 export { configDir, configFile, tildePath } from './config/paths.ts';
 export { formatBytes } from './lsp/broker.ts';
+export { reviewIdFor, targetFor, type ReviewTarget, type TargetOptions } from './target.ts';
+export type { GhRun } from './history/github.ts';
+export { which } from './lsp/resolve.ts';
 export { isDefinition } from './nav/approx.ts';
 export { handlers, type Handlers } from './dispatch.ts';

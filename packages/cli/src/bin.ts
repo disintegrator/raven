@@ -13,7 +13,17 @@ Commands
   rules                      Rules for generated files, strongest scope first
   rules add <pattern> <show|skip> [--global]
   rules remove <line> [--global]
-  serve [--port 4173]        Open the review in a browser (the same app Paseo shows)
+  review [DIRECTORY]         Open the review in a browser and wait for the reviewer's answer. Their
+                             comments, or their approval, are printed here and the command ends:
+                             this is how an agent asks a person for a review. Options:
+                               --tailscale, --no-tailscale   publish the page over your tailnet, for a
+                                             browser on another machine (default: web.tailscale in the settings)
+                               --open, --no-open   open a browser on this machine (default: when it has one)
+                               --wait <minutes>    give up when nobody has answered by then
+                               --no-pr             do not ask GitHub for the branch's pull request
+                               --json              print { decision, message, comments, review }
+                             Exit code 0 when answered, 3 when not
+  serve [--port 4173]        Open the review in a browser and keep it open, with nobody waiting on it
   nav <path>:<line>[:<col>] <name>
                              Look a name up where it is written: by text search at once, then by the
                              language server for that file (--approx for the text search alone)
@@ -35,14 +45,20 @@ Options
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
+  // --no-tailscale, --no-open and --no-pr turn off what the settings or the machine would turn on.
+  allowNegative: true,
   options: {
+    tailscale: { type: 'boolean' },
+    open: { type: 'boolean' },
+    pr: { type: 'boolean' },
+    wait: { type: 'string' },
     dir: { type: 'string', default: process.cwd() },
     base: { type: 'string' },
     head: { type: 'string' },
     json: { type: 'boolean', default: false },
     keys: { type: 'boolean', default: false },
     global: { type: 'boolean', default: false },
-    port: { type: 'string', default: '4173' },
+    port: { type: 'string' },
     title: { type: 'string' },
     approx: { type: 'boolean', default: false },
     start: { type: 'boolean', default: false },
@@ -199,9 +215,25 @@ async function main() {
         if (values.json) return print(rules);
         return console.log(rules.length ? table([['SCOPE', 'FILE', 'PATTERN', 'ATTRIBUTE'], ...rules.map((r) => [r.scope, `${r.file}:${r.line}`, r.pattern, `${r.attribute}=${r.value}`])]) : 'No rules.');
       }
+      case 'review': {
+        const { review } = await import('./review.ts');
+        const minutes = values.wait === undefined ? undefined : Number(values.wait);
+        if (minutes !== undefined && !(minutes > 0)) throw new Error('--wait takes a number of minutes, like --wait 30');
+        process.exitCode = await review({
+          dir: rest[0] ?? values.dir!,
+          ...(values.base ? { base: values.base } : {}), ...(values.head ? { head: values.head } : {}), ...(values.title ? { title: values.title } : {}),
+          ...(values.port ? { port: Number(values.port) } : {}),
+          json: values.json!,
+          ...(values.tailscale !== undefined ? { tailscale: values.tailscale } : {}),
+          ...(values.open !== undefined ? { open: values.open } : {}),
+          ...(minutes ? { waitMinutes: minutes } : {}),
+          ...(values.pr === false ? { pullRequests: false } : {}),
+        });
+        return;
+      }
       case 'serve': {
         const { serve } = await import('./serve.ts');
-        const server = await serve({ dir: values.dir!, ...(values.base ? { base: values.base } : {}), ...(values.head ? { head: values.head } : {}), ...(values.title ? { title: values.title } : {}), port: Number(values.port), host: '127.0.0.1' });
+        const server = await serve({ dir: values.dir!, ...(values.base ? { base: values.base } : {}), ...(values.head ? { head: values.head } : {}), ...(values.title ? { title: values.title } : {}), port: Number(values.port ?? 4173), host: '127.0.0.1' });
         console.log(`Review open at ${server.url}  (Ctrl+C to stop)`);
         await new Promise<void>((resolve) => process.once('SIGINT', () => resolve()));
         await server.close();

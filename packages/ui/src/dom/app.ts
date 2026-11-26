@@ -199,6 +199,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     error: '',
     /** The language servers for this change, as last heard; undefined before that or on a host without them. */
     servers: undefined as LspStatus | undefined,
+    /** The review has been answered and its host has gone: nothing more is asked or drawn. */
+    done: false,
   };
   const id = () => S.summary!.id;
 
@@ -350,6 +352,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const p = progress();
     const unsent = S.state.comments.filter((c) => !c.sent).length;
     const bases = baseBar(s);
+    const waiting = waitingBar(unsent);
     head.replaceChildren(
       h('div.head-top', null,
         h('div', { style: { minWidth: '0' } },
@@ -370,6 +373,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
           h('button.btn.lk', { onclick: () => openServers() }, ...lookupsLabel()),
           h('button.btn', { onclick: () => void openRules(), title: 'Rules for generated files (r)' }, 'Rules', h('span.count', { text: String(s.skipped.files), title: 'Files skipped by rules' })),
           h('button.btn', { onclick: () => void openComments() }, 'Comments', h('span.count', { text: String(unsent), title: 'Comments not sent yet' })))),
+      ...(waiting ? [waiting] : []),
       ...(bases ? [bases] : []),
       h('div.bar', { role: 'img', 'aria-label': `${p.pct}% viewed` }, h('i', { style: { width: `${p.pct}%` } })),
       h('div.cap', null,
@@ -391,7 +395,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   async function watchServers(start = false) {
     clearTimeout(serversTimer);
     const change = S.summary?.id;
-    if (!change) return;
+    if (!change || S.done) return;
     try {
       const status = await client.call('lsp.status', { changeSetId: change, ...(start ? { start: true } : {}) });
       if (S.summary?.id !== change) return;
@@ -544,6 +548,25 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     };
     serversSheet();
     void watchServers();
+  }
+
+  /** Shown when whoever opened the review is waiting for its answer: what they wait for, and where to give it. */
+  function waitingBar(unsent: number): HTMLElement | null {
+    const w = client.waiting;
+    if (!w) return null;
+    return h('div.basebar.waitbar', { role: 'group', 'aria-label': 'Answer this review' },
+      h('span', { text: `${w.who} is waiting for your answer${unsent ? `. You have ${unsent} comment${unsent === 1 ? '' : 's'} to send.` : ': comments, or approval with none.'}` }),
+      h('button.btn.sm.pri', { onclick: () => void openComments() }, 'Answer'));
+  }
+
+  /** The review has been answered. Its host goes away, so the page says what happened and stops. */
+  function ended(title: string, text: string) {
+    S.done = true;
+    clearTimeout(serversTimer);
+    clearTimeout(toastTimer);
+    sheet = null;
+    serversSheet = undefined;
+    root.replaceChildren(h('div.done', { role: 'status' }, h('h1', { text: title }), h('p', { text }), h('p.muted', { text: 'You can close this tab.' })));
   }
 
   /**
@@ -1867,21 +1890,53 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       void renderHome(false);
       toast(`Sent ${n} comment${n === 1 ? '' : 's'} to the agent.`);
     };
-    openSheet('Comments',
-      all.length ? h('div', null, all.map((c) => h('div.cm', null,
-        h('div.where', null, h('span', { text: `${c.anchor.path}:${c.anchor.line}${c.anchor.side === 'old' ? ' (removed code)' : ''}` }), c.sent ? h('span.tag', { text: 'sent' }) : h('span.tag.warn', { text: 'not sent' })),
-        c.quote ? h('pre.mono', { style: { margin: '4px 0', whiteSpace: 'pre-wrap', color: 'var(--fg2)' }, text: c.quote }) : null,
-        h('div', { text: c.body })))) : h('p', { text: 'No comments yet. Hover a line and press the + beside its number.' }),
+    const list = all.length ? h('div', null, all.map((c) => h('div.cm', null,
+      h('div.where', null, h('span', { text: `${c.anchor.path}:${c.anchor.line}${c.anchor.side === 'old' ? ' (removed code)' : ''}` }), c.sent ? h('span.tag', { text: 'sent' }) : h('span.tag.warn', { text: 'not sent' })),
+      c.quote ? h('pre.mono', { style: { margin: '4px 0', whiteSpace: 'pre-wrap', color: 'var(--fg2)' }, text: c.quote }) : null,
+      h('div', { text: c.body })))) : h('p', { text: 'No comments yet. Hover a line and press the + beside its number.' });
+    const copy = () => void navigator.clipboard?.writeText(markdown).then(() => toast('Copied as Markdown.'), () => toast('Copy is not available here.'));
+    const w = client.waiting;
+    if (w) {
+      // Somebody is waiting: the comments, or approval with none, is the answer, and it ends the review.
+      const n = comments.length;
+      const them = w.who.charAt(0).toLowerCase() + w.who.slice(1);
+      let sent = false;
+      const answer = async () => {
+        if (sent) return;
+        sent = true;
+        try {
+          if (n) {
+            const count = await client.send(id(), 'caller');
+            ended(`Sent ${count} comment${count === 1 ? '' : 's'}`, `${w.who} has ${count === 1 ? 'it' : 'them'}, and this review is closed. Your marks are kept for the next one.`);
+          } else {
+            await client.approve?.(id());
+            ended('Approved with no comments', `${w.who} has been told, and this review is closed.`);
+          }
+        } catch (err) {
+          sent = false;
+          toast(err instanceof Error ? err.message : String(err));
+        }
+      };
+      return openSheet('Your answer', list,
+        h('p.muted', { text: n
+          ? `Sending gives ${n === 1 ? 'this comment' : `these ${n} comments`} to ${them} and ends this review. Run the review again to see what was done about ${n === 1 ? 'it' : 'them'}.`
+          : `With no comments to send, your answer is approval. It goes to ${them} and ends this review.` }),
+        h('div.crow', null,
+          h('button.btn.pri', { onclick: () => void answer() }, n ? `Send ${n} comment${n === 1 ? '' : 's'}` : 'Approve with no comments'),
+          n ? h('button.btn', { onclick: copy }, 'Copy as Markdown') : null));
+    }
+    openSheet('Comments', list,
       h('div.crow', null,
         agents.length ? pick : h('span.muted', { text: 'No agents in this workspace to send to.' }),
         h('button.btn.pri', { disabled: !comments.length || !agents.length, onclick: () => void send() }, `Send ${comments.length} to the agent`),
-        h('button.btn', { disabled: !comments.length, onclick: () => void navigator.clipboard?.writeText(markdown).then(() => toast('Copied as Markdown.'), () => toast('Copy is not available here.')) }, 'Copy as Markdown')));
+        h('button.btn', { disabled: !comments.length, onclick: copy }, 'Copy as Markdown')));
   }
 
   // ------------------------------------------------------------------ toast, render, events
   let toastEl: HTMLElement | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   function toast(text: string) {
+    if (S.done) return;
     toastEl?.remove();
     toastEl = h('div.toast', { role: 'status', text });
     root.append(toastEl);

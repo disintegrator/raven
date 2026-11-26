@@ -19,6 +19,14 @@ export interface ReviewClient {
   send(changeSetId: string, agentId: string): Promise<number>;
   /** The directory rules apply to (the repository the change lives in). */
   readonly dir: string;
+  /**
+   * Set where whoever opened the review is waiting for its answer: a command an agent ran. The review
+   * then asks for one, the comments or approval with none, and either ends it. `who` starts a
+   * sentence: "The command that opened this review".
+   */
+  readonly waiting?: { who: string };
+  /** Answers a waited-for review with approval and no comments. Hosts with nobody waiting leave it out. */
+  approve?(changeSetId: string): Promise<void>;
 }
 
 /** Colours the app takes from its host; Paseo maps its theme here, the standalone page uses defaults. */
