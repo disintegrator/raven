@@ -60,6 +60,9 @@ export const STYLE = `
 .pr-root .ttl{font-size:15px;font-weight:600;line-height:1.3;overflow:hidden;text-overflow:ellipsis}
 .pr-root .meta{display:flex;flex-wrap:wrap;gap:2px 12px;color:var(--fg2);font-size:12px;margin-top:2px}
 .pr-root .acts{display:flex;align-items:center;gap:7px;margin-left:auto;flex-wrap:wrap;justify-content:flex-end}
+.pr-root .basebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px;padding:6px 10px;border-radius:6px;background:color-mix(in srgb,var(--accent2) 10%,transparent);font-size:12px;line-height:1.45}
+.pr-root .basebar .btn .muted{font-size:11px}
+.pr-root .base-note{flex-basis:100%;color:var(--warn)}
 .pr-root .bar{display:flex;gap:2px;height:6px;margin-top:9px;border-radius:3px;overflow:hidden;background:var(--s2)}
 .pr-root .bar i{display:block;background:var(--accent)}
 .pr-root .cap{display:flex;justify-content:space-between;gap:14px;color:var(--fg2);font-size:12px;margin-top:4px}

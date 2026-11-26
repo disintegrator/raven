@@ -28,7 +28,7 @@ export interface FileDiff extends RawEntry {
 
 // Flags shared by every diff call so --raw, --numstat and -U0 list the same files in the same order,
 // whatever diff.relative, diff.orderFile or diff.external the user has configured.
-const DIFF_FLAGS = ['-M', '--no-relative', '-O/dev/null', '--no-ext-diff', '--no-color'];
+export const DIFF_FLAGS = ['-M', '--no-relative', '-O/dev/null', '--no-ext-diff', '--no-color'];
 
 const STATUS: Record<string, FileStatus> = {
   A: 'added', M: 'modified', D: 'deleted', R: 'renamed', C: 'copied', T: 'typechange', U: 'modified', X: 'modified',

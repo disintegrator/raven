@@ -12,6 +12,7 @@ interface WorkspaceSnapshot {
 export interface ReviewTarget {
   dir: string;
   base?: string;
+  baseReason?: string;
   reviewId?: string;
   title: string;
   pullRequest?: number;
@@ -37,7 +38,7 @@ export async function reviewTarget(paseo: PluginHandlerContext['paseo'], workspa
   const title = pr?.title ?? branch ?? snapshot?.name ?? dir;
   return {
     dir,
-    ...(base ? { base } : {}),
+    ...(base ? { base, baseReason: "the pull request's base" } : {}),
     ...(pr?.number ? { reviewId: `pr-${pr.number}`, pullRequest: pr.number } : branch ? { reviewId: `branch-${branch}` } : {}),
     title,
   };

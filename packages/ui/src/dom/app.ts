@@ -1,6 +1,6 @@
 // The review app: header, a sideways strip of panes (outline, your place, side trips), sheets.
 // Plain DOM so any web host can mount it. Host specifics come in through ReviewClient and HostTheme.
-import type { ChangedFile, Comment, DecidedBy, FileView, NavLoc, NavResult, ReviewState, Rule, Segment } from '@paseo-review/protocol';
+import type { BaseOption, ChangedFile, Comment, DecidedBy, FileView, NavLoc, NavResult, ReviewState, Rule, Segment, Totals } from '@paseo-review/protocol';
 import type { AgentChoice, HostTheme, ReviewClient } from '../client.ts';
 import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
 import { label, Trails, type Pane, type PaneTarget } from '../model/trail.ts';
@@ -24,6 +24,7 @@ const STATUS_LETTER: Record<string, string> = { added: 'A', modified: 'M', delet
 /** How a unit reads: tilde names (~package, ~imports, ~file) are labelled by their kind alone. */
 const unitName = (s: Segment) => (s.name.startsWith('~') ? s.name.slice(1) : s.name);
 const unitKind = (s: Segment) => (s.name.startsWith('~') ? '' : s.kind);
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const isTest = (p: string) => /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|_test\.py)$/.test(p);
 
 export function describe(d: DecidedBy): string {
@@ -161,6 +162,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     }
     const p = progress();
     const unsent = S.state.comments.filter((c) => !c.sent).length;
+    const bases = baseBar(s);
     head.replaceChildren(
       h('div.head-top', null,
         h('div', { style: { minWidth: '0' } },
@@ -179,12 +181,52 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
           h('button.btn', { onclick: () => openFind(), title: 'Find in this file (/)' }, 'Find'),
           h('button.btn', { onclick: () => void openRules(), title: 'Rules for generated files (r)' }, 'Rules', h('span.count', { text: String(s.skipped.files), title: 'Files skipped by rules' })),
           h('button.btn', { onclick: () => void openComments() }, 'Comments', h('span.count', { text: String(unsent), title: 'Comments not sent yet' })))),
+      ...(bases ? [bases] : []),
       h('div.bar', { role: 'img', 'aria-label': `${p.pct}% viewed` }, h('i', { style: { width: `${p.pct}%` } })),
       h('div.cap', null,
         h('span', { text: `${p.pct}% viewed: ${fmt(p.done)} of ${fmt(p.total)} changed lines in ${fmt(s.shown.files)} files` }),
         h('span', { text: `${s.skipped.files} files skipped by rules (${fmt(s.skipped.additions + s.skipped.deletions)} lines), not counted` })),
       h('div.journey', { hidden: true }));
     renderJourney();
+  }
+
+  /**
+   * Shown when the change could be reviewed against more than one base (a pull request into another
+   * branch, a branch built on unmerged work), or when the host's base could not be used.
+   */
+  function baseBar(s: Opened): HTMLElement | null {
+    const options = s.baseOptions ?? [];
+    const cur = options.find((o) => o.current);
+    const others = options.filter((o) => !o.current);
+    if (!s.baseNote && !(cur && others.length)) return null;
+    const def = options.find((o) => o.kind === 'default');
+    const unmerged = others.find((o) => o.kind === 'requested' && !o.onDefault) ?? others.find((o) => o.kind === 'parent' && !o.onDefault);
+    let text = '';
+    if (cur && others.length) {
+      if (cur.kind === 'default' && unmerged) {
+        text = `${capital(unmerged.why)} is ${unmerged.ref}, which is not in ${cur.ref} yet. This review against ${cur.ref} includes the work on that branch too.`;
+      } else {
+        text = `This review is against ${cur.ref}, ${cur.why}${def && !cur.onDefault ? `, which is not in ${def.ref} yet` : ''}.`;
+        if (cur.kind === 'requested' || cur.kind === 'parent') text += ' It shows only the work on this branch.';
+      }
+    }
+    const counts = (t: Totals) => `${fmt(t.files)} files, +${fmt(t.additions)} −${fmt(t.deletions)}`;
+    return h('div.basebar', { role: 'group', 'aria-label': 'Base of the review' },
+      s.baseNote ? h('span.base-note', { text: s.baseNote }) : null,
+      text ? h('span', { text }) : null,
+      others.map((o) => h('button.btn.sm', { title: `${o.ref} is ${o.why}`, onclick: () => void switchBase(o) },
+        `Review against ${o.ref}`, h('span.muted', { text: counts(o.total) }))));
+  }
+
+  async function switchBase(o: BaseOption) {
+    try {
+      await client.call('review.setBase', { changeSetId: id(), base: o.ref });
+    } catch (err) {
+      return toast(err instanceof Error ? err.message : String(err));
+    }
+    await load();
+    const s = S.summary;
+    if (s && !S.error) toast(`Reviewing against ${s.baseRef}: ${fmt(s.total.files)} files, +${fmt(s.total.additions)} −${fmt(s.total.deletions)}.`);
   }
 
   function renderJourney() {

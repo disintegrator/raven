@@ -20,7 +20,7 @@ export function registerHandlers(server: PluginServerContext, engine: ReviewEngi
     const target = await reviewTarget(paseo, workspaceId);
     const summary = await engine.open({
       dir: target.dir,
-      ...(target.base ? { base: target.base } : {}),
+      ...(target.base ? { base: target.base, ...(target.baseReason ? { baseReason: target.baseReason } : {}) } : {}),
       ...(scope === 'all' ? { head: 'WORKTREE' } : {}),
       ...(target.reviewId ? { reviewId: target.reviewId } : {}),
     });

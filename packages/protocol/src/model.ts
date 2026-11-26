@@ -76,6 +76,8 @@ export const ChangeTarget = z.object({
   head: z.string().optional(),
   /** Names the review whose state (viewed marks, comments) applies. Defaults to the head ref. */
   reviewId: z.string().optional(),
+  /** Why the host asked for this base, shown when bases are offered: "the pull request's base". */
+  baseReason: z.string().optional(),
 });
 export type ChangeTarget = z.infer<typeof ChangeTarget>;
 
@@ -90,6 +92,25 @@ export const RulesDelta = z.object({
   withChange: Disposition,
 });
 export type RulesDelta = z.infer<typeof RulesDelta>;
+
+/**
+ * A base the change could be reviewed against. More than one is offered when the change does not sit
+ * directly on the default branch: a pull request into another branch, or a branch forked from one.
+ */
+export const BaseOption = z.object({
+  ref: z.string(),
+  /** requested: the host's (a pull request's base, --base); parent: a branch this one builds on; chosen: the reviewer's. */
+  kind: z.enum(['requested', 'parent', 'default', 'chosen']),
+  /** In words: "the pull request's base", "the branch this one builds on", "the default branch". */
+  why: z.string(),
+  mergeBase: z.string(),
+  /** The merge base is on the default branch; false for a change stacked on unmerged work. */
+  onDefault: z.boolean(),
+  /** What the review would contain against this base. */
+  total: Totals,
+  current: z.boolean(),
+});
+export type BaseOption = z.infer<typeof BaseOption>;
 
 export const ChangeSetSummary = z.object({
   id: z.string(),
@@ -108,6 +129,10 @@ export const ChangeSetSummary = z.object({
   files: z.array(ChangedFile),
   /** Present when the change edits a .gitattributes file and that edit would change what is skipped. */
   rulesDelta: z.array(RulesDelta),
+  /** Bases worth offering, the current one included. One entry when there is no real choice; empty if they could not be worked out. */
+  baseOptions: z.array(BaseOption),
+  /** Set when the requested base could not be used, for example a branch that is not fetched. */
+  baseNote: z.string().optional(),
 });
 export type ChangeSetSummary = z.infer<typeof ChangeSetSummary>;
 

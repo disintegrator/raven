@@ -27,6 +27,14 @@ export const methods = {
     input: z.object({ changeSetId: z.string(), path: z.string(), value: z.enum(['show', 'skip']).nullable() }),
     output: ChangeSetSummary,
   },
+  /**
+   * Reviews against another base (usually one of baseOptions), or the host's again with null. Remembered per
+   * review, for as long as the host suggests the same base: a pull request moved to another base drops it.
+   */
+  'review.setBase': {
+    input: z.object({ changeSetId: z.string(), base: z.string().min(1).nullable() }),
+    output: ChangeSetSummary,
+  },
   'review.setPosition': { input: z.object({ changeSetId: z.string(), position: ReviewPosition }), output: z.object({}) },
   'comment.upsert': {
     input: z.object({ changeSetId: z.string(), id: z.string().optional(), anchor: CommentAnchor, body: z.string().min(1) }),

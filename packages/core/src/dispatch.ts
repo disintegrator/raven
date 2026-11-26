@@ -16,6 +16,7 @@ export function handlers(engine: ReviewEngine): Handlers {
     'review.get': ({ changeSetId }) => engine.reviewState(changeSetId),
     'review.mark': ({ changeSetId, keys, viewed }) => engine.mark(changeSetId, keys, viewed),
     'review.override': ({ changeSetId, path, value }) => engine.override(changeSetId, path, value),
+    'review.setBase': ({ changeSetId, base }) => engine.setBase(changeSetId, base),
     'review.setPosition': async ({ changeSetId, position }) => (await engine.setPosition(changeSetId, position), {}),
     'comment.upsert': ({ changeSetId, id, anchor, body }) => engine.upsertComment(changeSetId, { ...(id ? { id } : {}), anchor, body }),
     'comment.remove': async ({ changeSetId, id }) => (await engine.removeComment(changeSetId, id), {}),

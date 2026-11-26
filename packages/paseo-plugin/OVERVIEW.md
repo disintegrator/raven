@@ -1,6 +1,12 @@
 Review adds a panel for reviewing what an agent changed in a workspace: its branch against the pull
 request's base (or the default branch), uncommitted work included.
 
+When the branch does not sit directly on the default branch, the panel offers both bases, each with
+its file and line counts. Examples are a pull request into another branch, or a branch built on one
+that is not merged yet. Against its own base, the review shows only this branch's work; against the
+default branch, it shows everything the branch would bring. Your choice is kept for the review until
+the pull request moves to another base.
+
 The change is cut into review units, one per changed declaration: a function, a type, a query, a
 section of a document. You mark units as viewed. When the agent changes a unit you already viewed, it
 comes back as "changed since you viewed it"; everything else stays viewed.

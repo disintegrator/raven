@@ -2,6 +2,7 @@
 // Opt-in: runs when a clone of gram exists at PASEO_REVIEW_GRAM (default /tmp/paseo-review-scratch/gram).
 // Use a throwaway clone, never a working checkout: one test writes to its .git/info/attributes.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -12,6 +13,31 @@ const skip = existsSync(join(GRAM, '.git')) ? false : `no gram clone at ${GRAM}`
 const target = { dir: GRAM, base: '1343e575e4', head: '9b16c1d3b9' };
 const engine = new ReviewEngine();
 after(() => engine.dispose());
+
+const hasRef = (ref: string) => {
+  try {
+    execFileSync('git', ['-C', GRAM, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('a merged change offers no other base: against main today it is empty', { skip }, async () => {
+  const s = await engine.open(target);
+  assert.deepEqual(s.baseOptions.map((o) => o.ref), ['1343e575e4']);
+});
+
+// tsnet-gw/ux was pushed on top of tsnet-gw/lib before either merged. Skipped once those branches go.
+const stackSkip = skip || (hasRef('origin/tsnet-gw/ux') && hasRef('origin/tsnet-gw/lib') ? false : 'tsnet-gw branches not in the clone');
+test('a stacked branch is offered the branch it builds on', { skip: stackSkip }, async () => {
+  const s = await engine.open({ dir: GRAM, head: 'origin/tsnet-gw/ux', reviewId: 'golden-stack' });
+  assert.equal(s.baseRef, 'origin/main');
+  const parent = s.baseOptions.find((o) => o.kind === 'parent');
+  assert.equal(parent?.ref, 'origin/tsnet-gw/lib');
+  assert.equal(parent?.onDefault, false);
+  assert.ok(parent!.total.files < s.total.files / 5, `${parent!.total.files} of ${s.total.files} files`);
+});
 
 const SHELF = [
   '.speakeasy/out.openapi.yaml',

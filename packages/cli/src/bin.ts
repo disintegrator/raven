@@ -17,7 +17,8 @@ Commands
 
 Options
   --dir <path>     Repository directory (default: current directory)
-  --base <ref>     Review against this branch or commit (default: origin's default branch)
+  --base <ref>     Review against this branch or commit (default: origin's default branch). When the change
+                   builds on another branch, summary lists the other bases it could be reviewed against
   --head <ref>     The change to review, or WORKTREE for uncommitted work (default: HEAD)
   --json           Print JSON instead of text
 `;
@@ -64,11 +65,18 @@ function summaryText(s: ChangeSetSummary): string {
   const skipped = s.files.filter((f) => f.disposition === 'skipped');
   const shownGenerated = s.files.filter((f) => f.disposition === 'shown' && f.generated);
   const lines = [
+    ...(s.baseNote ? [`Note: ${s.baseNote}`] : []),
     `${s.worktree ? 'Working tree' : s.head} against ${s.baseRef}: ${short(s.mergeBase)}..${s.worktree ? 'worktree' : short(s.headSha)}`,
     `${fmt(s.total.files)} files  +${fmt(s.total.additions)} -${fmt(s.total.deletions)}`,
     `Shown:   ${fmt(s.shown.files)} files  +${fmt(s.shown.additions)} -${fmt(s.shown.deletions)}`,
     `Skipped: ${fmt(s.skipped.files)} files  +${fmt(s.skipped.additions)} -${fmt(s.skipped.deletions)}`,
   ];
+  const current = s.baseOptions.find((o) => o.current);
+  const others = s.baseOptions.filter((o) => !o.current);
+  if (current && others.length) {
+    lines.push('', `Base: ${current.ref}, ${current.why}${current.onDefault ? '' : ', not in the default branch yet'}. Other bases (use --base):`);
+    lines.push(table(others.map((o) => [`  ${o.ref}`, o.why, `${fmt(o.total.files)} files`, `+${fmt(o.total.additions)} -${fmt(o.total.deletions)}`])));
+  }
   if (skipped.length) lines.push('', 'Skipped, and why', table(skipped.map((f) => [`  ${f.path}`, `+${f.additions}`, describe(f.decidedBy)])));
   if (shownGenerated.length) lines.push('', 'Generated, but shown by a rule', table(shownGenerated.map((f) => [`  ${f.path}`, describe(f.decidedBy)])));
   if (s.rulesDelta.length) {
@@ -103,7 +111,7 @@ async function main() {
   if (values.help) return void process.stdout.write(HELP);
   const engine = new ReviewEngine();
   try {
-    const target = { dir: values.dir!, ...(values.base ? { base: values.base } : {}), ...(values.head ? { head: values.head } : {}) };
+    const target = { dir: values.dir!, ...(values.base ? { base: values.base, baseReason: 'the base given with --base' } : {}), ...(values.head ? { head: values.head } : {}) };
     switch (command) {
       case 'summary': {
         const s = await engine.open(target);

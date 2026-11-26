@@ -3,9 +3,10 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import type {
-  ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, FileView, NavResult, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
+  BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, FileView, NavResult, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
 } from '@paseo-review/protocol';
 import { feedbackMarkdown } from './feedback/markdown.ts';
+import { baseOptions } from './git/bases.ts';
 import { blobSizes, decodeText, readBlobHead, readBlobs } from './git/blobs.ts';
 import { diffFiles, mergeBase, snapshotWorktree, type FileDiff } from './git/changeset.ts';
 import { gitText } from './git/exec.ts';
@@ -36,7 +37,7 @@ interface OpenChangeSet {
   segments?: Segment[];
 }
 
-const totals = (files: ChangedFile[]): Totals => ({
+const totals = (files: Array<{ additions: number; deletions: number }>): Totals => ({
   files: files.length,
   additions: files.reduce((n, f) => n + f.additions, 0),
   deletions: files.reduce((n, f) => n + f.deletions, 0),
@@ -73,18 +74,47 @@ export class ReviewEngine {
     return worktree ? `worktree@${name}` : name;
   }
 
+  /**
+   * The base to review against: the reviewer's choice for this review while the host still suggests
+   * the base it was chosen over, else the host's base, else the default branch. A base that cannot be
+   * used (not fetched, or no shared history) is passed over and named in a note.
+   */
+  private async pickBase(repo: Repo, headCommit: string, refs: Array<string | undefined>) {
+    const missed: string[] = [];
+    for (const ref of refs) {
+      if (!ref || missed.includes(ref)) continue;
+      try {
+        const sha = await resolveCommit(repo, ref);
+        const note = missed.length ? `Could not use ${missed.join(' or ')} as the base, so this review is against ${ref}. Fetch the branch to review against it.` : undefined;
+        return { ref, sha, mergeBase: await mergeBase(repo, sha, headCommit), ...(note ? { note } : {}) };
+      } catch {
+        missed.push(ref);
+      }
+    }
+    throw new Error(missed.length ? `Could not use ${missed.join(' or ')} as the base in ${repo.root}.` : `No base branch found in ${repo.root}. Name one with --base.`);
+  }
+
   async open(target: ChangeTarget): Promise<ChangeSetSummary> {
     const repo = await openRepo(target.dir);
-    const baseRef = target.base ?? (await defaultBaseRef(repo));
-    const baseSha = await resolveCommit(repo, baseRef);
     const worktree = target.head === 'WORKTREE';
     const head = target.head ?? 'HEAD';
     const headCommit = await resolveCommit(repo, worktree ? 'HEAD' : head);
-    const base = await mergeBase(repo, baseSha, headCommit);
-    const headTree = worktree ? await snapshotWorktree(repo) : await treeOf(repo, headCommit);
     const store = this.store(repo, target.reviewId ?? (await this.reviewId(repo, head, worktree)));
+    const defaultRef = await defaultBaseRef(repo).catch(() => undefined);
+    const choice = await store.chosenBase();
+    const chosen = choice && choice.over === (target.base ?? defaultRef) ? choice.ref : undefined;
+    const picked = await this.pickBase(repo, headCommit, [chosen, target.base, defaultRef]);
+    const { ref: baseRef, sha: baseSha, mergeBase: base } = picked;
+    const headTree = worktree ? await snapshotWorktree(repo) : await treeOf(repo, headCommit);
     const overrides = await store.overridesMap();
     const diffs = await diffFiles(repo, base, headTree);
+    // Worked out alongside the rest; a failure here only means no other bases are offered.
+    const options = baseOptions(repo, {
+      headCommit, headTree, head, worktree,
+      current: { ref: baseRef, mergeBase: base, total: totals(diffs) },
+      ...(target.base ? { requested: { ref: target.base, ...(target.baseReason ? { why: target.baseReason } : {}) } } : {}),
+      ...(defaultRef ? { defaultRef } : {}),
+    }).catch((): BaseOption[] => []);
 
     const shas = diffs.filter((d) => !d.binary).flatMap((d) => [d.newBlob, d.oldBlob]).filter((s): s is string => !!s);
     const sizes = await blobSizes(repo, shas);
@@ -129,6 +159,8 @@ export class ReviewEngine {
       skipped: totals(files.filter((f) => f.disposition === 'skipped')),
       files,
       rulesDelta,
+      baseOptions: await options,
+      ...(picked.note ? { baseNote: picked.note } : {}),
     };
     this.sets.set(id, { repo, target, summary, diffs: new Map(diffs.map((d) => [d.path, d])), texts, store });
     return summary;
@@ -231,6 +263,19 @@ export class ReviewEngine {
   async override(changeSetId: string, path: string, value: 'show' | 'skip' | null): Promise<ChangeSetSummary> {
     const set = this.get(changeSetId);
     await set.store.override(path, value);
+    this.sets.delete(changeSetId);
+    return this.open(set.target);
+  }
+
+  /**
+   * Reviews against another base, or the host's again with null, and reopens the change set. The choice
+   * is kept for this review while the host suggests the same base; choosing the host's base clears it.
+   */
+  async setBase(changeSetId: string, ref: string | null): Promise<ChangeSetSummary> {
+    const set = this.get(changeSetId);
+    if (ref !== null) await resolveCommit(set.repo, ref);
+    const hostBase = set.target.base ?? (await defaultBaseRef(set.repo).catch(() => undefined));
+    await set.store.setBase(ref === hostBase ? null : ref, hostBase);
     this.sets.delete(changeSetId);
     return this.open(set.target);
   }

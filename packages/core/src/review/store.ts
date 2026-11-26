@@ -15,7 +15,8 @@ type Event =
   | { t: 'comment.remove'; at: string; id: string }
   | { t: 'override'; at: string; path: string; value: 'show' | 'skip' | null }
   | { t: 'position'; at: string; position: ReviewPosition }
-  | { t: 'sent'; at: string; ids: string[]; sink: string };
+  | { t: 'sent'; at: string; ids: string[]; sink: string }
+  | { t: 'base'; at: string; ref: string | null; over?: string };
 
 export function stateRoot(): string {
   return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'paseo-review');
@@ -34,6 +35,7 @@ export class ReviewStore {
   private readonly comments = new Map<string, Comment>();
   private readonly overrides = new Map<string, 'show' | 'skip'>();
   private position: ReviewPosition | undefined;
+  private base: { ref: string; over?: string } | undefined;
   private writes: Promise<void> = Promise.resolve();
 
   constructor(commonDir: string, reviewId: string, root = stateRoot()) {
@@ -64,6 +66,7 @@ export class ReviewStore {
       case 'override': e.value ? this.overrides.set(e.path, e.value) : this.overrides.delete(e.path); break;
       case 'position': this.position = e.position; break;
       case 'sent': for (const id of e.ids) { const c = this.comments.get(id); if (c) c.sent = true; } break;
+      case 'base': this.base = e.ref ? { ref: e.ref, ...(e.over ? { over: e.over } : {}) } : undefined; break;
     }
   }
 
@@ -116,6 +119,16 @@ export class ReviewStore {
 
   async override(path: string, value: 'show' | 'skip' | null): Promise<void> {
     await this.record({ t: 'override', at: new Date().toISOString(), path, value });
+  }
+
+  /** The base the reviewer chose for this review, and the host's base it was chosen over. */
+  async chosenBase(): Promise<{ ref: string; over?: string } | undefined> {
+    await this.load();
+    return this.base;
+  }
+
+  async setBase(ref: string | null, over: string | undefined): Promise<void> {
+    await this.record({ t: 'base', at: new Date().toISOString(), ref, ...(over ? { over } : {}) });
   }
 
   async setPosition(position: ReviewPosition): Promise<void> {

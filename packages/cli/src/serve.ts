@@ -48,7 +48,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
       const input = (await body(req)) as Record<string, unknown>;
       if (url.pathname === '/api/open') {
         const head = opts.head ?? (input.scope === 'committed' ? 'HEAD' : 'WORKTREE');
-        const summary = await engine.open({ dir: opts.dir, ...(opts.base ? { base: opts.base } : {}), head });
+        const summary = await engine.open({ dir: opts.dir, ...(opts.base ? { base: opts.base, baseReason: 'the base given with --base' } : {}), head });
         return send(res, 200, { ...summary, title: opts.title ?? `${summary.worktree ? 'Working tree' : summary.head} against ${summary.baseRef}` });
       }
       const name = url.pathname.replace(/^\/api\/rpc\//, '') as MethodName;
