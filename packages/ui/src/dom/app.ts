@@ -1,0 +1,958 @@
+// The review app: header, a sideways strip of panes (outline, your place, side trips), sheets.
+// Plain DOM so any web host can mount it. Host specifics come in through ReviewClient and HostTheme.
+import type { ChangedFile, Comment, DecidedBy, FileView, NavLoc, NavResult, ReviewState, Rule, Segment } from '@paseo-review/protocol';
+import type { AgentChoice, HostTheme, ReviewClient } from '../client.ts';
+import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
+import { label, Trails, type Pane, type PaneTarget } from '../model/trail.ts';
+import { $, $$, base, dirOf, fill, fmt, h } from './h.ts';
+import { highlightLines, type Tok } from './highlight.ts';
+import { STYLE, themeVars } from './style.ts';
+
+type Opened = Awaited<ReturnType<ReviewClient['openChange']>>;
+type Mode = 'outline' | 'files';
+
+export interface ReviewApp {
+  readonly root: HTMLElement;
+  setTheme(theme: HostTheme): void;
+  reload(): Promise<void>;
+  destroy(): void;
+}
+
+const SIZES: Array<[number, string]> = [[1, 'Half'], [4 / 3, 'Two thirds'], [2, 'Full']];
+const sizeName = (k: number) => (SIZES.find(([v]) => Math.abs(v - k) < 0.01) ?? SIZES[0]!)[1];
+const STATUS_LETTER: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', typechange: 'T' };
+/** How a unit reads: tilde names (~package, ~imports, ~file) are labelled by their kind alone. */
+const unitName = (s: Segment) => (s.name.startsWith('~') ? s.name.slice(1) : s.name);
+const unitKind = (s: Segment) => (s.name.startsWith('~') ? '' : s.kind);
+const isTest = (p: string) => /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|_test\.py)$/.test(p);
+
+export function describe(d: DecidedBy): string {
+  switch (d.kind) {
+    case 'default': return 'Hand-written';
+    case 'marker': return `File header: "${d.text}"`;
+    case 'lockfile': return 'Lockfile (built-in list)';
+    case 'override': return d.value === 'show' ? 'Shown for this review only' : 'Skipped for this review only';
+    case 'attribute': {
+      const what = d.value === 'set' ? d.attribute : d.value === 'unset' ? `-${d.attribute}` : `${d.attribute}=${d.value}`;
+      const scope = { mine: 'yours, this repository', shared: 'shared', global: 'yours, every repository', review: 'this review' }[d.scope];
+      return `${what} from ${d.pattern ?? '?'} in ${d.file}${d.line ? `:${d.line}` : ''} (${scope})`;
+    }
+  }
+}
+
+function ensureStyle(doc: Document) {
+  if (doc.getElementById('paseo-review-style')) return;
+  doc.head.append(Object.assign(doc.createElement('style'), { id: 'paseo-review-style', textContent: STYLE }));
+}
+
+export function mountReview(container: HTMLElement, client: ReviewClient, initialTheme: HostTheme): ReviewApp {
+  ensureStyle(container.ownerDocument);
+  const root = h('div.pr-root', { tabindex: '-1' });
+  const setTheme = (t: HostTheme) => { for (const [k, v] of Object.entries(themeVars(t))) root.style.setProperty(k, v); };
+  setTheme(initialTheme);
+
+  const S = {
+    summary: undefined as Opened | undefined,
+    segments: [] as Segment[],
+    byPath: new Map<string, Segment[]>(),
+    state: { viewed: {}, comments: [], overrides: {} } as ReviewState,
+    mode: 'outline' as Mode,
+    path: '',
+    focusKey: '',
+    focus: 'home',
+    scope: 'all' as 'all' | 'committed',
+    trails: new Trails(),
+    views: new Map<string, Promise<FileView>>(),
+    tokens: new Map<string, Tok[][]>(),
+    expandAll: new Set<string>(),
+    find: { open: false, q: '', hits: [] as number[], at: -1 },
+    shelfOpen: false,
+    error: '',
+  };
+  const id = () => S.summary!.id;
+
+  // Skeleton: header, then the strip of panes.
+  const head = h('header.head');
+  const strip = h('div.strip');
+  const out = h('section.pane.p-out', { data: { pane: 'out' }, 'aria-label': 'Outline' }, h('nav.body.left'));
+  const home = h('section.pane.p-home', { data: { pane: 'home' }, 'aria-label': 'Your place in the review' }, h('header.pane-h'), h('main.body.main'));
+  const ghost = h('section.pane.ghost', { 'aria-hidden': 'true' }, h('div'));
+  strip.append(out, home, ghost);
+  root.append(head, h('div.wrap', null, strip));
+  container.append(root);
+  const paneEls = new Map<string, HTMLElement>();
+  const paneEl = (pid: string) => (pid === 'home' ? home : pid === 'out' ? out : paneEls.get(pid));
+
+  // ------------------------------------------------------------------ data
+  const shown = () => (S.summary?.files ?? []).filter((f) => f.disposition === 'shown');
+  const skipped = () => (S.summary?.files ?? []).filter((f) => f.disposition === 'skipped');
+  const fileOf = (path: string) => S.summary?.files.find((f) => f.path === path);
+  const segsOf = (path: string) => S.byPath.get(path) ?? [];
+  const viewedOf = (key: string) => S.state.viewed[key] ?? 'unviewed';
+  const fileDone = (path: string) => segsOf(path).length > 0 && segsOf(path).every((s) => viewedOf(s.key) === 'viewed');
+  const fileChanged = (path: string) => segsOf(path).some((s) => viewedOf(s.key) === 'changed');
+  const homeKey = () => `file:${S.path}`;
+
+  function groups() {
+    const byDir = new Map<string, ChangedFile[]>();
+    for (const f of shown()) (byDir.get(dirOf(f.path)) ?? byDir.set(dirOf(f.path), []).get(dirOf(f.path))!).push(f);
+    const lines = (fs: ChangedFile[]) => fs.reduce((n, f) => n + f.additions + f.deletions, 0);
+    const rank = (f: ChangedFile) => (isTest(f.path) ? 2 : f.class === 'source' ? 0 : 1);
+    return [...byDir]
+      .map(([dir, files]) => ({ dir, lines: lines(files), files: files.sort((a, b) => rank(a) - rank(b) || b.additions + b.deletions - (a.additions + a.deletions)) }))
+      .sort((a, b) => b.lines - a.lines);
+  }
+  const order = () => (S.mode === 'files' ? [...shown()].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || base(a.path).localeCompare(base(b.path))) : groups().flatMap((g) => g.files));
+
+  function progress() {
+    let done = 0;
+    let total = 0;
+    for (const s of S.segments) {
+      total += s.additions + s.deletions;
+      if (viewedOf(s.key) === 'viewed') done += s.additions + s.deletions;
+    }
+    return { done, total, pct: total ? Math.round((done / total) * 100) : 0 };
+  }
+
+  function view(path: string): Promise<FileView> {
+    let v = S.views.get(path);
+    if (!v) S.views.set(path, (v = client.call('file.get', { changeSetId: id(), path })));
+    return v;
+  }
+  function tokens(v: FileView, side: 'old' | 'new'): Tok[][] {
+    const key = `${v.path}\0${side}`;
+    let t = S.tokens.get(key);
+    if (!t) S.tokens.set(key, (t = highlightLines(fileOf(v.path)?.language, (side === 'old' ? v.oldText : v.newText) ?? '')));
+    return t;
+  }
+
+  async function load() {
+    try {
+      S.summary = await client.openChange(S.scope);
+      const [{ segments }, state] = await Promise.all([client.call('segments.list', { changeSetId: id() }), client.call('review.get', { changeSetId: id() })]);
+      S.segments = segments;
+      S.byPath = new Map();
+      for (const s of segments) (S.byPath.get(s.path) ?? S.byPath.set(s.path, []).get(s.path)!).push(s);
+      S.state = state;
+      S.views.clear();
+      S.tokens.clear();
+      const list = order();
+      if (!list.some((f) => f.path === S.path)) {
+        const pos = state.position;
+        if (pos?.mode === 'classic') S.mode = 'files';
+        S.path = pos?.path && list.some((f) => f.path === pos.path) ? pos.path : list[0]?.path ?? '';
+        S.focusKey = pos?.key ?? '';
+      }
+      S.error = '';
+    } catch (err) {
+      S.error = err instanceof Error ? err.message : String(err);
+    }
+    render();
+  }
+
+  // ------------------------------------------------------------------ header
+  function renderHead() {
+    const s = S.summary;
+    if (!s) {
+      fill(head, h('div.ttl', { text: S.error ? 'The review could not open' : 'Opening the review…' }), S.error ? h('p.muted', { text: S.error }) : null);
+      return;
+    }
+    const p = progress();
+    const unsent = S.state.comments.filter((c) => !c.sent).length;
+    head.replaceChildren(
+      h('div.head-top', null,
+        h('div', { style: { minWidth: '0' } },
+          h('h1.ttl', { text: s.title }),
+          h('div.meta', null,
+            s.pullRequest ? h('b', { text: `#${s.pullRequest}` }) : null,
+            h('span.mono', { text: `${s.worktree ? 'working tree' : s.head} against ${s.baseRef}` }),
+            h('span', { text: `${fmt(s.total.files)} files` }),
+            h('span.mono.a', { text: `+${fmt(s.total.additions)}` }),
+            h('span.mono.d', { text: `−${fmt(s.total.deletions)}` }))),
+        h('div.acts', null,
+          h('div.seg', { role: 'group', 'aria-label': 'View' },
+            h('button' + (S.mode === 'outline' ? '.on' : ''), { onclick: () => setMode('outline'), text: 'Outline', 'aria-pressed': String(S.mode === 'outline') }),
+            h('button' + (S.mode === 'files' ? '.on' : ''), { onclick: () => setMode('files'), text: 'Files', 'aria-pressed': String(S.mode === 'files') })),
+          h('button.btn', { onclick: () => toggleScope(), title: 'Switch between everything since the base (uncommitted work included) and committed work only' }, S.scope === 'all' ? 'Uncommitted included' : 'Committed only'),
+          h('button.btn', { onclick: () => openFind(), title: 'Find in this file (/)' }, 'Find'),
+          h('button.btn', { onclick: () => void openRules(), title: 'Rules for generated files (r)' }, 'Rules', h('span.count', { text: String(s.skipped.files), title: 'Files skipped by rules' })),
+          h('button.btn', { onclick: () => void openComments() }, 'Comments', h('span.count', { text: String(unsent), title: 'Comments not sent yet' })))),
+      h('div.bar', { role: 'img', 'aria-label': `${p.pct}% viewed` }, h('i', { style: { width: `${p.pct}%` } })),
+      h('div.cap', null,
+        h('span', { text: `${p.pct}% viewed: ${fmt(p.done)} of ${fmt(p.total)} changed lines in ${fmt(s.shown.files)} files` }),
+        h('span', { text: `${s.skipped.files} files skipped by rules (${fmt(s.skipped.additions + s.skipped.deletions)} lines), not counted` })),
+      h('div.journey', { hidden: true }));
+    renderJourney();
+  }
+
+  function renderJourney() {
+    const bar = $('.journey', head);
+    if (!bar) return;
+    const list = S.trails.get(homeKey());
+    bar.hidden = !list.length;
+    if (!list.length) return void bar.replaceChildren();
+    const chip = (pid: string, text: string, cls = '') => h(`button.chip${cls}`, { data: { chip: pid }, title: text, onclick: () => setFocus(pid), text });
+    bar.replaceChildren(
+      h('span.lab', { text: 'Your trail' }),
+      chip('home', base(S.path), '.home'),
+      ...list.flatMap((p) => [h('span.sep', { text: '›' }), chip(p.id, label(p.target))]),
+      h('span.sp'),
+      h('button.btn.sm', { onclick: goHome, title: 'Esc' }, 'Back to my place'),
+      h('button.btn.sm', { onclick: closeAll }, 'Close side trips'));
+    edges();
+  }
+
+  // ------------------------------------------------------------------ outline pane
+  function renderOutline() {
+    const body = $('.left', out)!;
+    const y = body.scrollTop;
+    const items: Array<HTMLElement | null> = [];
+    if (S.summary) {
+      items.push(h('div.lhead', null, h('div.lt', { text: S.mode === 'outline' ? 'Outline' : 'Files' }), h('span.muted.fs', { text: `${shown().length} files` })));
+      if (S.mode === 'outline') {
+        items.push(h('p.note2', { text: 'Grouped by package, largest change first; tests after the code they test. An agent-written guide will replace this order.' }));
+        for (const g of groups()) {
+          items.push(h('div.grp', { title: g.dir }, h('span', { text: g.dir || '(repository root)' }), h('span.n', { text: fmt(g.lines) })));
+          for (const f of g.files) items.push(fileRow(f), f.path === S.path ? declList(f.path) : null);
+        }
+      } else {
+        let dir: string | undefined;
+        for (const f of order()) {
+          if (dirOf(f.path) !== dir) items.push(h('div.grp', { title: (dir = dirOf(f.path)) }, h('span', { text: dir || '(repository root)' })));
+          items.push(fileRow(f), f.path === S.path ? declList(f.path) : null);
+        }
+      }
+      items.push(shelf());
+    }
+    body.replaceChildren(...items.filter((x): x is HTMLElement => !!x));
+    body.scrollTop = y;
+  }
+
+  function fileRow(f: ChangedFile) {
+    const cls = `${f.path === S.path ? '.cur' : ''}${fileDone(f.path) ? '.done' : ''}${fileChanged(f.path) ? '.changed' : ''}`;
+    return h(`button.fr${cls}`, { data: { file: f.path }, title: f.path, onclick: () => goFile(f.path) },
+      h(`span.st.${STATUS_LETTER[f.status] ?? 'M'}`, { text: STATUS_LETTER[f.status] ?? 'M' }),
+      h('span.fn', { text: base(f.path) }),
+      h('span.fs', null, h('span.a', { text: `+${f.additions}` }), f.deletions ? h('span.d', { text: ` −${f.deletions}` }) : null));
+  }
+
+  function declList(path: string) {
+    const segs = segsOf(path);
+    if (segs.length < 2) return null;
+    return h('div.decls', null, segs.map((s) =>
+      h(`button.dl${s.key === S.focusKey ? '.cur' : ''}${viewedOf(s.key) === 'viewed' ? '.done' : ''}`, { data: { key: s.key }, onclick: () => focusSegment(s.key) },
+        h('span.k', { text: unitKind(s) }), h('span.fn', { text: unitName(s) }), h('span.sp'), h('span.a', { text: `+${s.additions}` }))));
+  }
+
+  function shelf() {
+    const el = h('div.shelf');
+    const list = skipped();
+    el.append(h('button.shelf-h', { 'aria-expanded': String(S.shelfOpen), onclick: () => { S.shelfOpen = !S.shelfOpen; renderOutline(); } },
+      h('span.lt', { text: `${S.shelfOpen ? '▾' : '▸'} Skipped by rules` }), h('span.muted.fs', { text: `${list.length} files` })));
+    if (!S.shelfOpen) return el;
+    const byWhy = new Map<string, ChangedFile[]>();
+    for (const f of list) (byWhy.get(describe(f.decidedBy)) ?? byWhy.set(describe(f.decidedBy), []).get(describe(f.decidedBy))!).push(f);
+    for (const [why, files] of byWhy) {
+      el.append(h('div.sk-g', { text: why }));
+      for (const f of files) el.append(h('div.sk', null,
+        h('div.sk-top', null, h('span.fn', { title: f.path, text: f.path }), h('span.sp'), h('span.fs.a', { text: `+${f.additions}` })),
+        h('div.sk-a', null,
+          h('button.link', { onclick: () => openTrip({ kind: 'place', path: f.path, line: 1, label: base(f.path) }, home) }, 'Peek'),
+          h('button.link', { onclick: () => void override(f.path, 'show') }, 'Show once'))));
+    }
+    el.append(h('div.sk', null, h('button.btn.sm', { onclick: () => void openRules() }, 'Edit rules')));
+    return el;
+  }
+
+  // ------------------------------------------------------------------ your place
+  function renderHomeHead() {
+    home.style.setProperty('--k', String(homeWidth));
+    $('.pane-h', home)!.replaceChildren(
+      h('span.tag.good', { text: 'your place' }),
+      h('span.ttl2.mono', { title: S.path, text: S.path ? base(S.path) : '' }),
+      h('span.sp'),
+      h('button.btn.sm', { onclick: () => cycleWidth(null), title: 'Width of this pane (w)' }, sizeName(homeWidth)));
+  }
+  let homeWidth = 1;
+
+  async function renderHome(scrollToFocus = true) {
+    renderHomeHead();
+    const main = $('.main', home)!;
+    const f = fileOf(S.path);
+    if (!f) {
+      main.replaceChildren(h('div.empty', { text: S.error || (S.summary ? 'No changes to review.' : 'Loading…') }));
+      return;
+    }
+    const v = await view(f.path);
+    if (f.path !== S.path) return; // moved on while loading
+    const list = order();
+    const i = list.findIndex((x) => x.path === f.path);
+    fill(main,
+      h('div.crumb', { text: `File ${i + 1} of ${list.length}${S.mode === 'outline' ? ', in outline order' : ', in path order'}` }),
+      S.find.open ? findBar() : null,
+      fileBlock(v, f, { home: true }),
+      h('div.crow', null,
+        h('button.btn', { onclick: () => next(-1) }, 'Previous'),
+        h('button.btn.pri', { onclick: () => void markFile(true) }, 'Mark viewed and continue'),
+        h('button.btn', { onclick: () => next(1) }, 'Next'),
+        h('span.muted', { style: { alignSelf: 'center' }, text: 'j and k move, v marks, h and l walk the trail' })));
+    if (scrollToFocus && S.focusKey) scrollToSegment(S.focusKey, false);
+  }
+
+  function fileBlock(v: FileView, f: ChangedFile, opts: { home: boolean; around?: number }): HTMLElement {
+    const segs = v.segments;
+    const segByKey = new Map(segs.map((s) => [s.key, s]));
+    const oneSide = f.status === 'added' || f.status === 'deleted';
+    const block = h(`section.fb${f.status === 'added' ? '.is-new' : f.status === 'deleted' ? '.is-gone' : ''}`, { data: { path: v.path } });
+    const keys = segs.map((s) => s.key);
+    const allViewed = keys.length > 0 && keys.every((k) => viewedOf(k) === 'viewed');
+    block.append(h('div.fb-h', null,
+      h('span.path', { title: v.path }, h('span.dir', { text: dirOf(v.path) }), h('b', { text: base(v.path) })),
+      f.status === 'added' ? h('span.tag', { text: 'new file' }) : f.status === 'deleted' ? h('span.tag.bad', { text: 'deleted' }) : f.oldPath ? h('span.tag', { text: `renamed from ${base(f.oldPath)}` }) : null,
+      f.generated ? h('span.tag.gen', { title: describe(f.decidedBy), text: f.disposition === 'shown' ? 'generated, shown by rule' : 'generated' }) : null,
+      h('span.sp'),
+      h('span.mono.a', { text: `+${f.additions}` }), f.deletions ? h('span.mono.d', { text: `−${f.deletions}` }) : null,
+      opts.home && keys.length ? h(`button.vw${allViewed ? '.on' : ''}`, { data: { vfile: v.path }, onclick: () => void mark(keys, !allViewed) }, allViewed ? 'Viewed' : 'Mark file viewed') : null));
+    if (v.oldText === undefined && v.newText === undefined) {
+      block.append(h('div.more', { text: f.binary ? 'Binary file.' : 'This file is too large to show.' }));
+      return block;
+    }
+    const rows: Row[] = S.expandAll.has(v.path) || opts.around ? allRows(v) : diffRows(v);
+    const visible = opts.around ? windowAround(rows as LineRow[], opts.around) : rows;
+    const code = h(`div.code${oneSide ? '.one' : ''}`);
+    const headed = new Set<string>();
+    for (const row of visible) {
+      if (row.kind === 'gap') {
+        code.append(h('button.gap', { onclick: () => { S.expandAll.add(v.path); void renderHome(false); } }, `Show ${row.count} unchanged lines`));
+        continue;
+      }
+      const seg = row.segmentKey ? segByKey.get(row.segmentKey) : undefined;
+      if (opts.home && seg && !headed.has(seg.key) && (row.type !== 'context' || f.status === 'added')) {
+        headed.add(seg.key);
+        code.append(segHeader(seg));
+      }
+      code.append(lineEl(v, row, opts.home, undefined, oneSide));
+      if (opts.home) for (const c of commentsAt(v.path, row)) code.append(noteEl(c));
+    }
+    block.append(code);
+    return block;
+  }
+
+  function windowAround(rows: LineRow[], line: number): LineRow[] {
+    const i = Math.max(0, rows.findIndex((r) => (r.newLine ?? r.oldLine ?? 0) >= line));
+    return rows.slice(Math.max(0, i - 12), i + 40);
+  }
+
+  function segHeader(s: Segment) {
+    const state = viewedOf(s.key);
+    return h(`div.seg-h${s.key === S.focusKey ? '.cur' : ''}`, { data: { key: s.key } },
+      unitKind(s) ? h('span.tag', { text: unitKind(s) }) : null,
+      h('b', { text: unitName(s) }),
+      h('span.mono.a', { text: `+${s.additions}` }), s.deletions ? h('span.mono.d', { text: `−${s.deletions}` }) : null,
+      h('span.sp'),
+      state === 'changed' ? h('span.tag.warn', { text: 'changed since you viewed it' }) : null,
+      h(`button.vw${state === 'viewed' ? '.on' : ''}`, { data: { vkey: s.key }, onclick: () => void mark([s.key], state !== 'viewed') }, state === 'viewed' ? 'Viewed' : 'Mark viewed'));
+  }
+
+  function lineEl(v: FileView, row: LineRow, commentable: boolean, mark?: number, oneSide = false) {
+    const side = row.type === 'remove' ? 'old' : 'new';
+    const n = side === 'old' ? row.oldLine! : row.newLine!;
+    const toks = tokens(v, side)[n - 1] ?? [{ text: row.text }];
+    return h(`div.ln.${row.type}${mark !== undefined && row.newLine === mark ? '.mark' : ''}`, { data: { o: row.oldLine ?? '', n: row.newLine ?? '' } },
+      oneSide ? h('span.gut', { text: row.newLine ?? row.oldLine ?? '' }) : [h('span.gut', { text: row.oldLine ?? '' }), h('span.gut', { text: row.newLine ?? '' })],
+      h('span.mk', { text: row.type === 'add' ? '+' : row.type === 'remove' ? '−' : '' }),
+      src(toks),
+      commentable ? h('button.cbtn', { title: 'Comment on this line', 'aria-label': `Comment on line ${n}`, text: '+' }) : null);
+  }
+
+  const src = (toks: Tok[]) =>
+    h('span.src', null, toks.map((t) => (t.ident ? h(`span.id${t.cls ? '.' + t.cls.split(' ').join('.') : ''}`, { data: { name: t.text }, text: t.text }) : t.cls ? h('span', { class: t.cls, text: t.text }) : t.text)));
+
+  function commentsAt(path: string, row: LineRow): Comment[] {
+    const side = row.type === 'remove' ? 'old' : 'new';
+    const line = side === 'old' ? row.oldLine : row.newLine;
+    return S.state.comments.filter((c) => c.anchor.path === path && c.anchor.side === side && (c.anchor.endLine ?? c.anchor.line) === line);
+  }
+
+  function noteEl(c: Comment) {
+    return h(`div.note${c.sent ? '.sent' : ''}`, null,
+      h('div.note-h', null, h('span', { text: c.sent ? 'Sent to the agent' : 'Your comment, not sent yet' }), h('span.sp'),
+        c.sent ? null : h('button.link', { onclick: () => void removeComment(c.id) }, 'Remove')),
+      h('div', { text: c.body }));
+  }
+
+  function startComment(row: HTMLElement) {
+    if (row.nextElementSibling?.classList.contains('composer')) return void $<HTMLTextAreaElement>('textarea', row.nextElementSibling)?.focus();
+    const path = row.closest<HTMLElement>('.fb')?.dataset.path;
+    if (!path) return;
+    const side = row.classList.contains('remove') ? 'old' : 'new';
+    const line = Number(side === 'old' ? row.dataset.o : row.dataset.n);
+    const ta = h('textarea', { rows: '3', placeholder: 'What should change, or what do you want to ask?', 'aria-label': 'Comment' });
+    const box = h('div.composer', null, ta, h('div.crow', null,
+      h('button.btn.pri', { onclick: async () => {
+        const body = ta.value.trim();
+        if (!body) return void ta.focus();
+        const c = await client.call('comment.upsert', { changeSetId: id(), anchor: { path, side, line }, body });
+        S.state = { ...S.state, comments: [...S.state.comments.filter((x) => x.id !== c.id), c] };
+        box.replaceWith(noteEl(c));
+        renderHead();
+      } }, 'Add comment'),
+      h('button.btn', { onclick: () => box.remove() }, 'Cancel')));
+    row.after(box);
+    ta.focus();
+  }
+
+  async function removeComment(commentId: string) {
+    await client.call('comment.remove', { changeSetId: id(), id: commentId });
+    S.state = { ...S.state, comments: S.state.comments.filter((c) => c.id !== commentId) };
+    renderHead();
+    void renderHome(false);
+  }
+
+  // ------------------------------------------------------------------ find
+  function findBar() {
+    const input = h('input', { type: 'text', value: S.find.q, placeholder: 'Find in this file', 'aria-label': 'Find in this file' });
+    const count = h('span.muted.fs', { text: S.find.hits.length ? `${S.find.at + 1} of ${S.find.hits.length}` : S.find.q ? 'No matches' : '' });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); void findNext(input.value, e.shiftKey ? -1 : 1); }
+      if (e.key === 'Escape') { S.find.open = false; void renderHome(false); }
+    });
+    queueMicrotask(() => input.focus());
+    return h('div.find', null, input, count,
+      h('button.btn.sm', { onclick: () => void findNext(input.value, -1) }, 'Previous'),
+      h('button.btn.sm', { onclick: () => void findNext(input.value, 1) }, 'Next'),
+      h('button.x', { title: 'Close find', onclick: () => { S.find.open = false; void renderHome(false); } }, '×'));
+  }
+
+  function openFind() {
+    S.find.open = true;
+    void renderHome(false);
+  }
+
+  async function findNext(q: string, dir: number) {
+    const v = await view(S.path);
+    if (q !== S.find.q) {
+      S.find.q = q;
+      const needle = q.toLowerCase();
+      S.find.hits = needle ? allRows(v).flatMap((r, i) => (r.text.toLowerCase().includes(needle) ? [i] : [])) : [];
+      S.find.at = -1;
+    }
+    if (!S.find.hits.length) return void renderHome(false);
+    S.find.at = (S.find.at + dir + S.find.hits.length) % S.find.hits.length;
+    const row = allRows(v)[S.find.hits[S.find.at]!]!;
+    S.expandAll.add(v.path);
+    await renderHome(false);
+    const sel = row.type === 'remove' ? `.ln[data-o="${row.oldLine}"].remove` : `.ln[data-n="${row.newLine}"]:not(.remove)`;
+    const el = $(`.main .fb[data-path="${CSS.escape(v.path)}"] ${sel}`, home);
+    if (el) {
+      el.classList.add('hit');
+      el.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  // ------------------------------------------------------------------ marks
+  async function mark(keys: string[], viewed: boolean) {
+    S.state = await client.call('review.mark', { changeSetId: id(), keys, viewed });
+    refreshMarks();
+  }
+  function refreshMarks() {
+    for (const b of $$('[data-vkey]', root)) {
+      const st = viewedOf(b.dataset.vkey!);
+      b.classList.toggle('on', st === 'viewed');
+      b.textContent = st === 'viewed' ? 'Viewed' : 'Mark viewed';
+    }
+    for (const b of $$('[data-vfile]', root)) {
+      const done = fileDone(b.dataset.vfile!);
+      b.classList.toggle('on', done);
+      b.textContent = done ? 'Viewed' : 'Mark file viewed';
+    }
+    renderHead();
+    renderOutline();
+  }
+  async function markFile(advance: boolean) {
+    const keys = segsOf(S.path).map((s) => s.key);
+    if (keys.length) await mark(keys, true);
+    if (advance) next(1);
+  }
+
+  // ------------------------------------------------------------------ moving around
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  function savePosition() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      if (S.summary) void client.call('review.setPosition', { changeSetId: id(), position: { mode: S.mode === 'files' ? 'classic' : 'guided', path: S.path, ...(S.focusKey ? { key: S.focusKey } : {}) } }).catch(() => {});
+    }, 400);
+  }
+
+  function goFile(path: string, opts: { key?: string; line?: number } = {}) {
+    const changed = path !== S.path;
+    S.path = path;
+    S.focusKey = opts.key ?? (changed ? '' : S.focusKey);
+    S.find = { open: S.find.open, q: '', hits: [], at: -1 };
+    renderOutline();
+    renderJourney();
+    renderTrips();
+    void renderHome(!!opts.key).then(() => {
+      if (!opts.key) $('.main', home)!.scrollTop = 0;
+      if (opts.line) flash(path, opts.line);
+    });
+    setFocus('home', { quiet: true });
+    strip.scrollTo({ left: 0 });
+    const row = $(`.fr[data-file="${CSS.escape(path)}"]`, out);
+    row?.scrollIntoView({ block: 'nearest' });
+    savePosition();
+  }
+
+  function focusSegment(key: string) {
+    S.focusKey = key;
+    for (const el of $$('.dl', out)) el.classList.toggle('cur', el.dataset.key === key);
+    scrollToSegment(key, true);
+    savePosition();
+  }
+
+  function scrollToSegment(key: string, smooth: boolean) {
+    for (const el of $$('.seg-h', home)) el.classList.toggle('cur', el.dataset.key === key);
+    const el = $(`.seg-h[data-key="${CSS.escape(key)}"]`, home);
+    if (el) el.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'auto' });
+  }
+
+  function flash(path: string, line: number) {
+    const el = $(`.fb[data-path="${CSS.escape(path)}"] .ln[data-n="${line}"]`, home);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+  }
+
+  function next(d: number) {
+    const list = order();
+    const i = list.findIndex((f) => f.path === S.path);
+    const f = list[Math.max(0, Math.min(list.length - 1, i + d))];
+    if (f && f.path !== S.path) goFile(f.path);
+  }
+
+  function setMode(m: Mode) {
+    if (m === S.mode) return;
+    S.mode = m;
+    renderHead();
+    renderOutline();
+    savePosition();
+    toast(`${m === 'outline' ? 'Outline' : 'Files'} view. Same place: ${base(S.path)}${S.focusKey ? `, ${S.focusKey.slice(S.focusKey.indexOf('#') + 1)}` : ''}.`);
+  }
+
+  function toggleScope() {
+    S.scope = S.scope === 'all' ? 'committed' : 'all';
+    void load();
+  }
+
+  async function override(path: string, value: 'show' | 'skip' | null) {
+    await client.call('review.override', { changeSetId: id(), path, value });
+    await load();
+    toast(value === 'show' ? `${base(path)} is shown for this review only.` : 'Done.');
+  }
+
+  // ------------------------------------------------------------------ side trips: the strip
+  function layout() {
+    const vw = strip.clientWidth;
+    const cols = vw >= 2100 ? 3 : vw >= 900 ? 2 : 1;
+    const ow = vw < 700 ? vw : Math.min(280, vw);
+    strip.style.setProperty('--w', `${cols > 1 ? Math.floor(vw / cols) : vw < 700 ? vw : vw - ow}px`);
+    strip.style.setProperty('--ow', `${ow}px`);
+    strip.dataset.cols = String(cols);
+    edges();
+  }
+
+  function edges() {
+    const x = strip.scrollLeft;
+    const vw = strip.clientWidth;
+    for (const c of $$('.journey .chip', head)) {
+      const el = paneEl(c.dataset.chip!);
+      if (!el) continue;
+      const seen = Math.min(el.offsetLeft + el.offsetWidth, x + vw) - Math.max(el.offsetLeft, x);
+      c.classList.toggle('vis', seen > Math.min(el.offsetWidth, vw) * 0.5);
+      c.classList.toggle('cur', c.dataset.chip === S.focus);
+    }
+  }
+
+  function reveal(el: HTMLElement) {
+    const l = el.offsetLeft;
+    const r = l + el.offsetWidth;
+    const vw = strip.clientWidth;
+    let x = strip.scrollLeft;
+    if (r > x + vw) x = r - vw;
+    if (l < x) x = l; // never cut a pane on its left, where lines begin
+    if (x !== strip.scrollLeft) strip.scrollTo({ left: x, behavior: 'smooth' });
+  }
+
+  function setFocus(pid: string, opts: { quiet?: boolean } = {}) {
+    const el = paneEl(pid) ?? home;
+    S.focus = paneEl(pid) ? pid : 'home';
+    for (const p of $$('.pane.focus', strip)) p.classList.remove('focus');
+    el.classList.add('focus');
+    if (!opts.quiet) reveal(el);
+    markOrigins();
+    edges();
+  }
+
+  function markOrigins() {
+    for (const e of $$('.id.on, .loc.open', root)) e.classList.remove('on', 'open');
+    const p = S.trails.get(homeKey()).find((x) => x.id === S.focus);
+    const origin = p && paneEl(p.from);
+    if (!p || !origin) return;
+    if (p.target.kind === 'symbol') for (const e of $$('.id', origin)) { if (e.dataset.name === p.target.name) e.classList.add('on'); }
+    else for (const e of $$('.loc', origin)) { if (e.dataset.loc === `${p.target.path}:${p.target.line}`) e.classList.add('open'); }
+  }
+
+  function renderTrips() {
+    const list = S.trails.get(homeKey());
+    const ids = new Set(list.map((p) => p.id));
+    for (const [pid, el] of paneEls) if (!ids.has(pid) || !el.isConnected) { el.remove(); paneEls.delete(pid); }
+    let prev: HTMLElement = home;
+    for (const p of list) {
+      let el = paneEls.get(p.id);
+      if (!el) paneEls.set(p.id, (el = tripPane(p)));
+      if (prev.nextElementSibling !== el) prev.after(el);
+      prev = el;
+    }
+    ghost.hidden = list.length > 0;
+    ghost.firstElementChild!.replaceChildren(
+      h('b', { text: 'Side trips open here. ' }),
+      'Click any name in the code. A new pane opens to the right with its definition and every reference, split into what this change touched and what it left alone. Each lookup from there opens another pane. Nothing already open is resized: scroll sideways, or press h and l.');
+    if (!paneEl(S.focus)) S.focus = 'home';
+    renderJourney();
+  }
+
+  function openTrip(target: PaneTarget, originEl: HTMLElement | null, section?: Pane['section']) {
+    const from = originEl?.dataset.pane && originEl.dataset.pane !== 'out' ? originEl.dataset.pane : 'home';
+    const { pane, existing } = S.trails.open(homeKey(), target, from, section);
+    renderTrips();
+    const el = paneEl(pane.id)!;
+    if (existing) {
+      el.classList.remove('enter');
+      void el.offsetWidth;
+    }
+    el.classList.add('enter');
+    setFocus(pane.id);
+  }
+
+  function closeTrip(pid: string) {
+    const nextFocus = S.trails.close(homeKey(), pid);
+    renderTrips();
+    setFocus(nextFocus);
+  }
+  function closeAll() {
+    S.trails.closeAll(homeKey());
+    renderTrips();
+    goHome();
+  }
+  function goHome() {
+    setFocus('home', { quiet: true });
+    strip.scrollTo({ left: 0, behavior: 'smooth' });
+  }
+
+  function cycleWidth(p: Pane | null) {
+    if (p) {
+      const w = S.trails.widen(homeKey(), p.id);
+      const el = paneEl(p.id)!;
+      el.style.setProperty('--k', String(w));
+      $('.pane-h .btn', el)!.textContent = sizeName(w);
+      setFocus(p.id);
+    } else {
+      const i = SIZES.findIndex(([v]) => Math.abs(v - homeWidth) < 0.01);
+      homeWidth = SIZES[(i + 1) % SIZES.length]![0];
+      renderHomeHead();
+      setFocus('home');
+    }
+  }
+
+  function movePane(d: number) {
+    const ids = ['out', 'home', ...S.trails.get(homeKey()).map((p) => p.id)];
+    setFocus(ids[Math.max(0, Math.min(ids.length - 1, ids.indexOf(S.focus) + d))]!);
+  }
+
+  function tripPane(p: Pane): HTMLElement {
+    const list = S.trails.get(homeKey());
+    const fromPane = list.find((x) => x.id === p.from);
+    const el = h('section.pane.trip', { data: { pane: p.id }, 'aria-label': `Side trip: ${label(p.target)}` });
+    el.style.setProperty('--k', String(p.width));
+    const body = h('div.body', null, h('div.empty', { text: 'Looking it up…' }));
+    el.append(h('header.pane-h', null,
+      h('span.tag', { text: p.target.kind === 'symbol' ? 'name' : 'place' }),
+      h('span.ttl2.mono', { title: label(p.target), text: label(p.target) }),
+      h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, `from ${fromPane ? label(fromPane.target) : base(S.path)}`),
+      h('span.sp'),
+      h('button.btn.sm', { onclick: () => cycleWidth(p), title: 'Width of this pane (w)' }, sizeName(p.width)),
+      h('button.x', { onclick: () => closeTrip(p.id), title: 'Close this pane (x)', 'aria-label': 'Close this pane' }, '×')), body);
+    void fillTrip(p, body);
+    return el;
+  }
+
+  async function fillTrip(p: Pane, body: HTMLElement) {
+    try {
+      body.replaceChildren(...(p.target.kind === 'symbol' ? await symbolBody(p.target.name, p.target.path, p.target.line) : await placeBody(p.target.path, p.target.line)));
+      markOrigins();
+    } catch (err) {
+      body.replaceChildren(h('div.empty', { text: `Could not load this: ${err instanceof Error ? err.message : String(err)}` }));
+    }
+  }
+
+  async function symbolBody(name: string, path: string, line: number): Promise<HTMLElement[]> {
+    const r: NavResult = await client.call('nav.lookup', { changeSetId: id(), name, from: { path, line } });
+    const out: HTMLElement[] = [];
+    out.push(h('div.sy', null,
+      h('div.sy-name', { text: name }),
+      h('div.sy-tags', null, r.precision === 'precise' ? h('span.tag.good', { text: 'precise' }) : h('span.tag.warn', { text: 'approximate: text search' }),
+        h('span.tag', { text: `${r.definitions.length} definition${r.definitions.length === 1 ? '' : 's'}` }),
+        h('span.tag', { text: `${r.references.length}${r.truncated ? '+' : ''} references` })),
+      r.precision === 'approximate' ? h('div.box.info', { text: 'Found by searching the text, so same-named symbols elsewhere can appear. A language server will replace these answers when it is connected.' }) : null));
+    if (r.preview) {
+      const d = r.definitions[0]!;
+      out.push(h('section.sec', null,
+        h('h3', null, 'Definition'),
+        locHead(d),
+        h('div.pv', null, plainCode(r.preview.path, r.preview.start, r.preview.lines, d.line)),
+        moveButton(d.path, d.line)));
+    } else {
+      out.push(h('section.sec', null, h('h3', null, 'Definition'), h('p.muted', { text: 'No definition found by text search.' })));
+    }
+    if (r.definitions.length > 1) {
+      out.push(h('section.sec', null, h('h3', null, 'Other definitions', h('span.n', { text: String(r.definitions.length - 1) })), ...r.definitions.slice(1, 30).map(locRow)));
+    }
+    const groupsOf: Array<[string, NavLoc[]]> = [
+      ['Changed in this review', r.references.filter((x) => x.changed)],
+      ['In changed files, untouched lines', r.references.filter((x) => !x.changed && x.inChange)],
+      ['Not part of this change', r.references.filter((x) => !x.inChange && !isTest(x.path))],
+      ['Tests, not part of this change', r.references.filter((x) => !x.inChange && isTest(x.path))],
+    ];
+    const sec = h('section.sec', null, h('h3', null, 'References', h('span.n', { text: `${r.references.length}${r.truncated ? '+' : ''}` })));
+    for (const [title, locs] of groupsOf) {
+      if (!locs.length) continue;
+      const list = h(title.startsWith('Tests') ? 'details' : 'div', null, title.startsWith('Tests') ? h('summary', { text: `${title} (${locs.length})` }) : h('h4', null, title, h('span.n', { text: String(locs.length) })), ...locs.slice(0, 60).map(locRow), locs.length > 60 ? h('p.muted.fs', { text: `and ${locs.length - 60} more` }) : null);
+      sec.append(list);
+    }
+    if (!r.references.length) sec.append(h('p.muted', { text: 'No references found.' }));
+    out.push(sec);
+    return out;
+  }
+
+  function locHead(l: NavLoc) {
+    return h('div.where', null, h('span', { text: `${l.path}:${l.line}` }), ...locTags(l));
+  }
+  function locTags(l: NavLoc) {
+    const f = fileOf(l.path);
+    return [
+      l.changed ? h('span.tag.good', { text: 'changed line' }) : l.inChange ? h('span.tag', { text: 'changed file' }) : h('span.tag', { text: 'unchanged file' }),
+      l.generated ? h('span.tag.gen', { text: 'generated' }) : null,
+      f && f.disposition === 'skipped' ? h('span.tag', { text: 'skipped by rule' }) : null,
+    ];
+  }
+  function locRow(l: NavLoc) {
+    return h('button.loc', { data: { loc: `${l.path}:${l.line}` }, onclick: (e: Event) => openTrip({ kind: 'place', path: l.path, line: l.line }, (e.currentTarget as HTMLElement).closest('.pane')) },
+      locHead(l), h('span.txt', { text: l.text.trim() }));
+  }
+
+  function moveButton(path: string, line: number) {
+    const f = fileOf(path);
+    if (!f || f.disposition !== 'shown') return null;
+    const here = path === S.path;
+    return h('button.btn.sm', { onclick: () => (here ? (setFocus('home'), flash(path, line)) : goFile(path, { line })) }, here ? 'Show it in my place' : 'Move my place to this file');
+  }
+
+  async function placeBody(path: string, line: number): Promise<HTMLElement[]> {
+    const f = fileOf(path);
+    const out: HTMLElement[] = [h('div.sy', null, h('div.where', null, h('span', { text: `${path}:${line}` }), f ? h('span.tag', { text: f.disposition === 'shown' ? 'part of this change' : `skipped: ${describe(f.decidedBy)}` }) : h('span.tag', { text: 'unchanged file' })))];
+    if (f && (f.newBlob || f.oldBlob)) {
+      const v = await view(path);
+      out.push(h('section.sec', null, fileBlock(v, f, { home: false, around: line }), moveButton(path, line)));
+      return out;
+    }
+    const r = await client.call('text.read', { changeSetId: id(), path, start: Math.max(1, line - 12), end: line + 40 });
+    out.push(h('section.sec', null, h('div.pv', null, plainCode(path, r.start, r.lines, line)), h('p.muted.fs', { text: `Lines ${r.start} to ${r.start + r.lines.length - 1} of ${r.total}. This file is not part of the change; it is shown read-only.` })));
+    return out;
+  }
+
+  /** Lines with one gutter and live names, for code outside the diff. */
+  function plainCode(path: string, start: number, lines: string[], markLine?: number) {
+    const toks = highlightLines(languageOfPath(path), lines.join('\n'));
+    return h('div.code.one', null, lines.map((text, i) =>
+      h(`div.ln.context${markLine === start + i ? '.mark' : ''}`, null, h('span.gut', { text: String(start + i) }), h('span.mk'), src(toks[i] ?? [{ text }]))));
+  }
+  const languageOfPath = (path: string) => fileOf(path)?.language ?? ({ go: 'go', ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mts: 'typescript' } as Record<string, string>)[path.slice(path.lastIndexOf('.') + 1)];
+
+  // ------------------------------------------------------------------ sheets
+  let sheet: HTMLElement | null = null;
+  function openSheet(title: string, ...content: HTMLElement[]) {
+    closeSheet();
+    sheet = h('div.scrim', { onclick: (e: Event) => { if (e.target === sheet) closeSheet(); } },
+      h('div.sheet', { role: 'dialog', 'aria-label': title }, h('div.sheet-h', null, h('h2', { text: title }), h('span.sp'), h('button.btn.sm', { onclick: closeSheet }, 'Close')), ...content));
+    root.append(sheet);
+    $<HTMLButtonElement>('.sheet-h .btn', sheet)?.focus();
+  }
+  function closeSheet() {
+    sheet?.remove();
+    sheet = null;
+    root.focus({ preventScroll: true });
+  }
+
+  async function openRules() {
+    const s = S.summary!;
+    const { rules } = await client.call('rules.list', { dir: client.dir });
+    const scopeName: Record<string, string> = { mine: 'Yours, this repository', shared: 'Shared (.gitattributes)', global: 'Yours, every repository', review: 'This review' };
+    const table = h('table.rt', null, h('tr', null, h('th', { text: 'Pattern' }), h('th', { text: 'Says' }), h('th', { text: 'Where it lives' }), h('th')),
+      ...rules.map((r: Rule) => h('tr', null,
+        h('td.mono', { text: r.pattern }),
+        h('td', null, h(`span.tag${r.attribute === 'review' ? (r.value === 'show' ? '.good' : '.warn') : '.gen'}`, { text: `${r.attribute}${r.value === 'set' ? '' : r.value === 'unset' ? ' (unset)' : `=${r.value}`}` })),
+        h('td', null, scopeName[r.scope] ?? r.scope, h('div.muted.mono', { text: `${r.file}:${r.line}` })),
+        h('td', null, r.scope === 'mine' || r.scope === 'global' ? h('button.link', { onclick: async () => { await client.call('rules.remove', { dir: client.dir, scope: r.scope as 'mine' | 'global', line: r.line }); closeSheet(); await load(); void openRules(); } }, 'Remove') : null))));
+    const pattern = h('input', { type: 'text', placeholder: 'server/gen/**   or   *.snap', 'aria-label': 'Pattern' });
+    const value = h('select', { 'aria-label': 'What the rule says' }, h('option', { value: 'skip', text: 'Skip in reviews' }), h('option', { value: 'show', text: 'Always show' }));
+    const scope = h('select', { 'aria-label': 'Where the rule lives' }, h('option', { value: 'mine', text: 'Yours, this repository' }), h('option', { value: 'global', text: 'Yours, every repository' }));
+    const add = async () => {
+      if (!pattern.value.trim()) return void pattern.focus();
+      await client.call('rules.add', { dir: client.dir, scope: scope.value as 'mine' | 'global', pattern: pattern.value.trim(), value: value.value as 'show' | 'skip' });
+      closeSheet();
+      await load();
+      toast(`Rule added. Skipped now: ${S.summary?.skipped.files ?? 0} files.`);
+    };
+    openSheet('Rules for generated files',
+      h('p', { text: 'Generated files are skipped unless a rule shows them. Rules are git attributes (review=show, review=skip, linguist-generated), so git matches the patterns and the same rules work anywhere.' }),
+      h('p.muted', { style: { marginTop: '6px' }, text: `Shared rules are read from the merge base (${s.mergeBase.slice(0, 10)}), so a change cannot hide its own files. Skipped now: ${s.skipped.files} files, ${fmt(s.skipped.additions + s.skipped.deletions)} lines.` }),
+      s.rulesDelta.length ? h('div.box.warn', { text: `This change edits .gitattributes. If its edits applied, ${s.rulesDelta.length} files would change: ${s.rulesDelta.slice(0, 5).map((d) => `${base(d.path)} (${d.withChange})`).join(', ')}${s.rulesDelta.length > 5 ? ', …' : ''}.` }) : h('span'),
+      h('h3', { text: 'Rules in effect, strongest first' }),
+      rules.length ? table : h('p.muted', { text: 'No rules mention review or linguist-generated.' }),
+      h('h3', { text: 'Add a rule' }),
+      h('div.form', null, pattern, value, scope, h('button.btn.pri', { onclick: () => void add() }, 'Add rule')),
+      h('p.muted', { style: { marginTop: '8px' }, text: 'Your rules go to .git/info/attributes (this repository, every worktree) or your global attributes file. To share one, add the same line to .gitattributes in a pull request; it takes effect once it reaches the base branch.' }),
+      h('h3', { text: `Skipped in this change (${skipped().length})` }),
+      h('table.rt', null, ...skipped().map((f) => h('tr', null, h('td.mono', { text: f.path }), h('td.muted', { text: describe(f.decidedBy) })))));
+  }
+
+  async function openComments() {
+    const { markdown, comments } = await client.call('feedback.preview', { changeSetId: id() });
+    const all = [...S.state.comments].sort((a, b) => Number(a.sent) - Number(b.sent) || a.anchor.path.localeCompare(b.anchor.path) || a.anchor.line - b.anchor.line);
+    let agents: AgentChoice[] = [];
+    try { agents = await client.agents(); } catch { agents = []; }
+    const pick = h('select', { 'aria-label': 'Agent to send to' }, agents.map((a) => h('option', { value: a.id, text: `${a.title} (${a.status})` })));
+    const send = async () => {
+      const n = await client.send(id(), pick.value);
+      S.state = await client.call('review.get', { changeSetId: id() });
+      closeSheet();
+      renderHead();
+      void renderHome(false);
+      toast(`Sent ${n} comment${n === 1 ? '' : 's'} to the agent.`);
+    };
+    openSheet('Comments',
+      all.length ? h('div', null, all.map((c) => h('div.cm', null,
+        h('div.where', null, h('span', { text: `${c.anchor.path}:${c.anchor.line}${c.anchor.side === 'old' ? ' (removed code)' : ''}` }), c.sent ? h('span.tag', { text: 'sent' }) : h('span.tag.warn', { text: 'not sent' })),
+        c.quote ? h('pre.mono', { style: { margin: '4px 0', whiteSpace: 'pre-wrap', color: 'var(--fg2)' }, text: c.quote }) : null,
+        h('div', { text: c.body })))) : h('p', { text: 'No comments yet. Hover a line and press the + beside its number.' }),
+      h('div.crow', null,
+        agents.length ? pick : h('span.muted', { text: 'No agents in this workspace to send to.' }),
+        h('button.btn.pri', { disabled: !comments.length || !agents.length, onclick: () => void send() }, `Send ${comments.length} to the agent`),
+        h('button.btn', { disabled: !comments.length, onclick: () => void navigator.clipboard?.writeText(markdown).then(() => toast('Copied as Markdown.'), () => toast('Copy is not available here.')) }, 'Copy as Markdown')));
+  }
+
+  // ------------------------------------------------------------------ toast, render, events
+  let toastEl: HTMLElement | null = null;
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  function toast(text: string) {
+    toastEl?.remove();
+    toastEl = h('div.toast', { role: 'status', text });
+    root.append(toastEl);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl?.remove(), 3800);
+  }
+
+  function render() {
+    renderHead();
+    renderOutline();
+    renderTrips();
+    void renderHome();
+  }
+
+  const onClick = (e: MouseEvent) => {
+    const t = e.target as HTMLElement;
+    const cb = t.closest<HTMLElement>('.cbtn');
+    if (cb) return void startComment(cb.closest<HTMLElement>('.ln')!);
+    const ident = t.closest<HTMLElement>('.id');
+    if (ident) {
+      const pane = ident.closest<HTMLElement>('.pane');
+      const path = ident.closest<HTMLElement>('.fb')?.dataset.path ?? S.path;
+      const row = ident.closest<HTMLElement>('.ln');
+      const line = Number(row?.dataset.n || row?.dataset.o || row?.querySelector('.gut')?.textContent || 1);
+      openTrip({ kind: 'symbol', name: ident.dataset.name!, path, line }, pane);
+    }
+  };
+  const onKey = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement;
+    if (e.defaultPrevented || e.isComposing || t.matches('input,textarea,select')) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Escape') return void (sheet ? closeSheet() : goHome());
+    if (sheet) return;
+    const pane = S.trails.get(homeKey()).find((p) => p.id === S.focus) ?? null;
+    const act: Record<string, () => void> = {
+      j: () => next(1), k: () => next(-1), h: () => movePane(-1), l: () => movePane(1),
+      v: () => void markFile(false), t: () => setMode(S.mode === 'outline' ? 'files' : 'outline'),
+      '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), x: () => (pane ? closeTrip(pane.id) : undefined),
+    };
+    const f = act[e.key];
+    if (f) { e.preventDefault(); e.stopPropagation(); f(); }
+  };
+  const onDown = (e: MouseEvent) => {
+    const t = e.target as HTMLElement;
+    const pane = t.closest<HTMLElement>('.pane');
+    if (pane?.dataset.pane && pane.dataset.pane !== S.focus) setFocus(pane.dataset.pane, { quiet: true });
+    if (!t.matches('input,textarea,select')) root.focus({ preventScroll: true });
+  };
+  root.addEventListener('click', onClick);
+  root.addEventListener('keydown', onKey);
+  root.addEventListener('mousedown', onDown, true);
+  strip.addEventListener('scroll', () => requestAnimationFrame(edges), { passive: true });
+  // Snapping in JavaScript, not CSS (decision 0001): CSS snapping pulled every wheel notch and small
+  // swipe back to the pane it started from. When scrolling ends and the wheel is idle, glide to a pane's
+  // left edge: the next one in the direction of travel for short moves, the nearest otherwise.
+  let restLeft = 0;
+  let lastWheel = 0;
+  let snapTimer: ReturnType<typeof setTimeout> | undefined;
+  strip.addEventListener('wheel', () => { lastWheel = performance.now(); }, { passive: true });
+  const snapNow = () => {
+    const idle = performance.now() - lastWheel;
+    if (idle < 160) {
+      clearTimeout(snapTimer);
+      snapTimer = setTimeout(snapNow, 160 - idle);
+      return;
+    }
+    const pos = strip.scrollLeft;
+    const max = strip.scrollWidth - strip.clientWidth;
+    const panes = Array.from(strip.querySelectorAll<HTMLElement>('.pane')).filter((p) => !p.hidden && !p.classList.contains('ghost'));
+    const lefts = [...new Set(panes.map((p) => Math.min(p.offsetLeft, max)))].sort((a, b) => a - b);
+    const travel = pos - restLeft;
+    const width = (paneEl(S.focus) ?? home).offsetWidth || strip.clientWidth / 2;
+    let target = lefts.reduce((best, e) => (Math.abs(e - pos) < Math.abs(best - pos) ? e : best), lefts[0] ?? 0);
+    if (Math.abs(travel) > 8 && Math.abs(travel) < width / 2) {
+      target = travel > 0 ? (lefts.find((e) => e >= pos - 1) ?? max) : ([...lefts].reverse().find((e) => e <= pos + 1) ?? 0);
+    }
+    if (Math.abs(target - pos) > 1) strip.scrollTo({ left: target, behavior: 'smooth' });
+    else restLeft = pos;
+  };
+  strip.addEventListener('scrollend', snapNow);
+  const ro = new ResizeObserver(() => layout());
+  ro.observe(root);
+  layout();
+  render();
+  void load();
+
+  return {
+    root,
+    setTheme,
+    reload: load,
+    destroy() {
+      ro.disconnect();
+      clearTimeout(saveTimer);
+      clearTimeout(snapTimer);
+      clearTimeout(toastTimer);
+      root.remove();
+    },
+  };
+}

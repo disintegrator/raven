@@ -1,0 +1,50 @@
+// What the review app needs from its host. Every host (the Paseo plugin, the standalone `serve` page)
+// implements this one interface; the app never sees a transport.
+import type { MethodInput, MethodName, MethodOutput } from '@paseo-review/protocol';
+
+export interface AgentChoice {
+  id: string;
+  title: string;
+  status: string;
+}
+
+export interface ReviewClient {
+  /** Calls one protocol method. */
+  call<M extends MethodName>(method: M, input: MethodInput<M>): Promise<MethodOutput<M>>;
+  /** Opens the change the host is showing: a workspace's branch, a CLI target, and so on. */
+  openChange(scope: 'all' | 'committed'): Promise<MethodOutput<'changeset.open'> & { title: string; pullRequest?: number }>;
+  /** Agents the review can be sent to. Hosts without agents return an empty list. */
+  agents(): Promise<AgentChoice[]>;
+  /** Sends the unsent comments to one agent; resolves with how many were sent. */
+  send(changeSetId: string, agentId: string): Promise<number>;
+  /** The directory rules apply to (the repository the change lives in). */
+  readonly dir: string;
+}
+
+/** Colours the app takes from its host; Paseo maps its theme here, the standalone page uses defaults. */
+export interface HostTheme {
+  surface0: string;
+  surface1: string;
+  surface2: string;
+  border: string;
+  foreground: string;
+  foregroundMuted: string;
+  accent: string;
+  accentForeground: string;
+  statusSuccess: string;
+  statusWarning: string;
+  statusDanger: string;
+  dark: boolean;
+}
+
+export const DARK_THEME: HostTheme = {
+  surface0: '#181B1A', surface1: '#1E2120', surface2: '#272A29', border: '#252B2A', foreground: '#fafafa',
+  foregroundMuted: '#A1A5A4', accent: '#20744A', accentForeground: '#ffffff', statusSuccess: '#6cb17b',
+  statusWarning: '#c09664', statusDanger: '#d8847b', dark: true,
+};
+
+export const LIGHT_THEME: HostTheme = {
+  surface0: '#ffffff', surface1: '#fafafa', surface2: '#f4f4f5', border: '#e4e4e7', foreground: '#1a1a1e',
+  foregroundMuted: '#71717a', accent: '#20744A', accentForeground: '#ffffff', statusSuccess: '#3e704a',
+  statusWarning: '#7b5d39', statusDanger: '#9d433b', dark: false,
+};

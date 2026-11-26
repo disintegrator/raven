@@ -1,0 +1,14 @@
+{
+  "name": "@paseo-review/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Headless review engine: change sets, rules for generated files, declarations, review state.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@paseo-review/protocol": "*",
+    "@lezer/common": "^1.5.7",
+    "@lezer/go": "^1.0.1",
+    "@lezer/javascript": "^1.5.7"
+  }
+}

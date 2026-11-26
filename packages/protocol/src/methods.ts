@@ -1,0 +1,53 @@
+// The one table of methods a host exposes. A host maps each entry to its own transport:
+// Paseo RPCs in the plugin, JSON-RPC over stdio or WebSocket in the CLI.
+import { z } from 'zod';
+import { ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, FileView, NavResult, ReviewPosition, ReviewState, Rule, RuleValue, Segment } from './model.ts';
+
+const ChangeSetRef = z.object({ changeSetId: z.string() });
+
+export const methods = {
+  'changeset.open': { input: ChangeTarget, output: ChangeSetSummary },
+  'segments.list': { input: ChangeSetRef, output: z.object({ segments: z.array(Segment) }) },
+  'file.get': { input: z.object({ changeSetId: z.string(), path: z.string() }), output: FileView },
+  'rules.list': { input: z.object({ dir: z.string() }), output: z.object({ rules: z.array(Rule) }) },
+  'rules.add': {
+    input: z.object({ dir: z.string(), scope: z.enum(['mine', 'global']), pattern: z.string().min(1), value: RuleValue }),
+    output: z.object({ file: z.string(), line: z.number().int() }),
+  },
+  'rules.remove': {
+    input: z.object({ dir: z.string(), scope: z.enum(['mine', 'global']), line: z.number().int() }),
+    output: z.object({ file: z.string() }),
+  },
+  'review.get': { input: ChangeSetRef, output: ReviewState },
+  'review.mark': {
+    input: z.object({ changeSetId: z.string(), keys: z.array(z.string()), viewed: z.boolean() }),
+    output: ReviewState,
+  },
+  'review.override': {
+    input: z.object({ changeSetId: z.string(), path: z.string(), value: z.enum(['show', 'skip']).nullable() }),
+    output: ChangeSetSummary,
+  },
+  'review.setPosition': { input: z.object({ changeSetId: z.string(), position: ReviewPosition }), output: z.object({}) },
+  'comment.upsert': {
+    input: z.object({ changeSetId: z.string(), id: z.string().optional(), anchor: CommentAnchor, body: z.string().min(1) }),
+    output: Comment,
+  },
+  'comment.remove': { input: z.object({ changeSetId: z.string(), id: z.string() }), output: z.object({}) },
+  /** Head-side text of any file in the repository, changed or not, for side-trip panes. */
+  'text.read': {
+    input: z.object({ changeSetId: z.string(), path: z.string(), start: z.number().int().min(1), end: z.number().int().min(1) }),
+    output: z.object({ path: z.string(), start: z.number().int(), lines: z.array(z.string()), total: z.number().int() }),
+  },
+  'nav.lookup': {
+    input: z.object({ changeSetId: z.string(), name: z.string(), from: z.object({ path: z.string(), line: z.number().int().optional() }).optional() }),
+    output: NavResult,
+  },
+  'feedback.preview': {
+    input: ChangeSetRef,
+    output: z.object({ markdown: z.string(), comments: z.array(Comment) }),
+  },
+} as const;
+
+export type MethodName = keyof typeof methods;
+export type MethodInput<M extends MethodName> = z.input<(typeof methods)[M]['input']>;
+export type MethodOutput<M extends MethodName> = z.output<(typeof methods)[M]['output']>;

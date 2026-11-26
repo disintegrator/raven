@@ -1,0 +1,27 @@
+{
+  "name": "spike-strip-web",
+  "private": true,
+  "type": "module",
+  "description": "M0 spike (a): a Niri-style strip of CodeMirror 6 panes, standalone, no server",
+  "scripts": {
+    "build": "node build.mjs",
+    "measure": "node test/measure.mjs",
+    "measure:wheel": "node test/wheel-ticks.mjs",
+    "paseo-compile": "node test/paseo-compile.mjs",
+    "trace:scroll": "node test/debug-scroll.mjs \"?contain=0\"",
+    "test": "npm run build && npm run paseo-compile && npm run measure && npm run measure:wheel"
+  },
+  "dependencies": {
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-go": "6.0.1",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.1",
+    "@lezer/highlight": "1.2.5"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.65.1"
+  }
+}

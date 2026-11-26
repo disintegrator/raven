@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "packages/protocol/src",
+    "packages/core/src",
+    "packages/core/test",
+    "packages/cli/src",
+    "packages/ui/test",
+    "packages/ui/src/model",
+    "packages/ui/src/index.ts",
+    "packages/ui/src/client.ts",
+    "packages/cli/test"
+  ],
+  "exclude": [
+    "packages/cli/src/web"
+  ]
+}

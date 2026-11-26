@@ -1,0 +1,40 @@
+{
+  "compiler": "~/.local/share/mise/installs/npm-getpaseo-cli/0.17.3/node_modules/.mise/@getpaseo+server@0.17.3_@xterm+xterm@6.1.0-beta.339_effect@4.0.0-rc.112_react@19.3.1/node_modules/@getpaseo/server/dist/server/server/plugins/compiler-build.js",
+  "spikeEntry": {
+    "ok": true,
+    "compileMs": 568,
+    "bytes": 557432,
+    "gzip": 162360,
+    "brotli": 136932,
+    "evaluatesLazily": true,
+    "wrapper": "(function(require) {\\nconst module = { exports: {} };\\nconst e"
+  },
+  "css-import": {
+    "ok": false,
+    "error": "Build failed with 1 error: test/fixtures/css-import/index.client.tsx:2:7: ERROR: Cannot import \"test/fixtures/css-import/client/style.css\" into a JavaScript file without an output path configured"
+  },
+  "css-text": {
+    "ok": false,
+    "error": "Build failed with 1 error: test/fixtures/css-text/index.client.tsx:2:50: ERROR: Importing with a type attribute of \"text\" is not supported"
+  },
+  "browserEval": {
+    "registered": "strip-spike",
+    "hostModulesRequested": [
+      "react",
+      "react-native",
+      "react/jsx-runtime"
+    ],
+    "mountMs": 53.6,
+    "panes": 2,
+    "editors": 2,
+    "highlightedTokens": 76,
+    "styleSheetsAddedByJs": 2,
+    "adoptedStyleSheets": 0,
+    "gutterBackground": "rgb(24, 27, 26)",
+    "afterDestroy": {
+      "editors": 0,
+      "styleTags": 1
+    },
+    "pageErrors": []
+  }
+}

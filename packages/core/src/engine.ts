@@ -1,0 +1,322 @@
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
+import type {
+  ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, FileView, NavResult, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
+} from '@paseo-review/protocol';
+import { feedbackMarkdown } from './feedback/markdown.ts';
+import { blobSizes, decodeText, readBlobHead, readBlobs } from './git/blobs.ts';
+import { diffFiles, mergeBase, snapshotWorktree, type FileDiff } from './git/changeset.ts';
+import { gitText } from './git/exec.ts';
+import { defaultBaseRef, openRepo, resolveCommit, treeOf, type Repo } from './git/repo.ts';
+import { approxLookup } from './nav/approx.ts';
+import { ReviewStore } from './review/store.ts';
+import { buildSegments } from './segments/build.ts';
+import { AttrEvaluator, parseAttributesLine, SCOPE_ORDER, toRule } from './triage/attrs.ts';
+import { classify, languageOf } from './triage/classify.ts';
+import { Triage, type TriageInput } from './triage/triage.ts';
+
+/** Blobs above this size are not parsed: they are reviewed as one unit and only their header is read. */
+const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+const HEADER_BYTES = 16 * 1024;
+
+export interface EngineOptions {
+  /** Where review state is kept. Defaults to $XDG_STATE_HOME/paseo-review. */
+  stateRoot?: string;
+}
+
+interface OpenChangeSet {
+  repo: Repo;
+  target: ChangeTarget;
+  summary: ChangeSetSummary;
+  diffs: Map<string, FileDiff>;
+  texts: Map<string, string | undefined>;
+  store: ReviewStore;
+  segments?: Segment[];
+}
+
+const totals = (files: ChangedFile[]): Totals => ({
+  files: files.length,
+  additions: files.reduce((n, f) => n + f.additions, 0),
+  deletions: files.reduce((n, f) => n + f.deletions, 0),
+});
+
+/** The headless review engine. Hosts call it; it knows nothing about any host. */
+export class ReviewEngine {
+  private readonly sets = new Map<string, OpenChangeSet>();
+  private readonly evaluators = new Map<string, AttrEvaluator>();
+  private readonly stores = new Map<string, ReviewStore>();
+  private readonly options: EngineOptions;
+
+  constructor(options: EngineOptions = {}) {
+    this.options = options;
+  }
+
+  private evaluator(repo: Repo): AttrEvaluator {
+    let ev = this.evaluators.get(repo.commonDir);
+    if (!ev) this.evaluators.set(repo.commonDir, (ev = new AttrEvaluator(repo)));
+    return ev;
+  }
+
+  private store(repo: Repo, reviewId: string): ReviewStore {
+    const key = `${repo.commonDir}\0${reviewId}`;
+    let store = this.stores.get(key);
+    if (!store) this.stores.set(key, (store = new ReviewStore(repo.commonDir, reviewId, this.options.stateRoot)));
+    return store;
+  }
+
+  /** A review is named after what is reviewed: the branch, else the commit, else the worktree's branch. */
+  private async reviewId(repo: Repo, head: string, worktree: boolean): Promise<string> {
+    const branch = (await gitText(['rev-parse', '--abbrev-ref', worktree ? 'HEAD' : head], { cwd: repo.root, okCodes: [128] })).trim();
+    const name = branch && branch !== 'HEAD' ? branch : (await resolveCommit(repo, worktree ? 'HEAD' : head)).slice(0, 12);
+    return worktree ? `worktree@${name}` : name;
+  }
+
+  async open(target: ChangeTarget): Promise<ChangeSetSummary> {
+    const repo = await openRepo(target.dir);
+    const baseRef = target.base ?? (await defaultBaseRef(repo));
+    const baseSha = await resolveCommit(repo, baseRef);
+    const worktree = target.head === 'WORKTREE';
+    const head = target.head ?? 'HEAD';
+    const headCommit = await resolveCommit(repo, worktree ? 'HEAD' : head);
+    const base = await mergeBase(repo, baseSha, headCommit);
+    const headTree = worktree ? await snapshotWorktree(repo) : await treeOf(repo, headCommit);
+    const store = this.store(repo, target.reviewId ?? (await this.reviewId(repo, head, worktree)));
+    const overrides = await store.overridesMap();
+    const diffs = await diffFiles(repo, base, headTree);
+
+    const shas = diffs.filter((d) => !d.binary).flatMap((d) => [d.newBlob, d.oldBlob]).filter((s): s is string => !!s);
+    const sizes = await blobSizes(repo, shas);
+    const small = shas.filter((s) => (sizes.get(s) ?? Infinity) <= MAX_TEXT_BYTES);
+    const texts = new Map<string, string | undefined>();
+    for (const [sha, buf] of await readBlobs(repo, small)) texts.set(sha, decodeText(buf));
+
+    const inputs: TriageInput[] = await Promise.all(
+      diffs.map(async (d) => {
+        const sha = d.newBlob ?? d.oldBlob;
+        if (!sha || d.binary) return { path: d.path };
+        const text = texts.has(sha) ? texts.get(sha) : decodeText(await readBlobHead(repo, sha, HEADER_BYTES));
+        return text === undefined ? { path: d.path } : { path: d.path, head: text.slice(0, HEADER_BYTES) };
+      }),
+    );
+    const triage = new Triage(this.evaluator(repo));
+    const decisions = await triage.decide(inputs, base, overrides);
+    const touchesAttributes = diffs.some((d) => /(^|\/)\.gitattributes$/.test(d.path) || /(^|\/)\.gitattributes$/.test(d.oldPath ?? ''));
+    const rulesDelta = touchesAttributes ? await triage.rulesDelta(inputs, decisions, base, headTree) : [];
+
+    const files: ChangedFile[] = diffs.map((d) => {
+      const language = languageOf(d.path);
+      return {
+        path: d.path,
+        ...(d.oldPath !== undefined ? { oldPath: d.oldPath } : {}),
+        status: d.status,
+        additions: d.additions,
+        deletions: d.deletions,
+        binary: d.binary,
+        ...(d.oldBlob ? { oldBlob: d.oldBlob } : {}),
+        ...(d.newBlob ? { newBlob: d.newBlob } : {}),
+        ...(language ? { language } : {}),
+        class: classify(d.path, d.binary),
+        ...decisions.get(d.path)!,
+      };
+    });
+    const id = createHash('sha256').update([repo.commonDir, base, headTree, store.file, [...overrides].join()].join('\0')).digest('hex').slice(0, 16);
+    const summary: ChangeSetSummary = {
+      id, repoRoot: repo.root, baseRef, baseSha, mergeBase: base, head, headSha: worktree ? '' : headCommit, headTree, worktree,
+      total: totals(files),
+      shown: totals(files.filter((f) => f.disposition === 'shown')),
+      skipped: totals(files.filter((f) => f.disposition === 'skipped')),
+      files,
+      rulesDelta,
+    };
+    this.sets.set(id, { repo, target, summary, diffs: new Map(diffs.map((d) => [d.path, d])), texts, store });
+    return summary;
+  }
+
+  private get(changeSetId: string): OpenChangeSet {
+    const set = this.sets.get(changeSetId);
+    if (!set) throw new Error(`Unknown change set ${changeSetId}. Open it first.`);
+    return set;
+  }
+
+  summary(changeSetId: string): ChangeSetSummary {
+    return this.get(changeSetId).summary;
+  }
+
+  /** Text of one side of a changed file, when it is small enough to read. */
+  text(changeSetId: string, path: string, side: 'new' | 'old'): string | undefined {
+    const set = this.get(changeSetId);
+    const file = set.summary.files.find((f) => f.path === path);
+    const sha = side === 'new' ? file?.newBlob : file?.oldBlob;
+    return sha ? set.texts.get(sha) : undefined;
+  }
+
+  /** Segments of every shown file, in file order then declaration order. */
+  segments(changeSetId: string): Segment[] {
+    const set = this.get(changeSetId);
+    set.segments ??= set.summary.files
+      .filter((f) => f.disposition === 'shown')
+      .flatMap((f) => {
+        const diff = set.diffs.get(f.path)!;
+        const headText = this.text(changeSetId, f.path, 'new');
+        const baseText = this.text(changeSetId, f.path, 'old');
+        return buildSegments({
+          path: f.path,
+          ...(f.language ? { language: f.language } : {}),
+          added: diff.added,
+          removed: diff.removed,
+          ...(headText !== undefined ? { headText } : {}),
+          ...(baseText !== undefined ? { baseText } : {}),
+        });
+      });
+    return set.segments;
+  }
+
+  /** One changed file, ready to draw: both texts, the changed lines and its segments. */
+  file(changeSetId: string, path: string): FileView {
+    const set = this.get(changeSetId);
+    const file = set.summary.files.find((f) => f.path === path);
+    const diff = set.diffs.get(path);
+    if (!file || !diff) throw new Error(`${path} is not part of this change`);
+    const oldText = this.text(changeSetId, path, 'old');
+    const newText = this.text(changeSetId, path, 'new');
+    const segments = file.disposition === 'shown'
+      ? this.segments(changeSetId).filter((s) => s.path === path)
+      : buildSegments({ path, ...(file.language ? { language: file.language } : {}), added: diff.added, removed: diff.removed, ...(newText !== undefined ? { headText: newText } : {}), ...(oldText !== undefined ? { baseText: oldText } : {}) });
+    return {
+      path, ...(file.oldPath ? { oldPath: file.oldPath } : {}),
+      ...(oldText !== undefined ? { oldText } : {}), ...(newText !== undefined ? { newText } : {}),
+      added: diff.added, removed: diff.removed, segments,
+    };
+  }
+
+  /** Lines of any file at head (the working tree on disk for worktree reviews). */
+  async read(changeSetId: string, path: string, start: number, end: number): Promise<{ path: string; start: number; lines: string[]; total: number }> {
+    const set = this.get(changeSetId);
+    if (relative(set.repo.root, join(set.repo.root, path)).startsWith('..')) throw new Error(`${path} is outside the repository`);
+    const text = set.summary.worktree
+      ? await readFile(join(set.repo.root, path), 'utf8')
+      : await gitText(['cat-file', 'blob', `${set.summary.headTree}:${path}`], { cwd: set.repo.root });
+    const lines = text.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    const from = Math.max(1, Math.min(start, lines.length));
+    return { path, start: from, lines: lines.slice(from - 1, Math.max(from, end)), total: lines.length };
+  }
+
+  /** Definitions and references of a name in the head tree, from a text search (approximate). */
+  async lookup(changeSetId: string, name: string, from?: { path: string; line?: number }): Promise<NavResult> {
+    const set = this.get(changeSetId);
+    const files = new Map(set.summary.files.map((f) => [f.path, f]));
+    return approxLookup({
+      repo: set.repo,
+      ...(set.summary.worktree ? {} : { tree: set.summary.headTree }),
+      changed: (path, line) => set.diffs.get(path)?.added.some(([a, b]) => line >= a && line <= b) ?? false,
+      inChange: (path) => files.has(path),
+      generated: (path) => files.get(path)?.generated ?? /(^|\/)gen\/|\.sql\.go$|_gen\.go$|\.pb\.go$/.test(path),
+    }, name, from);
+  }
+
+  async reviewState(changeSetId: string): Promise<ReviewState> {
+    return this.get(changeSetId).store.state(this.segments(changeSetId));
+  }
+
+  async mark(changeSetId: string, keys: string[], viewed: boolean): Promise<ReviewState> {
+    const wanted = new Set(keys);
+    await this.get(changeSetId).store.mark(this.segments(changeSetId).filter((s) => wanted.has(s.key)), viewed);
+    return this.reviewState(changeSetId);
+  }
+
+  /** Shows or skips one file for this review only, and reopens the change set with it applied. */
+  async override(changeSetId: string, path: string, value: 'show' | 'skip' | null): Promise<ChangeSetSummary> {
+    const set = this.get(changeSetId);
+    await set.store.override(path, value);
+    this.sets.delete(changeSetId);
+    return this.open(set.target);
+  }
+
+  async setPosition(changeSetId: string, position: ReviewPosition): Promise<void> {
+    await this.get(changeSetId).store.setPosition(position);
+  }
+
+  /** Adds or edits a comment. The quoted code is taken from the change, so it reads even after edits. */
+  async upsertComment(changeSetId: string, input: { id?: string; anchor: CommentAnchor; body: string }): Promise<Comment> {
+    const text = this.text(changeSetId, input.anchor.path, input.anchor.side);
+    const lines = text?.split('\n') ?? [];
+    const quote = lines.slice(input.anchor.line - 1, input.anchor.endLine ?? input.anchor.line).join('\n');
+    const key = input.anchor.key ?? this.segmentAt(changeSetId, input.anchor)?.key;
+    const anchor = { ...input.anchor, ...(key ? { key } : {}) };
+    return this.get(changeSetId).store.upsertComment({ ...(input.id ? { id: input.id } : {}), anchor, body: input.body, quote });
+  }
+
+  async removeComment(changeSetId: string, id: string): Promise<void> {
+    await this.get(changeSetId).store.removeComment(id);
+  }
+
+  private segmentAt(changeSetId: string, anchor: CommentAnchor): Segment | undefined {
+    const inside = (r: [number, number] | undefined) => !!r && anchor.line >= r[0] && anchor.line <= r[1];
+    return this.segments(changeSetId).find((s) => s.path === anchor.path && inside(anchor.side === 'new' ? s.head : s.base));
+  }
+
+  /** Unsent comments, rendered for an agent. */
+  async feedback(changeSetId: string): Promise<{ markdown: string; comments: Comment[] }> {
+    const state = await this.reviewState(changeSetId);
+    const comments = state.comments.filter((c) => !c.sent);
+    return { markdown: feedbackMarkdown(this.summary(changeSetId), comments), comments };
+  }
+
+  async markSent(changeSetId: string, ids: string[], sink: string): Promise<void> {
+    await this.get(changeSetId).store.markSent(ids, sink);
+  }
+
+  /** Every rule that mentions review or linguist-generated, strongest scope first. */
+  async rules(dir: string, source = 'HEAD'): Promise<Rule[]> {
+    const repo = await openRepo(dir);
+    const ev = this.evaluator(repo);
+    const triage = new Triage(ev);
+    const commit = await resolveCommit(repo, source);
+    const lines = (await Promise.all(SCOPE_ORDER.map((s) => ev.ruleLines(s, commit)))).flat();
+    return lines.flatMap(toRule).map((r) => ({ ...r, file: triage.displayPath(r.file) }));
+  }
+
+  /** Appends `<pattern> review=<value>` to the personal attributes file of the scope. */
+  async addRule(dir: string, scope: 'mine' | 'global', pattern: string, value: RuleValue): Promise<{ file: string; line: number }> {
+    const repo = await openRepo(dir);
+    const ev = this.evaluator(repo);
+    const file = scope === 'mine' ? await ev.mineAttributesFile() : await ev.globalAttributesFile();
+    if (!file) throw new Error('No global attributes file');
+    const quoted = /[\s"\\]/.test(pattern) ? `"${pattern.replace(/[\\"]/g, '\\$&')}"` : pattern;
+    const existing = existsSync(file) ? await readFile(file, 'utf8') : '';
+    const text = `${existing}${existing && !existing.endsWith('\n') ? '\n' : ''}${quoted} review=${value}\n`;
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+    this.forget(repo);
+    return { file: new Triage(ev).displayPath(file), line: text.split('\n').length - 1 };
+  }
+
+  /** Removes one line from a personal attributes file, only if it is a rule this tool reads. */
+  async removeRule(dir: string, scope: 'mine' | 'global', line: number): Promise<{ file: string }> {
+    const repo = await openRepo(dir);
+    const ev = this.evaluator(repo);
+    const file = scope === 'mine' ? await ev.mineAttributesFile() : await ev.globalAttributesFile();
+    if (!file || !existsSync(file)) throw new Error('That attributes file does not exist');
+    const lines = (await readFile(file, 'utf8')).split('\n');
+    if (!parseAttributesLine(lines[line - 1] ?? '')) throw new Error(`Line ${line} of ${file} is not a review or linguist-generated rule`);
+    lines.splice(line - 1, 1);
+    await writeFile(file, lines.join('\n'));
+    this.forget(repo);
+    return { file: new Triage(ev).displayPath(file) };
+  }
+
+  /** Rules changed: open change sets of this repository must be opened again. */
+  private forget(repo: Repo) {
+    for (const [id, set] of this.sets) if (set.repo.commonDir === repo.commonDir) this.sets.delete(id);
+  }
+
+  async dispose(): Promise<void> {
+    await Promise.all([...this.evaluators.values()].map((ev) => ev.dispose()));
+    this.evaluators.clear();
+    this.sets.clear();
+    this.stores.clear();
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "@paseo-review/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Typed contract between the review engine and any host. Zod schemas only: no Node, no React.",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "zod": "^4.6.7" }
+}

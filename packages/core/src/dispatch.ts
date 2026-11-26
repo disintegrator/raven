@@ -1,0 +1,26 @@
+// The one table from protocol method to engine call. Every host routes through it, so adding a method
+// means one schema in the protocol and one line here, never per-host plumbing.
+import type { MethodInput, MethodName, MethodOutput } from '@paseo-review/protocol';
+import type { ReviewEngine } from './engine.ts';
+
+export type Handlers = { [M in MethodName]: (input: MethodInput<M>) => Promise<MethodOutput<M>> };
+
+export function handlers(engine: ReviewEngine): Handlers {
+  return {
+    'changeset.open': (i) => engine.open(i),
+    'segments.list': async ({ changeSetId }) => ({ segments: engine.segments(changeSetId) }),
+    'file.get': async ({ changeSetId, path }) => engine.file(changeSetId, path),
+    'rules.list': async ({ dir }) => ({ rules: await engine.rules(dir) }),
+    'rules.add': ({ dir, scope, pattern, value }) => engine.addRule(dir, scope, pattern, value),
+    'rules.remove': ({ dir, scope, line }) => engine.removeRule(dir, scope, line),
+    'review.get': ({ changeSetId }) => engine.reviewState(changeSetId),
+    'review.mark': ({ changeSetId, keys, viewed }) => engine.mark(changeSetId, keys, viewed),
+    'review.override': ({ changeSetId, path, value }) => engine.override(changeSetId, path, value),
+    'review.setPosition': async ({ changeSetId, position }) => (await engine.setPosition(changeSetId, position), {}),
+    'comment.upsert': ({ changeSetId, id, anchor, body }) => engine.upsertComment(changeSetId, { ...(id ? { id } : {}), anchor, body }),
+    'comment.remove': async ({ changeSetId, id }) => (await engine.removeComment(changeSetId, id), {}),
+    'text.read': ({ changeSetId, path, start, end }) => engine.read(changeSetId, path, start, end),
+    'nav.lookup': ({ changeSetId, name, from }) => engine.lookup(changeSetId, name, from),
+    'feedback.preview': ({ changeSetId }) => engine.feedback(changeSetId),
+  };
+}

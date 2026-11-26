@@ -1,0 +1,42 @@
+71 passes over 1343e575e4..origin/tsnet-gw/lib; 35133 segment carry-overs between consecutive passes
+final pass: 806 segments
+stayed     34575  98.4%
+changed      510  1.5%
+moved          0  0.0%
+renamed        7  0.0%
+orphaned      41  0.1%
+new keys appearing across passes: 693
+
+Comments survive (key, fingerprint or similarity): 99.9%
+Viewed marks survive untouched (stayed or moved): 98.4%
+With a content-hash id instead of a key, comments would survive only: 98.4%
+
+Renames found by similarity (examples):
+  tailnetgateway/queries.sql#ListDesiredGatewayIngresses  ->  #ListDesiredGatewayIngressesForSlot  (0.58)
+  tailnetgateway/tsnet_runtime.go#(servicePort,stateDirMode,serveShutdownTimeout)  ->  #(servicePort,stateDirMode,serveShutdownTimeout,…)  (0.69)
+  tailnetgateway/nodes.go#(DefaultTag,DefaultHostname,nodeHostnamePrefix)  ->  #(DefaultTag,nodeHostnamePrefix)  (0.78)
+  k8s/network_ingress_metrics.go#(*observedNetworkIngressProvisioner).DeleteWithCredentials  ->  #(*observedCredentialedNetworkIngressProvisioner).DeleteWithCredentials  (0.50)
+  tailnetgateway/provisioner.go#(RuntimeGateway,DefaultSlots,DefaultAuthKeyTTL,…)  ->  #(DefaultSlots,DefaultAuthKeyTTL,DefaultStaleAfter,…)  (0.90)
+  tailnetgateway/provisioner.go#(*Provisioner).ValidateDesired  ->  #(*Provisioner).validateDesired  (0.69)
+  tailnetgateway/certificate.go#(*certificateTracker).stopped  ->  #(*certificateTracker).acquire  (0.56)
+
+Orphans (examples):
+  tailnetgateway/statestore.go#(*PostgresStateStore).HasState  (at 6e14afbd: fix: treat only a persisted login as a registered gateway no)
+  tailnetgateway/tsnet_runtime.go#(servicePort,stateDirMode,serveShutdownTimeout,…)  (at 88043192: refactor: configure the tsnet runtime through options and na)
+  server/cmd/gram/start.go#newStartCommand  (at 21dae700: feat: start every new private network connection on the tail)
+  networkingress/impl.go#Service  (at 21dae700: feat: start every new private network connection on the tail)
+  networkingress/impl.go#(*Service).HostNewIngressesOnGateway  (at 21dae700: feat: start every new private network connection on the tail)
+  networkingress/impl.go#NewServiceWithPublication  (at 21dae700: feat: start every new private network connection on the tail)
+  networkingress/impl_test.go#TestCreateRecordsTheRuntimeForNewIngresses  (at 21dae700: feat: start every new private network connection on the tail)
+  thirdparty/tailscaleapi/client.go#(ErrUnauthorized,ErrNotFound)  (at ea03dc9c: fix: report missing permission, rate limiting and Tailscale )
+  thirdparty/tailscaleapi/client_test.go#TestForbiddenMapsToUnauthorized  (at ea03dc9c: fix: report missing permission, rate limiting and Tailscale )
+  k8s/tailscale_network_ingress_provisioner.go#(*TailscaleNetworkIngressProvisioner).HasResources  (at dc41d372: refactor: leave operator ingresses untouched and route only )
+  k8s/tailscale_network_ingress_provisioner.go#(*TailscaleNetworkIngressProvisioner).teardown  (at dc41d372: refactor: leave operator ingresses untouched and route only )
+  k8s/tailscale_network_ingress_provisioner.go#foreignNetworkIngressOwner  (at dc41d372: refactor: leave operator ingresses untouched and route only )
+
+Passes with the most orphans:
+  3d761809 orphaned 9, changed 6: refactor: run the tailnet gateway as a slot state machine
+  dc41d372 orphaned 6, changed 16: refactor: leave operator ingresses untouched and route only by runtime
+  21dae700 orphaned 5, changed 9: feat: start every new private network connection on the tailnet gatewa
+  f9be07de orphaned 5, changed 9: fix: lease certificate issuance instead of holding a pooled connection
+  e1f9a686 orphaned 5, changed 43: feat: renew tailnet gateway certificates from the gateway, with expiry

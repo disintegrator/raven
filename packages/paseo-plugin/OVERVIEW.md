@@ -1,0 +1,25 @@
+Review adds a panel for reviewing what an agent changed in a workspace: its branch against the pull
+request's base (or the default branch), uncommitted work included.
+
+The change is cut into review units, one per changed declaration: a function, a type, a query, a
+section of a document. You mark units as viewed. When the agent changes a unit you already viewed, it
+comes back as "changed since you viewed it"; everything else stays viewed.
+
+Generated files are skipped, and each one says why: a `linguist-generated` rule, a "Code generated ...
+DO NOT EDIT" header, or the lockfile list. Rules are git attributes. Add `review=show` or
+`review=skip` to `.gitattributes` (shared), `.git/info/attributes` (yours, this repository) or your
+global attributes file (yours, everywhere), or edit them from the panel. Shared rules are read from the
+merge base, so a change cannot hide its own files.
+
+Click any name in the code to open a pane to the right with its definition and references, split into
+lines this change touched and lines it left alone. Each lookup from that pane opens another pane, so
+your trail stays laid out left to right, and nothing already open is resized. Lookups currently come
+from a text search and are labelled approximate.
+
+Comments sit under their line. Send them to an agent in the workspace, with file and line context, or
+copy them as Markdown.
+
+Review state is kept in `~/.local/state/paseo-review`, outside the repository and outside Paseo's
+plugin settings. The panel runs in the desktop app and in the browser; phones show a short notice.
+The plugin reads the workspace's repository with git and writes only to attributes files when you add
+or remove a rule.

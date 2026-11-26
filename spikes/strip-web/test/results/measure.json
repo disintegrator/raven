@@ -1,0 +1,1055 @@
+{
+  "chromium": "158.0.8127.18 (/home/devbox/.cache/ms-playwright/chromium-1254/chrome-linux-arm64/chrome)",
+  "errors": [],
+  "screenshots": [
+    {
+      "size": "1600x1000",
+      "files": [
+        "strip-1600x1000-initial.png",
+        "strip-1600x1000-trail.png"
+      ],
+      "paneWidth": 800,
+      "afterTrail": {
+        "scrollLeft": 800,
+        "fullyVisiblePanes": [
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "size": "900x900",
+      "files": [
+        "strip-900x900-initial.png",
+        "strip-900x900-trail.png"
+      ],
+      "paneWidth": 450,
+      "afterTrail": {
+        "scrollLeft": 450,
+        "fullyVisiblePanes": [
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "size": "430x900",
+      "files": [
+        "strip-430x900-half-initial.png",
+        "strip-430x900-half-trail.png"
+      ],
+      "paneWidth": 215,
+      "afterTrail": {
+        "scrollLeft": 215,
+        "fullyVisiblePanes": [
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "size": "430x900?cols=auto",
+      "files": [
+        "strip-430x900-cols-auto-initial.png",
+        "strip-430x900-cols-auto-trail.png"
+      ],
+      "paneWidth": 430,
+      "afterTrail": {
+        "scrollLeft": 860,
+        "fullyVisiblePanes": [
+          4
+        ]
+      }
+    }
+  ],
+  "insertion": {
+    "runs": [
+      [
+        {
+          "clicked": "decide in pane 0",
+          "insertedAt": 1,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 0,
+          "timing": {
+            "name": "decide",
+            "clickToDomMs": 16.100000023841858,
+            "editorCreateMs": 5,
+            "clickToFirstFrameMs": 27.399999976158142,
+            "clickToScrollEndMs": 0,
+            "scrolled": false
+          }
+        },
+        {
+          "clicked": "apply in pane 1",
+          "insertedAt": 2,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 800,
+          "timing": {
+            "name": "apply",
+            "clickToDomMs": 10.699999988079071,
+            "editorCreateMs": 4,
+            "clickToFirstFrameMs": 18.899999976158142,
+            "clickToScrollEndMs": 523.1000000238419,
+            "scrolled": true
+          }
+        },
+        {
+          "clicked": "failed in pane 2",
+          "insertedAt": 3,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 1600,
+          "timing": {
+            "name": "failed",
+            "clickToDomMs": 8,
+            "editorCreateMs": 4.5,
+            "clickToFirstFrameMs": 17.19999998807907,
+            "clickToScrollEndMs": 520.5,
+            "scrolled": true
+          }
+        }
+      ],
+      [
+        {
+          "clicked": "decide in pane 0",
+          "insertedAt": 1,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 0,
+          "timing": {
+            "name": "decide",
+            "clickToDomMs": 15.899999976158142,
+            "editorCreateMs": 7.199999988079071,
+            "clickToFirstFrameMs": 33,
+            "clickToScrollEndMs": 0,
+            "scrolled": false
+          }
+        },
+        {
+          "clicked": "apply in pane 1",
+          "insertedAt": 2,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 800,
+          "timing": {
+            "name": "apply",
+            "clickToDomMs": 5.799999952316284,
+            "editorCreateMs": 2.600000023841858,
+            "clickToFirstFrameMs": 18.899999976158142,
+            "clickToScrollEndMs": 529.0999999642372,
+            "scrolled": true
+          }
+        },
+        {
+          "clicked": "failed in pane 2",
+          "insertedAt": 3,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 1600,
+          "timing": {
+            "name": "failed",
+            "clickToDomMs": 14.300000011920929,
+            "editorCreateMs": 6,
+            "clickToFirstFrameMs": 29.30000001192093,
+            "clickToScrollEndMs": 519.5,
+            "scrolled": true
+          }
+        }
+      ],
+      [
+        {
+          "clicked": "decide in pane 0",
+          "insertedAt": 1,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 0,
+          "timing": {
+            "name": "decide",
+            "clickToDomMs": 16,
+            "editorCreateMs": 6.300000011920929,
+            "clickToFirstFrameMs": 29.100000023841858,
+            "clickToScrollEndMs": 0,
+            "scrolled": false
+          }
+        },
+        {
+          "clicked": "apply in pane 1",
+          "insertedAt": 2,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 800,
+          "timing": {
+            "name": "apply",
+            "clickToDomMs": 13.100000023841858,
+            "editorCreateMs": 5.699999988079071,
+            "clickToFirstFrameMs": 27.900000035762787,
+            "clickToScrollEndMs": 531.6000000238419,
+            "scrolled": true
+          }
+        },
+        {
+          "clicked": "failed in pane 2",
+          "insertedAt": 3,
+          "directlyRightOfOrigin": true,
+          "newPaneFullyVisible": true,
+          "widthsUnchanged": true,
+          "newPaneWidth": 800,
+          "scrollLeft": 1600,
+          "timing": {
+            "name": "failed",
+            "clickToDomMs": 6.400000035762787,
+            "editorCreateMs": 2.800000011920929,
+            "clickToFirstFrameMs": 16.30000001192093,
+            "clickToScrollEndMs": 522.3000000119209,
+            "scrolled": true
+          }
+        }
+      ]
+    ],
+    "summary": {
+      "allDirectlyRight": true,
+      "allFullyVisible": true,
+      "allWidthsUnchanged": true,
+      "medianClickToDomMs": 13.1,
+      "medianEditorCreateMs": 5,
+      "medianClickToFirstFrameMs": 27.4,
+      "medianClickToScrollEndMs": 522.3
+    },
+    "withoutScrollHandler": {
+      "scrollLeftAfterApply": 0,
+      "expected": 800,
+      "newPaneFullyVisible": false
+    }
+  },
+  "keys": {
+    "sequence": [
+      {
+        "key": "(start)",
+        "note": "after decide -> apply",
+        "active": 2,
+        "focus": {
+          "pane": 2,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 800
+      },
+      {
+        "key": "h",
+        "note": "previous pane, already visible",
+        "active": 1,
+        "focus": {
+          "pane": 1,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 800
+      },
+      {
+        "key": "h",
+        "note": "previous pane, off to the left: strip slides",
+        "active": 0,
+        "focus": {
+          "pane": 0,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 0
+      },
+      {
+        "key": "l",
+        "note": "next",
+        "active": 1,
+        "focus": {
+          "pane": 1,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 0
+      },
+      {
+        "key": "l",
+        "note": "next",
+        "active": 2,
+        "focus": {
+          "pane": 2,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 800
+      },
+      {
+        "key": "l",
+        "note": "next pane (gateway.go), off to the right: strip slides",
+        "active": 3,
+        "focus": {
+          "pane": 3,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 1600
+      },
+      {
+        "key": "Escape",
+        "note": "back to the first pane",
+        "active": 0,
+        "focus": {
+          "pane": 0,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 0
+      },
+      {
+        "key": "x",
+        "note": "a letter in a read-only editor",
+        "active": 0,
+        "focus": {
+          "pane": 0,
+          "tag": "DIV",
+          "cls": "cm-content"
+        },
+        "scrollLeft": 0
+      }
+    ],
+    "readOnlyDocUnchanged": true,
+    "find": {
+      "afterCtrlF": {
+        "searchPanels": [
+          1
+        ],
+        "focusIsSearchInput": true,
+        "focusPane": 1
+      },
+      "typedValue": "failed",
+      "activeAfterTyping": 1,
+      "afterEnter": {
+        "selectedMatch": true,
+        "editorScrollTop": 3724
+      },
+      "stripMovedByFind": false,
+      "afterFirstEscape": {
+        "searchPanels": 0,
+        "scrollLeft": 0,
+        "active": 1
+      },
+      "afterSecondEscape": {
+        "scrollLeft": 0,
+        "active": 0,
+        "note": "Escape after closing find: the strip goes home (CodeMirror Escape binding removed)"
+      },
+      "afterThirdEscape": {
+        "scrollLeft": 0,
+        "active": 0
+      },
+      "fromTrailButton": {
+        "searchPanels": [
+          0
+        ]
+      }
+    },
+    "commentTextarea": {
+      "value": "hello l h",
+      "active": 0,
+      "scrollLeft": 0
+    },
+    "commentWidgetGutter": {
+      "measured": true,
+      "offsetPx": 0,
+      "boxInsideScroller": true
+    }
+  },
+  "wheel": {
+    "noWrap": {
+      "paneWidth": 800,
+      "computed": {
+        "scrollSnapType": "x mandatory",
+        "overscrollBehaviorX": "contain"
+      },
+      "cases": [
+        {
+          "case": "deltaX +120 over a pane header",
+          "stripScrollLeft": {
+            "early": 105,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaX +400 over a pane header",
+          "stripScrollLeft": {
+            "early": 261,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaX +1000 over a pane header",
+          "stripScrollLeft": {
+            "early": 967,
+            "settled": 800
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 1,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "Shift + deltaY +120 over a pane header",
+          "stripScrollLeft": {
+            "early": 92,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "Shift + deltaY +400 over a pane header",
+          "stripScrollLeft": {
+            "early": 169,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaX +400 over code",
+          "stripScrollLeft": {
+            "early": 0,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              38
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "Shift + deltaY +400 over code",
+          "stripScrollLeft": {
+            "early": 0,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              38
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaY +400 over code (no Shift)",
+          "stripScrollLeft": {
+            "early": 0,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": true,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3883
+            ]
+          }
+        }
+      ]
+    },
+    "lineWrapping": {
+      "paneWidth": 800,
+      "computed": {
+        "scrollSnapType": "x mandatory",
+        "overscrollBehaviorX": "contain"
+      },
+      "cases": [
+        {
+          "case": "deltaX +120 over a pane header",
+          "stripScrollLeft": {
+            "early": 105,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaX +400 over a pane header",
+          "stripScrollLeft": {
+            "early": 261,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaX +1000 over a pane header",
+          "stripScrollLeft": {
+            "early": 941,
+            "settled": 800
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 1,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "Shift + deltaY +120 over a pane header",
+          "stripScrollLeft": {
+            "early": 92,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "Shift + deltaY +400 over a pane header",
+          "stripScrollLeft": {
+            "early": 261,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaX +400 over code",
+          "stripScrollLeft": {
+            "early": 261,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "Shift + deltaY +400 over code",
+          "stripScrollLeft": {
+            "early": 169,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3483
+            ]
+          }
+        },
+        {
+          "case": "deltaY +400 over code (no Shift)",
+          "stripScrollLeft": {
+            "early": 0,
+            "settled": 0
+          },
+          "snappedToPaneEdge": true,
+          "panesMoved": 0,
+          "editorScroller": {
+            "overflowX": false,
+            "scrollLeft": [
+              0,
+              0
+            ],
+            "scrollTop": [
+              3483,
+              3883
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "focusClickOnPartialPane": {
+    "pane": 1,
+    "scrollLeftBefore": 0,
+    "afterClick": 0,
+    "afterFiveArrowDowns": 0,
+    "focusInThatPane": true
+  },
+  "memory": {
+    "runs": [
+      {
+        "twoPanes": {
+          "usedJSHeapSize": 4401390,
+          "cdpJSHeapUsedSize": 3792692,
+          "domNodes": 1673,
+          "listeners": 93
+        },
+        "eightPanes": {
+          "usedJSHeapSize": 6402635,
+          "cdpJSHeapUsedSize": 5592968,
+          "domNodes": 9746,
+          "listeners": 315,
+          "live": 8
+        },
+        "eightPanesLazyMargin05": {
+          "usedJSHeapSize": 5388528,
+          "cdpJSHeapUsedSize": 4719700,
+          "domNodes": 4334,
+          "listeners": 179,
+          "live": 4
+        },
+        "eightPanesLazyMargin0": {
+          "usedJSHeapSize": 5062250,
+          "cdpJSHeapUsedSize": 4483004,
+          "domNodes": 3122,
+          "listeners": 111,
+          "live": 2
+        },
+        "revive": {
+          "parks": 11,
+          "revives": 5,
+          "firstVisibleLineBefore": 45,
+          "firstVisibleLineAfter": 45
+        },
+        "editorCreateMs": [
+          "certificate.go:16.2",
+          "gateway.go:4.2",
+          "certificate.go:9.6",
+          "certificate.go:9",
+          "certificate.go:4.1",
+          "statestore.go:4.3",
+          "statestore.go:4.4",
+          "certificate.go:3.6",
+          "certificate.go:11.3",
+          "statestore.go:5.8",
+          "certificate.go:3",
+          "certificate.go:2.4",
+          "certificate.go:2.6"
+        ]
+      },
+      {
+        "twoPanes": {
+          "usedJSHeapSize": 4399530,
+          "cdpJSHeapUsedSize": 3790832,
+          "domNodes": 1673,
+          "listeners": 93
+        },
+        "eightPanes": {
+          "usedJSHeapSize": 6389405,
+          "cdpJSHeapUsedSize": 5579616,
+          "domNodes": 9746,
+          "listeners": 315,
+          "live": 8
+        },
+        "eightPanesLazyMargin05": {
+          "usedJSHeapSize": 5373145,
+          "cdpJSHeapUsedSize": 4704184,
+          "domNodes": 4334,
+          "listeners": 179,
+          "live": 4
+        },
+        "eightPanesLazyMargin0": {
+          "usedJSHeapSize": 5047070,
+          "cdpJSHeapUsedSize": 4467808,
+          "domNodes": 3122,
+          "listeners": 111,
+          "live": 2
+        },
+        "revive": {
+          "parks": 11,
+          "revives": 5,
+          "firstVisibleLineBefore": 45,
+          "firstVisibleLineAfter": 45
+        },
+        "editorCreateMs": [
+          "certificate.go:16.5",
+          "gateway.go:4.3",
+          "certificate.go:14.1",
+          "certificate.go:6",
+          "certificate.go:3.4",
+          "statestore.go:4.7",
+          "statestore.go:4.7",
+          "certificate.go:6",
+          "certificate.go:7.6",
+          "statestore.go:5.2",
+          "certificate.go:2.5",
+          "certificate.go:2.6",
+          "certificate.go:2.7"
+        ]
+      },
+      {
+        "twoPanes": {
+          "usedJSHeapSize": 4401370,
+          "cdpJSHeapUsedSize": 3792672,
+          "domNodes": 1673,
+          "listeners": 93
+        },
+        "eightPanes": {
+          "usedJSHeapSize": 6388026,
+          "cdpJSHeapUsedSize": 5578052,
+          "domNodes": 9688,
+          "listeners": 315,
+          "live": 8
+        },
+        "eightPanesLazyMargin05": {
+          "usedJSHeapSize": 5373991,
+          "cdpJSHeapUsedSize": 4704856,
+          "domNodes": 4276,
+          "listeners": 179,
+          "live": 4
+        },
+        "eightPanesLazyMargin0": {
+          "usedJSHeapSize": 5047665,
+          "cdpJSHeapUsedSize": 4468112,
+          "domNodes": 3064,
+          "listeners": 111,
+          "live": 2
+        },
+        "revive": {
+          "parks": 11,
+          "revives": 5,
+          "firstVisibleLineBefore": 45,
+          "firstVisibleLineAfter": 45
+        },
+        "editorCreateMs": [
+          "certificate.go:16.2",
+          "gateway.go:4",
+          "certificate.go:13",
+          "certificate.go:10.9",
+          "certificate.go:4.3",
+          "statestore.go:3.1",
+          "statestore.go:4.8",
+          "certificate.go:3.5",
+          "certificate.go:7.6",
+          "statestore.go:5.5",
+          "certificate.go:2.3",
+          "certificate.go:2.3",
+          "certificate.go:2.4"
+        ]
+      }
+    ],
+    "summary": {
+      "heapMB": {
+        "twoPanes": 4.2,
+        "eightPanes": 6.09,
+        "eightPanesLazyMargin05": 5.13,
+        "eightPanesLazyMargin0": 4.81
+      },
+      "liveEditors": {
+        "eightPanes": 8,
+        "lazyMargin05": 4,
+        "lazyMargin0": 2
+      },
+      "perEditorHeapMB": 0.32,
+      "domNodes": {
+        "twoPanes": 1673,
+        "eightPanes": 9746,
+        "lazyMargin05": 4334,
+        "lazyMargin0": 3122
+      },
+      "perEditorDomNodes": 1346,
+      "editorCreateMs": {
+        "median": 4.4,
+        "max": 16.5,
+        "n": 39
+      }
+    },
+    "sixteenPanes": {
+      "heapMB": 8.08,
+      "perEditorHeapMB": 0.28,
+      "domNodes": 20930
+    }
+  },
+  "hover": {
+    "body": {
+      "nearRightEdge": {
+        "link": {
+          "sym": "failed",
+          "pane": 1,
+          "left": 816,
+          "bottom": 511
+        },
+        "appearedAfterMs": 317,
+        "card": {
+          "left": 408,
+          "top": 517,
+          "right": 892,
+          "bottom": 601
+        },
+        "pane": {
+          "left": 450,
+          "right": 900,
+          "bottom": 900
+        },
+        "extendsOutsidePane": true,
+        "extendsOutsideStrip": false,
+        "insideViewport": true,
+        "visibleFraction": 1
+      },
+      "nearBottomEdge": {
+        "link": {
+          "sym": "decide",
+          "pane": 0,
+          "left": 93,
+          "bottom": 890
+        },
+        "appearedAfterMs": 313,
+        "card": {
+          "left": 93,
+          "top": 785,
+          "right": 502,
+          "bottom": 869
+        },
+        "pane": {
+          "left": 0,
+          "right": 450,
+          "bottom": 900
+        },
+        "extendsOutsidePane": true,
+        "extendsOutsideStrip": false,
+        "insideViewport": true,
+        "visibleFraction": 1
+      },
+      "screenshot": "hover-card-body-900x900.png"
+    },
+    "pane": {
+      "nearRightEdge": {
+        "link": {
+          "sym": "failed",
+          "pane": 1,
+          "left": 816,
+          "bottom": 511
+        },
+        "appearedAfterMs": 317,
+        "card": {
+          "left": 816,
+          "top": 517,
+          "right": 1336,
+          "bottom": 601
+        },
+        "pane": {
+          "left": 450,
+          "right": 900,
+          "bottom": 900
+        },
+        "extendsOutsidePane": true,
+        "extendsOutsideStrip": true,
+        "insideViewport": false,
+        "visibleFraction": 0.14
+      },
+      "nearBottomEdge": {
+        "link": {
+          "sym": "decide",
+          "pane": 0,
+          "left": 93,
+          "bottom": 890
+        },
+        "appearedAfterMs": 305,
+        "card": {
+          "left": 93,
+          "top": 896,
+          "right": 613,
+          "bottom": 981
+        },
+        "pane": {
+          "left": 0,
+          "right": 450,
+          "bottom": 900
+        },
+        "extendsOutsidePane": true,
+        "extendsOutsideStrip": true,
+        "insideViewport": false,
+        "visibleFraction": 0.14
+      },
+      "screenshot": "hover-card-pane-900x900.png"
+    },
+    "delay": {
+      "cardAt150ms": false,
+      "cardAt400ms": true
+    }
+  },
+  "bundle": {
+    "file": "dist/strip.js",
+    "minifiedBytes": 469573,
+    "gzipBytes": 152315,
+    "brotliBytes": 131408,
+    "htmlBytes": 469794,
+    "bytesInOutputByGroup": {
+      "@codemirror/view": 175867,
+      "embedded Go sources": 67025,
+      "@codemirror/state": 47153,
+      "@lezer/lr": 27045,
+      "@lezer/go": 26942,
+      "@codemirror/commands": 21543,
+      "@lezer/common": 21281,
+      "spike code (client/, src/)": 21074,
+      "@codemirror/search": 18549,
+      "@codemirror/language": 17618,
+      "@codemirror/autocomplete": 7589,
+      "@lezer/highlight": 7084,
+      "@codemirror/lang-go": 3646,
+      "style-mod": 2507,
+      "@marijn/find-cluster-break": 2329,
+      "w3c-keyname": 1516,
+      "crelt": 611
+    },
+    "paseoCompiledClientEntry": {
+      "ok": true,
+      "compileMs": 583,
+      "bytes": 557357,
+      "gzip": 162343,
+      "brotli": 136771,
+      "evaluatesLazily": true,
+      "wrapper": "(function(require) {\\nconst module = { exports: {} };\\nconst e"
+    }
+  }
+}

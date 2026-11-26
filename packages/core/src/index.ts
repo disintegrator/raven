@@ -1,0 +1,14 @@
+export { ReviewEngine } from './engine.ts';
+export { buildSegments, fingerprint } from './segments/build.ts';
+export { outline, partition } from './syntax/outline.ts';
+export { findMarker } from './triage/markers.ts';
+export { classify, languageOf, LOCKFILES } from './triage/classify.ts';
+export { parseAttributesLine } from './triage/attrs.ts';
+export { diffFiles, snapshotWorktree } from './git/changeset.ts';
+export { openRepo, resolveCommit } from './git/repo.ts';
+export { GitError } from './git/exec.ts';
+export { ReviewStore, stateRoot } from './review/store.ts';
+export { feedbackMarkdown } from './feedback/markdown.ts';
+export type { EngineOptions } from './engine.ts';
+export { isDefinition } from './nav/approx.ts';
+export { handlers, type Handlers } from './dispatch.ts';

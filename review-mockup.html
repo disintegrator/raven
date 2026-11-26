@@ -1,0 +1,3101 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Review panel for Paseo, interactive mockup</title>
+<style>
+:root{
+  --ui:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
+  --mono:SFMono-Regular,Menlo,Monaco,Consolas,'Liberation Mono','Courier New',monospace;
+}
+/* Colours below are Paseo's own default theme tokens (packages/app/src/styles/theme.ts)
+   and its default syntax palette (packages/highlight/src/colors.ts). */
+html[data-theme="dark"]{
+  --s0:#181B1A;--s1:#1E2120;--s2:#272A29;--s3:#434645;--rail:#141716;--work:#1E2120;
+  --fg:#fafafa;--fg2:#A1A5A4;--fg3:#717574;--line:#252B2A;--line2:#2F3534;
+  --accent:#20744A;--accent2:#7ccba0;--on-accent:#ffffff;
+  --ok:#6cb17b;--warn:#c09664;--bad:#d8847b;--merged:#a890d5;--run:#5caaf6;
+  --add:#4ade80;--del:#ef4444;--add-bg:rgba(74,222,128,.09);--del-bg:rgba(239,68,68,.12);
+  --k:#ff7b72;--c:#8b949e;--s:#a5d6ff;--n:#79c0ff;--f:#d2a8ff;--t:#ffa657;
+  --shadow:0 10px 30px rgba(0,0,0,.45);
+  color-scheme:dark;
+}
+html[data-theme="light"]{
+  --s0:#ffffff;--s1:#fafafa;--s2:#f4f4f5;--s3:#e4e4e7;--rail:#f4f4f5;--work:#ffffff;
+  --fg:#1a1a1e;--fg2:#71717a;--fg3:#a1a1aa;--line:#e4e4e7;--line2:#d4d4d8;
+  --accent:#20744A;--accent2:#239956;--on-accent:#ffffff;
+  --ok:#3e704a;--warn:#7b5d39;--bad:#9d433b;--merged:#7347af;--run:#268ae0;
+  --add:#15803d;--del:#b91c1c;--add-bg:rgba(21,128,61,.08);--del-bg:rgba(185,28,28,.07);
+  --k:#cf222e;--c:#6e7781;--s:#0a3069;--n:#0550ae;--f:#8250df;--t:#953800;
+  --shadow:0 10px 30px rgba(0,0,0,.16);
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{font:13px/1.45 var(--ui);color:var(--fg);background:var(--work);overflow:hidden;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+button:focus-visible,[tabindex]:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent2);outline-offset:1px;border-radius:4px}
+input[type=text],select,textarea{font:inherit;color:var(--fg);background:var(--s1);border:1px solid var(--line2);border-radius:6px;padding:6px 8px}
+input[type=checkbox]{accent-color:var(--accent2);margin:0}
+h1,h2,h3,h4,p{margin:0}
+.mono{font-family:var(--mono);font-size:12px}
+.muted{color:var(--fg2)}
+.sp{flex:1}
+.stat-a{color:var(--add)}.stat-d{color:var(--del)}
+.link{color:var(--accent2);text-decoration:underline;text-underline-offset:2px}
+.link:hover{text-decoration-thickness:2px}
+
+/* ---------- Paseo shell (approximate) ---------- */
+.app{display:grid;grid-template-columns:208px minmax(0,1fr);height:100vh}
+.rail{background:var(--rail);border-right:1px solid var(--line);padding:12px 8px;overflow:auto;display:flex;flex-direction:column;gap:2px}
+.rail-h{font-size:12px;font-weight:600;color:var(--fg2);padding:8px 8px 4px}
+.ws{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;color:var(--fg2);white-space:nowrap;overflow:hidden}
+.ws.on{background:var(--s2);color:var(--fg)}
+.ws small{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--fg3)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--fg3);flex:none}
+.dot.ok{background:var(--ok)}.dot.run{background:var(--run)}
+.rail-foot{margin-top:auto;padding:8px;color:var(--fg3);font-size:12px;line-height:1.4}
+.work{display:grid;grid-template-rows:auto auto minmax(0,1fr);min-width:0;height:100vh}
+.tabs{display:flex;align-items:center;gap:2px;height:38px;padding:0 8px;background:var(--s0);border-bottom:1px solid var(--line)}
+.tab{padding:5px 10px;border-radius:6px;color:var(--fg2)}
+.tab.on{background:var(--s2);color:var(--fg);font-weight:600}
+.tabs .flag{color:var(--fg3);font-size:12px;margin-right:6px}
+
+/* ---------- review header ---------- */
+.head{padding:12px 16px 9px;border-bottom:1px solid var(--line)}
+.head-top{display:flex;align-items:flex-start;gap:16px}
+.ttl{font-size:15px;font-weight:600;line-height:1.3}
+.meta{display:flex;flex-wrap:wrap;gap:2px 14px;color:var(--fg2);font-size:12px;margin-top:3px}
+.acts{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.btn{height:28px;padding:0 10px;border:1px solid var(--line2);border-radius:6px;background:var(--s0);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.btn:hover{background:var(--s2)}
+.btn.sm{height:24px;padding:0 8px;font-size:12px}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.btn.pri:hover{filter:brightness(1.12)}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.seg{display:inline-flex;height:28px;border:1px solid var(--line2);border-radius:6px;overflow:hidden}
+.seg button{padding:0 12px;color:var(--fg2)}
+.seg button.on{background:var(--s2);color:var(--fg);font-weight:600}
+.count{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--s3);font-size:11px;display:inline-flex;align-items:center;justify-content:center}
+.lsp .dot{background:var(--ok)}
+.lsp.indexing .dot{background:var(--warn);animation:pulse 1s ease-in-out infinite alternate}
+@keyframes pulse{to{opacity:.3}}
+
+/* the change map: the whole change as one strip, sized by changed lines */
+.strip{display:flex;gap:2px;height:22px;margin-top:10px}
+.strip button{position:relative;flex:1 1 0;min-width:8px;border-radius:3px;background:var(--s2);overflow:hidden}
+.strip button:hover{background:var(--s3)}
+.strip .fill{position:absolute;left:0;top:0;bottom:0;background:var(--accent);opacity:.9}
+.strip .risk{position:absolute;left:0;right:0;top:0;height:3px}
+.risk.high{background:var(--bad)}.risk.medium{background:var(--warn)}.risk.low{background:var(--fg3)}
+.strip .lbl{position:relative;display:block;padding:0 6px;font-size:11px;line-height:22px;color:var(--fg);white-space:nowrap}
+.strip .cur{outline:2px solid var(--fg);outline-offset:-2px}
+.strip .skip{background:repeating-linear-gradient(135deg,var(--s2) 0 5px,transparent 5px 10px);outline:1px dashed var(--line2);outline-offset:-1px}
+.strip .skip .lbl{color:var(--fg2)}
+.strip-cap{display:flex;justify-content:space-between;gap:16px;color:var(--fg2);font-size:12px;margin-top:5px}
+
+/* ---------- the strip: panes side by side, scrolling sideways ---------- */
+.stripwrap{position:relative;display:flex;min-height:0;min-width:0}
+.stripwrap::before,.stripwrap::after{content:"";position:absolute;top:0;bottom:0;width:16px;pointer-events:none;z-index:6;opacity:0;transition:opacity .15s}
+.stripwrap::before{left:0;background:linear-gradient(90deg,rgba(0,0,0,.3),transparent)}
+.stripwrap::after{right:0;background:linear-gradient(270deg,rgba(0,0,0,.3),transparent)}
+.stripwrap.more-left::before,.stripwrap.more-right::after{opacity:1}
+.stripv{position:relative;flex:1;min-width:0;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x proximity;overscroll-behavior-x:contain}
+.pane{flex:0 0 calc(var(--w,640px) * var(--k,1));min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--line);scroll-snap-align:start;background:var(--work)}
+.pane.p-out{flex:0 0 var(--ow,296px)}
+.stripv[data-cols="1"] .pane.p-home,.stripv[data-cols="1"] .pane.trip{flex:0 0 var(--w)}
+.stripv[data-cols="1"] .pane-h .btn{display:none}
+.pane.trip{background:var(--s0)}
+.pane.enter{animation:enter 1s ease-out}
+@keyframes enter{from{background-color:color-mix(in srgb,var(--accent2) 26%,var(--s0))}}
+.pane-h{flex:none;display:flex;align-items:center;gap:8px;min-height:36px;padding:5px 8px 5px 12px;border-bottom:1px solid var(--line);background:var(--s0)}
+.pane.focus>.pane-h{box-shadow:inset 0 2px 0 var(--accent2)}
+.ttl2{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.from{color:var(--fg2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:40px}
+.pane-body{position:relative;flex:1;min-height:0;overflow:auto}
+.left{padding:10px 8px 28px}
+.main{padding:14px 24px 90px}
+.ghost{flex:1 0 0;border-right:0;scroll-snap-align:none;display:grid;place-items:center;padding:20px;overflow:hidden}
+.ghost div{max-width:36ch;padding:16px 18px;border:1px dashed var(--line2);border-radius:10px;color:var(--fg2);line-height:1.55}
+.ghost b{color:var(--fg)}
+.x{width:24px;height:24px;border-radius:6px;display:inline-grid;place-items:center;color:var(--fg2);font-size:16px;flex:none}
+.x:hover{background:var(--s2);color:var(--fg)}
+/* the trail: one chip per pane, in the order the panes sit */
+.journey{display:flex;align-items:center;gap:6px;margin-top:8px;overflow-x:auto;white-space:nowrap;font-size:12px;padding-bottom:1px}
+.journey .lab{color:var(--fg2);flex:none;margin-right:2px}
+.journey .sep{color:var(--fg3);flex:none}
+.chip{flex:none;max-width:230px;overflow:hidden;text-overflow:ellipsis;height:24px;padding:0 9px;border:1px solid var(--line2);border-radius:12px;color:var(--fg2);font-family:var(--mono);font-size:11.5px}
+.chip.home{font-family:var(--ui);font-size:12px}
+.chip.vis{background:var(--s2);color:var(--fg)}
+.chip.cur{border-color:var(--accent2)}
+
+/* left: guide outline drawn as a trail */
+.lhead{display:flex;align-items:center;justify-content:space-between;padding:2px 8px 6px}
+.lt{font-weight:600}
+.sw{display:inline-flex;align-items:center;gap:6px;color:var(--fg2);font-size:12px;cursor:pointer}
+.lnote{color:var(--fg2);font-size:12px;line-height:1.45;padding:0 8px 8px}
+.ch{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:6px;align-items:baseline;width:100%;padding:6px 8px;border-radius:6px}
+.ch:hover{background:var(--s2)}
+.ch.cur{background:var(--s2)}
+.ch .num{color:var(--fg3);font-variant-numeric:tabular-nums}
+.ch .nm{font-weight:600;line-height:1.3}
+.lc{color:var(--fg3);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.risk-dot{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}
+.risk-dot.high{background:var(--bad)}.risk-dot.medium{background:var(--warn)}.risk-dot.low{background:var(--fg3)}
+.steps{margin:0 0 4px 15px;padding:2px 0 2px 12px;border-left:2px solid var(--line2)}
+.st{position:relative;display:block;width:100%;padding:4px 8px;border-radius:6px;color:var(--fg2);line-height:1.35}
+.st:hover{background:var(--s2)}
+.st::before{content:"";position:absolute;left:-19px;top:8px;width:8px;height:8px;border-radius:50%;background:var(--work);border:2px solid var(--fg3)}
+.st.done::before{background:var(--accent2);border-color:var(--accent2)}
+.st.cur{background:var(--s2);color:var(--fg)}
+.st.cur::before{border-color:var(--fg);box-shadow:0 0 0 3px var(--s2)}
+.sid{color:var(--fg3);font-variant-numeric:tabular-nums}
+/* left: classic file list */
+.dir-h{font-family:var(--mono);font-size:11px;color:var(--fg3);padding:8px 8px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.frow2{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:6px;align-items:baseline;width:100%;padding:3px 8px;border-radius:6px}
+.frow2:hover,.frow2.cur{background:var(--s2)}
+.frow2.done .fn{color:var(--fg3);text-decoration:line-through}
+.stt{font-family:var(--mono);font-size:11px;color:var(--fg3)}.stt.A{color:var(--add)}
+.fn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fs{font-size:11px}
+/* left: skipped shelf */
+.shelf{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.shelf-h{display:flex;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border-radius:6px}
+.shelf-h:hover{background:var(--s2)}
+.sk-g{color:var(--fg2);font-size:12px;padding:8px 8px 2px;line-height:1.35}
+.sk{padding:4px 8px}
+.sk-top{display:flex;gap:8px;align-items:baseline}
+.sk-a{display:flex;gap:10px;font-size:12px;margin-top:1px;flex-wrap:wrap}
+
+/* main: a step */
+.crumb{color:var(--fg2);font-size:12px}
+.step-h{font-size:20px;font-weight:650;line-height:1.25;margin:4px 0 8px}
+.lede{max-width:70ch;font-size:14px;line-height:1.55;margin-bottom:10px}
+.riskline{display:flex;gap:8px;align-items:baseline;color:var(--fg2);max-width:80ch;margin-bottom:12px}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:4px;font-family:var(--ui);font-size:11px;font-weight:600;background:var(--s2);color:var(--fg2);white-space:nowrap;flex:none}
+.tag.high{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+.tag.medium{background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn)}
+.tag.gen{background:color-mix(in srgb,var(--merged) 18%,transparent);color:var(--merged)}
+.tag.good{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
+.tag.warn{background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn)}
+.checks{max-width:90ch;margin-bottom:16px;padding:10px 12px;border:1px solid var(--line2);border-radius:8px;background:var(--s0)}
+.checks h3,.sub{font-size:12px;font-weight:600;color:var(--fg2)}
+.checks h3{margin-bottom:5px}
+.checks label{display:flex;gap:8px;align-items:flex-start;padding:3px 0;line-height:1.45;cursor:pointer}
+.checks input{margin-top:3px}
+.sub{margin:16px 0 6px}
+.fb{border:1px solid var(--line2);border-radius:8px;margin-bottom:14px;background:var(--s0)}
+.fb>:last-child{border-radius:0 0 7px 7px}
+.fb-h{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);background:var(--s0);min-height:36px;position:sticky;top:0;z-index:2;border-radius:7px 7px 0 0}
+.path{display:flex;font-family:var(--mono);font-size:12px;white-space:nowrap;min-width:0}
+.path .dir{color:var(--fg3);overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:0}
+.path b{flex:none}
+.fb-h .link,.frow .link{white-space:nowrap;flex:none}
+.vw{height:24px;padding:0 8px;border:1px solid var(--line2);border-radius:6px;font-size:12px;white-space:nowrap;flex:none}
+.vw.on{background:color-mix(in srgb,var(--accent2) 20%,transparent);border-color:transparent;color:var(--accent2);font-weight:600}
+.frow{display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;margin-bottom:6px;background:var(--s0)}
+.more,.gap{display:block;width:100%;padding:6px 12px 6px 72px;color:var(--fg2);font-size:12px;border-top:1px solid var(--line);background:var(--s1)}
+.gap{color:var(--accent2);text-decoration:underline;text-underline-offset:2px}
+.rest{border-top:1px solid var(--line);padding:6px 12px}
+.rest summary{cursor:pointer;color:var(--fg2);font-size:12px}
+.decl{display:flex;gap:12px;width:100%;padding:2px 0;font-family:var(--mono);font-size:12px;color:var(--fg2)}
+.decl:hover{color:var(--fg)}
+.decl .rng{margin-left:auto;color:var(--fg3)}
+.tests{max-width:90ch;margin:4px 0 14px;color:var(--fg2);line-height:1.6}
+.tests code{font-family:var(--mono);font-size:12px;color:var(--fg);background:var(--s2);padding:1px 5px;border-radius:4px;white-space:nowrap}
+.foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:20px}
+
+/* code */
+.code{font-family:var(--mono);font-size:12px;line-height:19px;tab-size:4;overflow-x:auto}
+.code.is-new{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--add) 55%,transparent)}
+.ln{display:grid;grid-template-columns:56px 16px minmax(0,1fr);min-width:max-content;min-height:19px;position:relative}
+.gut{color:var(--fg3);text-align:right;padding-right:10px;user-select:none;font-variant-numeric:tabular-nums}
+.mk{color:var(--fg3);text-align:center;user-select:none}
+.src{white-space:pre;padding-right:28px}
+.ln.add{background:var(--add-bg)}.ln.add .mk{color:var(--add)}
+.ln.del{background:var(--del-bg)}.ln.del .mk{color:var(--del)}
+.is-new .ln.add{background:none}.is-new .ln.add .mk{visibility:hidden}
+.ln.hunk{background:var(--s1);color:var(--fg3);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.ln.mark{background:color-mix(in srgb,var(--accent2) 16%,transparent);box-shadow:inset 3px 0 0 var(--accent2)}
+.ln.flash{animation:flash 1.8s ease-out}
+@keyframes flash{from{background-color:color-mix(in srgb,var(--accent2) 45%,transparent)}}
+.cbtn{position:absolute;left:5px;top:1px;width:17px;height:17px;border-radius:4px;background:var(--accent);color:var(--on-accent);font:600 13px/17px var(--ui);text-align:center;opacity:0}
+.ln:hover .cbtn,.cbtn:focus-visible{opacity:1}
+.t-k{color:var(--k)}.t-c{color:var(--c)}.t-s{color:var(--s)}.t-n{color:var(--n)}.t-f{color:var(--f)}.t-t{color:var(--t)}
+.sym{cursor:pointer;border-radius:2px;text-decoration:underline dotted;text-decoration-color:color-mix(in srgb,currentColor 60%,transparent);text-underline-offset:3px}
+.sym:hover,.sym.on{background:color-mix(in srgb,var(--accent2) 24%,transparent);text-decoration-style:solid}
+.note,.composer{position:sticky;left:72px;width:min(74ch,calc(100% - 90px));margin:5px 0 7px 72px;padding:8px 10px;border:1px solid var(--line2);border-radius:6px;background:var(--s1);font-family:var(--ui);font-size:13px;white-space:normal;line-height:1.45}
+.note-h{font-size:12px;font-weight:600;color:var(--fg2);margin-bottom:2px}
+.composer textarea{display:block;width:100%;min-height:62px;resize:vertical}
+.crow{display:flex;gap:8px;margin-top:8px}
+
+/* overview */
+.comp{display:flex;gap:2px;height:12px;border-radius:6px;overflow:hidden;margin:10px 0 6px;max-width:90ch}
+.comp span{display:block;min-width:3px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--fg2);font-size:12px;max-width:90ch;margin-bottom:16px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+.c-src{background:var(--accent2)}.c-test{background:var(--run)}.c-oth{background:var(--warn)}.c-gen{background:var(--merged)}.c-skip{background:repeating-linear-gradient(135deg,var(--s3) 0 3px,transparent 3px 6px);outline:1px solid var(--line2);outline-offset:-1px}
+.route{max-width:90ch;border:1px solid var(--line2);border-radius:8px;background:var(--s0);overflow:hidden;margin-bottom:14px}
+.route button{display:grid;grid-template-columns:22px minmax(0,1fr) auto auto;gap:10px;align-items:center;width:100%;padding:8px 12px;border-top:1px solid var(--line)}
+.route button:first-child{border-top:0}
+.route button:hover{background:var(--s2)}
+.hint{max-width:90ch;padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--accent2) 12%,transparent);line-height:1.5;margin-bottom:14px}
+.mech{max-width:100ch;margin-bottom:18px}
+.mech h3{font-size:14px;font-weight:600;margin-bottom:2px}
+.mech p{color:var(--fg2);margin-bottom:8px;max-width:76ch}
+
+/* inside a side-trip pane */
+.sy{padding:12px 14px 2px}
+.sy-name{font:600 15px/1.3 var(--mono);word-break:break-all}
+.sy-tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.sig{font-family:var(--mono);font-size:12px;line-height:1.5;tab-size:2;white-space:pre-wrap;word-break:break-word;background:var(--s1);border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin:8px 0 0}
+.doc{color:var(--fg2);line-height:1.5;margin-top:8px;max-width:76ch}
+.sec{padding:2px 14px 10px}
+.sec>h3{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:650;margin:12px 0 6px;padding-top:10px;border-top:1px solid var(--line)}
+.sec h4{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--fg2);margin:10px 0 2px}
+.sec .n{color:var(--fg3);font-weight:400}
+.sec details summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--fg2);padding:8px 0 2px}
+.loc{display:block;width:100%;padding:5px 8px;border-radius:6px}
+button.loc:hover{background:var(--s2)}
+.loc.open,.link.open{background:color-mix(in srgb,var(--accent2) 18%,transparent)}
+.where{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;color:var(--fg2)}
+.txt{display:block;margin-top:1px;font-family:var(--mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv{margin:6px 0 8px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.box{margin:8px 0;padding:8px 10px;border-radius:6px;font-size:12px;line-height:1.5}
+.box.warn{background:color-mix(in srgb,var(--warn) 16%,transparent)}
+.box.good{background:color-mix(in srgb,var(--ok) 14%,transparent)}
+.box.info{background:var(--s1);border:1px solid var(--line)}
+
+/* hover card, sheets, toast */
+.hc{position:fixed;z-index:50;width:min(480px,92vw);background:var(--s2);border:1px solid var(--line2);border-radius:8px;box-shadow:var(--shadow);padding:10px 12px}
+.hc .sig{background:var(--s0)}
+.hc-k{display:flex;gap:8px;align-items:center;font-size:12px}
+.hc-loc{margin-top:8px;color:var(--fg2)}
+.hc-a{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.scrim{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.5);display:grid;place-items:center;padding:16px}
+.sheet{width:min(900px,100%);max-height:88vh;overflow:auto;background:var(--s0);border:1px solid var(--line2);border-radius:10px;box-shadow:var(--shadow);padding:18px 20px 20px}
+.sheet-h{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.sheet-h h2{font-size:17px;font-weight:650}
+.sheet h3{font-size:13px;font-weight:600;margin:16px 0 6px}
+.sheet p{max-width:78ch;line-height:1.55}
+.sheet ul{margin:6px 0;padding-left:18px;max-width:78ch;line-height:1.6}
+.rt{width:100%;border-collapse:collapse}
+.rt td,.rt th{padding:5px 8px;border-top:1px solid var(--line);text-align:left;vertical-align:baseline}
+.rt th{font-size:12px;font-weight:600;color:var(--fg2);border-top:0}
+.rt td.num{text-align:right;white-space:nowrap;color:var(--fg2);font-variant-numeric:tabular-nums}
+.form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.form input[type=text]{flex:1 1 260px;font-family:var(--mono);font-size:12px}
+.pvlist{font-family:var(--mono);font-size:12px;color:var(--fg2);line-height:1.6;margin-top:6px}
+.kbd{display:inline-block;min-width:20px;padding:1px 6px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;font-family:var(--mono);font-size:12px;text-align:center;background:var(--s1)}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:80;max-width:min(720px,92vw);padding:9px 14px;border-radius:8px;background:var(--fg);color:var(--s0);line-height:1.4;box-shadow:var(--shadow)}
+
+@media (max-width:1240px){.app{grid-template-columns:minmax(0,1fr)}.rail{display:none}}
+@media (max-width:760px){
+  .head-top{flex-direction:column;align-items:stretch;gap:8px}.acts{margin-left:0;justify-content:flex-start}
+  .tabs{overflow-x:auto}.tabs>*{flex:none}.tabs .flag,.tabs .sp{display:none}
+  .fb-h{flex-wrap:wrap}.lede{font-size:13px}
+  .main{padding:14px 12px 80px}.strip-cap{flex-direction:column;gap:2px}
+  .stripv{scroll-snap-type:x mandatory}
+}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail" aria-label="Paseo sidebar (approximate)">
+    <div class="rail-h">gram</div>
+    <div class="ws on"><span class="dot ok"></span>tsnet-gw/lib<small>#8377</small></div>
+    <div class="ws"><span class="dot"></span>main</div>
+    <div class="rail-foot">This is a mockup of a Review panel inside Paseo. The sidebar and tabs only set the scene.</div>
+  </aside>
+  <div class="work">
+    <div class="tabs">
+      <span class="tab">Agent</span><span class="tab">Terminal</span><span class="tab">Files</span><span class="tab">Changes</span><span class="tab on">Review</span>
+      <span class="sp"></span>
+      <span class="flag">Interactive mockup</span>
+      <button class="btn sm" id="theme-btn">Light theme</button>
+      <button class="btn sm" id="keys-btn">Shortcuts</button>
+      <button class="btn sm" id="about-btn">What is real here</button>
+    </div>
+    <header class="head"></header>
+    <div class="stripwrap">
+      <div class="stripv">
+        <section class="pane p-out" data-pane="out" aria-label="Review outline"><nav class="pane-body left"></nav></section>
+        <section class="pane p-home" data-pane="home" aria-label="Your place in the review">
+          <header class="pane-h"></header>
+          <main class="pane-body main" tabindex="-1"></main>
+        </section>
+        <section class="pane ghost" aria-hidden="true"><div></div></section>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="hc" hidden></div>
+<div class="scrim" hidden><div class="sheet" role="dialog" aria-modal="true"></div></div>
+<div class="toast" role="status" hidden></div>
+
+<!-- Every changed file of speakeasy-api/gram#8377, from the merge commit 9b16c1d3b9: status, added, deleted, path. -->
+<script type="text/plain" id="files">
+A 5 0 .changeset/tailnet-gateway-private-ingress.md
+M 3 0 .mise-tasks/check/daemon.sh
+M 8 2 .mise-tasks/check/daemon.test.mts
+A 24 0 .mise-tasks/start/tailnet-gateway.sh
+A 77 0 .mise-tasks/zero/org-encryption.mts
+M 8 2 .speakeasy/out.openapi.yaml
+M 5 5 client/dashboard/src/sdk/.speakeasy/gen.lock
+M 4 4 client/dashboard/src/sdk/src/models/components/createingressrequestbody.ts
+M 21 0 client/dashboard/src/sdk/src/models/components/networkingress.ts
+M 141 70 go.mod
+M 340 145 go.sum
+M 2 0 mise.toml
+M 1 1 mock-oidc/internal/o11y/setup.go
+A 27 0 mock-oidc/internal/o11y/setup_test.go
+M 9 0 pitchfork.toml
+M 1 0 server/.golangci.yaml
+M 2 0 server/cmd/gram/deps.go
+M 28 0 server/cmd/gram/flags_network_ingress.go
+M 11 0 server/cmd/gram/flags_network_ingress_test.go
+M 21 12 server/cmd/gram/flags_org_encryption.go
+M 73 4 server/cmd/gram/network_ingress_runtime.go
+M 24 7 server/cmd/gram/network_ingress_worker.go
+M 10 0 server/cmd/gram/network_ingress_worker_test.go
+M 39 7 server/cmd/gram/private_ingress.go
+M 11 0 server/cmd/gram/private_ingress_test.go
+M 1 0 server/cmd/gram/root.go
+M 9 2 server/cmd/gram/start.go
+A 337 0 server/cmd/gram/tailnet_gateway.go
+M 10 0 server/database/sqlc.yaml
+M 4 3 server/design/networkingress/design.go
+M 1 0 server/gen/http/network_ingress/client/encode_decode.go
+M 69 5 server/gen/http/network_ingress/client/types.go
+M 1 0 server/gen/http/network_ingress/server/encode_decode.go
+M 26 5 server/gen/http/network_ingress/server/types.go
+M 8 2 server/gen/http/openapi3.yaml
+M 6 2 server/gen/network_ingress/service.go
+M 1 1 server/internal/assistants/runtime_kit_gke_volumes.go
+M 37 0 server/internal/attr/conventions.go
+M 8 0 server/internal/feature/flags.go
+M 41 3 server/internal/k8s/network_ingress_metrics.go
+M 60 0 server/internal/k8s/network_ingress_metrics_test.go
+M 8 3 server/internal/k8s/network_ingress_orphans.go
+M 61 3 server/internal/k8s/network_ingress_provisioner.go
+M 6 0 server/internal/k8s/network_ingress_provisioner_test.go
+M 4 2 server/internal/k8s/tailscale_network_ingress_provisioner.go
+M 13 0 server/internal/mv/networkingress.go
+M 179 21 server/internal/netingress/attestation.go
+M 130 25 server/internal/netingress/attestation_test.go
+M 1 1 server/internal/netingress/attestor_test.go
+M 22 0 server/internal/netingress/lookup.go
+M 62 0 server/internal/netingress/lookup_test.go
+M 2 2 server/internal/netingress/middleware.go
+M 4 1 server/internal/netingress/middleware_test.go
+M 19 0 server/internal/netingress/queries.sql
+M 58 0 server/internal/netingress/repo/queries.sql.go
+M 3 3 server/internal/netingress/telemetry_test.go
+M 43 2 server/internal/networkingress/impl.go
+M 65 4 server/internal/networkingress/impl_test.go
+M 4 2 server/internal/networkingress/queries.sql
+M 68 8 server/internal/networkingress/reconcile.go
+M 2 2 server/internal/networkingress/reconcile_delivery_test.go
+M 300 0 server/internal/networkingress/reconcile_test.go
+M 6 2 server/internal/networkingress/repo/queries.sql.go
+M 72 2 server/internal/networkingress/runtime_config.go
+M 46 0 server/internal/networkingress/runtime_config_test.go
+M 1 1 server/internal/networkingress/setup_test.go
+M 1 1 server/internal/o11y/setup.go
+M 14 0 server/internal/otel/handler_ilog_transforms.go
+M 14 0 server/internal/otel/handler_imetric_transforms.go
+M 14 0 server/internal/otel/handler_ispan_transforms.go
+M 44 1 server/internal/platformmcp/tool_network_ingress.go
+M 34 0 server/internal/platformmcp/tool_network_ingress_test.go
+M 2 2 server/internal/platformmcp/tooleval/catalogue.json
+M 1 1 server/internal/platformmcp/tools.go
+M 1 1 server/internal/plugins/platform_mcp_skills/add-existing-mcp-servers/SKILL.md
+A 132 0 server/internal/tailnetgateway/CERTIFICATES.md
+A 153 0 server/internal/tailnetgateway/README.md
+A 610 0 server/internal/tailnetgateway/certificate.go
+A 606 0 server/internal/tailnetgateway/certificate_internal_test.go
+A 241 0 server/internal/tailnetgateway/certstate_internal_test.go
+A 119 0 server/internal/tailnetgateway/composite.go
+A 9 0 server/internal/tailnetgateway/doc.go
+A 34 0 server/internal/tailnetgateway/encryption.go
+A 44 0 server/internal/tailnetgateway/encryption_internal_test.go
+A 80 0 server/internal/tailnetgateway/encryption_test.go
+A 972 0 server/internal/tailnetgateway/gateway.go
+A 929 0 server/internal/tailnetgateway/gateway_test.go
+A 81 0 server/internal/tailnetgateway/identity.go
+A 91 0 server/internal/tailnetgateway/identity_test.go
+A 10 0 server/internal/tailnetgateway/issuancetest/doc.go
+A 504 0 server/internal/tailnetgateway/issuancetest/issuance_test.go
+A 89 0 server/internal/tailnetgateway/machine_internal_test.go
+A 228 0 server/internal/tailnetgateway/metrics.go
+A 100 0 server/internal/tailnetgateway/nodes.go
+A 30 0 server/internal/tailnetgateway/ordinal.go
+A 59 0 server/internal/tailnetgateway/ordinal_test.go
+A 29 0 server/internal/tailnetgateway/peer.go
+A 45 0 server/internal/tailnetgateway/peer_test.go
+A 694 0 server/internal/tailnetgateway/provisioner.go
+A 728 0 server/internal/tailnetgateway/provisioner_test.go
+A 259 0 server/internal/tailnetgateway/queries.sql
+A 195 0 server/internal/tailnetgateway/renewal.go
+A 104 0 server/internal/tailnetgateway/renewal_internal_test.go
+A 32 0 server/internal/tailnetgateway/repo/db.go
+A 45 0 server/internal/tailnetgateway/repo/models.go
+A 801 0 server/internal/tailnetgateway/repo/queries.sql.go
+A 114 0 server/internal/tailnetgateway/runtime.go
+A 25 0 server/internal/tailnetgateway/setup_test.go
+A 333 0 server/internal/tailnetgateway/statestore.go
+A 298 0 server/internal/tailnetgateway/statestore_test.go
+A 590 0 server/internal/tailnetgateway/tsnet_runtime.go
+A 61 0 server/internal/tailnetgateway/tsnet_runtime_internal_test.go
+A 32 0 server/internal/tailnetgateway/tsnet_runtime_test.go
+M 10 1 server/internal/testenv/queries.sql
+M 16 1 server/internal/testenv/testrepo/queries.sql.go
+A 394 0 server/internal/thirdparty/tailscaleapi/client.go
+A 363 0 server/internal/thirdparty/tailscaleapi/client_test.go
+A 136 0 server/internal/thirdparty/tailscaleapi/fake.go
+M 3 0 zero
+</script>
+<!-- Code shown in the mockup, copied by script from the same commit. Nothing here is hand-typed. -->
+<script type="text/plain" id="code">
+@@@ flags|server/internal/feature/flags.go|diff|0
+@@ -25,6 +25,14 @@ const (
+ 	// cannot see the feature. Targeted by PostHog organization group (org
+ 	// slug), the same way the dashboard evaluates it.
+ 	FlagBudgets Flag = "gram-budgets"
++	// FlagPrivateNetworkGateway chooses which runtime hosts an organization's
++	// new private network connection: the tsnet tailnet gateway when enabled,
++	// the Tailscale Kubernetes operator otherwise. Evaluated server-side when a
++	// connection is created, and by the dashboard to show the matching setup
++	// steps until one exists. Targeted by PostHog organization group (org
++	// slug). Fails closed to the operator. Existing connections keep the
++	// runtime they were created with. Removed once the gateway is the default.
++	FlagPrivateNetworkGateway Flag = "private-network-gateway"
+ 	// FlagRiskEnforcementPubsub routes applicable realtime scanner lanes over Pub/Sub.
+ 	FlagRiskEnforcementPubsub Flag = "risk-enforcement-pubsub"
+ 	// FlagRiskEnforcementMaxContentBytes overrides the realtime enforcement
+@@@ impl|server/internal/networkingress/impl.go|diff|0
+@@ -40,6 +41,11 @@ import (
+ 
+ const ProviderTailscale = "tailscale"
+ 
++// RuntimeGateway is the network_ingresses.runtime value for an ingress hosted
++// by the tsnet tailnet gateway. Any other value, including NULL, means the
++// Tailscale Kubernetes operator hosts it.
++const RuntimeGateway = "gateway"
++
+ var hostnamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+ 
+ type Service struct {
+@@ -79,7 +89,33 @@ func NewServiceWithPublication(logger *slog.Logger, tracerProvider trace.TracerP
+ 		requester:            requester,
+ 		publicationRequester: publicationRequester,
+ 		health:               health,
++		features:             nil,
++	}
++}
++
++// WithFeatures lets the private-network-gateway flag choose the runtime of
++// new ingresses. Without it every new ingress uses the operator.
++func (s *Service) WithFeatures(features feature.Provider) *Service {
++	s.features = features
++	return s
++}
++
++// newIngressRuntime is the runtime a new ingress is created with: the tailnet
++// gateway when the organization has the private-network-gateway flag, the
++// operator (NULL) otherwise. It fails closed to the operator, the path every
++// existing ingress already runs on, when the flag is unset or unavailable.
++func (s *Service) newIngressRuntime(ctx context.Context, authCtx *contextvalues.AuthContext) pgtype.Text {
++	if s.features == nil {
++		return pgtype.Text{String: "", Valid: false}
++	}
++	evaluation, err := feature.EvaluateFlag(ctx, s.features, feature.FlagPrivateNetworkGateway, authCtx.ActiveOrganizationID, feature.OrgProjectGroups(authCtx.OrganizationSlug, ""))
++	if err != nil {
++		s.logger.WarnContext(ctx, "evaluate private network gateway flag; using the operator", attr.SlogError(err))
++	}
++	if evaluation != feature.EvaluationEnabled {
++		return pgtype.Text{String: "", Valid: false}
+ 	}
++	return conv.ToPGText(RuntimeGateway)
+ }
+ 
+ func Attach(mux goahttp.Muxer, service *Service, enabled bool) {
+@@ -186,7 +222,10 @@ func (s *Service) CreateIngress(ctx context.Context, payload *gen.CreateIngressP
+ 	if payload.Provider != ProviderTailscale {
+ 		return nil, oops.E(oops.CodeBadRequest, nil, "unsupported network ingress provider")
+ 	}
+-	if err := validateHostname(payload.Hostname); err != nil {
++	// Decided before the transaction: the flag can need a network call.
++	runtime := s.newIngressRuntime(ctx, authCtx)
++	hostname := conv.PtrValOr(payload.Hostname, DefaultHostname)
++	if err := validateHostname(hostname); err != nil {
+ 		return nil, oops.E(oops.CodeBadRequest, err, "%s", err.Error())
+ 	}
+ 	credentials, err := s.encryptCredentials(payload.OauthClientID, payload.OauthClientSecret)
+@@@ design|server/design/networkingress/design.go|diff|0
+@@ -12,6 +12,7 @@ var NetworkIngress = Type("NetworkIngress", func() {
+ 	Attribute("organization_id", String, "Owning organization ID")
+ 	Attribute("provider", String, "Private-network provider", func() { Enum("tailscale") })
+ 	Attribute("hostname", String, "Private DNS label advertised by the provider")
++	Attribute("runtime", String, "What hosts the ingress on the customer's tailnet: the Speakeasy tailnet gateway or the Tailscale Kubernetes operator. Fixed when the ingress is created.", func() { Enum("gateway", "operator") })
+ 	Attribute("endpoint_namespace_kind", String, "Pinned endpoint namespace", func() { Enum("platform", "custom_domain") })
+ 	Attribute("custom_domain_id", String, "Pinned custom-domain ID when endpoint_namespace_kind is custom_domain", func() { Format(FormatUUID) })
+ 	Attribute("enabled", Boolean, "Whether desired-state reconciliation may keep the ingress online")
+@@ -24,7 +25,7 @@ var NetworkIngress = Type("NetworkIngress", func() {
+ 	Attribute("connected_since", String, func() { Format(FormatDateTime) })
+ 	Attribute("created_at", String, func() { Format(FormatDateTime) })
+ 	Attribute("updated_at", String, func() { Format(FormatDateTime) })
+-	Required("id", "organization_id", "provider", "hostname", "endpoint_namespace_kind", "enabled", "identity_required", "credentials_configured", "status", "created_at", "updated_at")
++	Required("id", "organization_id", "provider", "hostname", "runtime", "endpoint_namespace_kind", "enabled", "identity_required", "credentials_configured", "status", "created_at", "updated_at")
+ })
+ 
+ var GetResult = Type("NetworkIngressResult", func() {
+@@ -64,11 +65,11 @@ var _ = Service("networkIngress", func() {
+ 		Payload(func() {
+ 			security.SessionPayload()
+ 			Attribute("provider", String, func() { Enum("tailscale") })
+-			Attribute("hostname", String, "Lowercase DNS label")
++			Attribute("hostname", String, "Lowercase DNS label; defaults to speakeasy")
+ 			Attribute("oauth_client_id", String)
+ 			Attribute("oauth_client_secret", String)
+ 			Attribute("identity_required", Boolean)
+-			Required("provider", "hostname", "oauth_client_id", "oauth_client_secret")
++			Required("provider", "oauth_client_id", "oauth_client_secret")
+ 		})
+ 		Result(NetworkIngress)
+ 		HTTP(func() {
+@@@ openapi|server/gen/http/openapi3.yaml|diff|0
+@@ -107756,7 +107756,7 @@ components:
+             properties:
+                 hostname:
+                     type: string
+-                    description: Lowercase DNS label
++                    description: Lowercase DNS label; defaults to speakeasy
+                 identity_required:
+                     type: boolean
+                 oauth_client_id:
+@@ -107769,7 +107769,6 @@ components:
+                         - tailscale
+             required:
+                 - provider
+-                - hostname
+                 - oauth_client_id
+                 - oauth_client_secret
+         CreateInstanceRequestBody:
+@@ -121418,6 +121417,12 @@ components:
+                     description: Private-network provider
+                     enum:
+                         - tailscale
++                runtime:
++                    type: string
++                    description: 'What hosts the ingress on the customer''s tailnet: the Speakeasy tailnet gateway or the Tailscale Kubernetes operator. Fixed when the ingress is created.'
++                    enum:
++                        - gateway
++                        - operator
+                 status:
+                     type: string
+                     description: Latest redacted lifecycle status
+@@ -121429,6 +121434,7 @@ components:
+                 - organization_id
+                 - provider
+                 - hostname
++                - runtime
+                 - endpoint_namespace_kind
+                 - enabled
+                 - identity_required
+@@@ servicegen|server/gen/network_ingress/service.go|diff|0
+@@ -69,8 +69,8 @@ type CheckHealthPayload struct {
+ type CreateIngressPayload struct {
+ 	SessionToken *string
+ 	Provider     string
+-	// Lowercase DNS label
+-	Hostname          string
++	// Lowercase DNS label; defaults to speakeasy
++	Hostname          *string
+ 	OauthClientID     string
+ 	OauthClientSecret string
+ 	IdentityRequired  *bool
+@@ -105,6 +105,10 @@ type NetworkIngress struct {
+ 	Provider string
+ 	// Private DNS label advertised by the provider
+ 	Hostname string
++	// What hosts the ingress on the customer's tailnet: the Speakeasy tailnet
++	// gateway or the Tailscale Kubernetes operator. Fixed when the ingress is
++	// created.
++	Runtime string
+ 	// Pinned endpoint namespace
+ 	EndpointNamespaceKind string
+ 	// Pinned custom-domain ID when endpoint_namespace_kind is custom_domain
+@@@ composite|server/internal/tailnetgateway/composite.go|new|19
+// CompositeProvisioner routes each ingress by its runtime column. An ingress
+// whose runtime is "gateway" is hosted only by the tailnet gateway; every
+// other ingress is handled only by the operator, exactly as before the
+// gateway existed. Nothing here moves an ingress between the two.
+type CompositeProvisioner struct {
+	operator OperatorProvisioner
+	gateway  *Provisioner
+
+	// gatewayDeployed reports whether gateway pods run in this environment.
+	// Without them, gateway ingresses wait as provider-unavailable rather
+	// than being picked up by the operator.
+	gatewayDeployed bool
+}
+
+var (
+	_ k8s.NetworkIngressProvisioner         = (*CompositeProvisioner)(nil)
+	_ k8s.NetworkIngressCredentialedDeleter = (*CompositeProvisioner)(nil)
+)
+
+// NewCompositeProvisioner builds the routing provider. operator may be nil
+// once the operator is decommissioned. gatewayDeployed is false until the
+// gateway pods run in this environment.
+func NewCompositeProvisioner(operator OperatorProvisioner, gateway *Provisioner, gatewayDeployed bool) (*CompositeProvisioner, error) {
+	if gateway == nil {
+		return nil, errors.New("composite network ingress provisioner requires the gateway provider")
+	}
+	return &CompositeProvisioner{operator: operator, gateway: gateway, gatewayDeployed: gatewayDeployed}, nil
+}
+
+//nolint:exhaustruct // observations populate only the state they know.
+func (c *CompositeProvisioner) Apply(ctx context.Context, desired k8s.NetworkIngressDesired) (k8s.NetworkIngressObservation, error) {
+	if !onGateway(desired.Runtime) {
+		if c.operator == nil {
+			return errorObservation(k8s.NetworkIngressErrorUnsupportedProvider), errOperatorDisabled
+		}
+		observation, err := c.operator.Apply(ctx, desired)
+		if err != nil {
+			return observation, fmt.Errorf("apply operator resources: %w", err)
+		}
+		return observation, nil
+	}
+
+	if !c.gatewayDeployed {
+		return k8s.NetworkIngressObservation{Status: k8s.NetworkIngressStatusPending}, fmt.Errorf("%w: the tailnet gateway is not deployed in this environment", k8s.ErrNetworkIngressProviderUnavailable)
+	}
+	return c.gateway.Apply(ctx, desired)
+}
+
+func (c *CompositeProvisioner) Observe(ctx context.Context, resources k8s.NetworkIngressResourceNames) (k8s.NetworkIngressObservation, error) {
+	if onGateway(resources.Runtime) || c.operator == nil {
+		return c.gateway.Observe(ctx, resources)
+	}
+	observation, err := c.operator.Observe(ctx, resources)
+	if err != nil {
+		return observation, fmt.Errorf("observe operator resources: %w", err)
+	}
+	return observation, nil
+}
+
+// onGateway reports whether the ingress is hosted by the tailnet gateway. The
+// executor passes the runtime from the row it already holds: reading it here
+// would take a second pooled connection while the executor holds one for its
+// reconcile lock, and with as many reconciles in flight as the pool has
+// connections every one of them would wait for a connection none releases.
+func onGateway(runtime string) bool {
+	return runtime == networkingress.RuntimeGateway
+}
+
+func (c *CompositeProvisioner) Delete(ctx context.Context, resources k8s.NetworkIngressResourceNames) error {
+	return c.DeleteWithCredentials(ctx, resources, nil)
+}
+
+// DeleteWithCredentials tears down whichever provider hosts the ingress. The
+// operator's teardown needs no credentials; the gateway's does.
+func (c *CompositeProvisioner) DeleteWithCredentials(ctx context.Context, resources k8s.NetworkIngressResourceNames, credentials []byte) error {
+	if onGateway(resources.Runtime) {
+		return c.gateway.DeleteWithCredentials(ctx, resources, credentials)
+	}
+	if c.operator == nil {
+		return errOperatorDisabled
+	}
+	if err := c.operator.Delete(ctx, resources); err != nil {
+		return fmt.Errorf("tear down operator resources: %w", err)
+	}
+	return nil
+}
+
+@@@ k8siface|server/internal/k8s/network_ingress_provisioner.go|diff|0
+@@ -190,6 +241,13 @@ type NetworkIngressProvisioner interface {
+ 	Delete(context.Context, NetworkIngressResourceNames) error
+ }
+ 
++// NetworkIngressCredentialedDeleter is implemented by providers whose teardown
++// must call the customer's provider API, such as deleting tailnet devices.
++// The executor prefers it over Delete whenever the saved credentials decrypt.
++type NetworkIngressCredentialedDeleter interface {
++	DeleteWithCredentials(context.Context, NetworkIngressResourceNames, []byte) error
++}
++
+ type NetworkIngressProvisionerRegistry struct {
+ 	providers map[string]NetworkIngressProvisioner
+ }
+@@@ provisioner|server/internal/tailnetgateway/provisioner.go|new|189
+func (p *Provisioner) apply(ctx context.Context, desired k8s.NetworkIngressDesired) (k8s.NetworkIngressObservation, error) {
+	creds, observation, err := p.validateDesired(desired)
+	if err != nil {
+		return observation, err
+	}
+	// Auth keys and node state are sealed under the organization's key, so
+	// make sure it has one before minting anything.
+	if err := p.keys.EnsureUseCase(ctx, desired.OrganizationID, EncryptionUseCase, orgencryption.SystemActor()); err != nil {
+		return encryptionFailure(fmt.Errorf("ensure gateway encryption key: %w", err))
+	}
+	// A key that exists can still be suspended or unreachable. Check it can
+	// seal before minting: an auth key Tailscale issued that cannot be stored
+	// is wasted, and every later pass would mint more.
+	if _, err := p.encryptAuthKey(ctx, desired.OrganizationID, ""); err != nil {
+		return encryptionFailure(err)
+	}
+
+	err = p.api.UpsertService(ctx, creds, tailscaleapi.Service{
+		Name: ServiceName(desired.Hostname), Ports: []string{servicePortSpec}, Tags: []string{p.cfg.Tag}, Comment: serviceComment,
+	})
+	if err != nil {
+		return apiFailure(err)
+	}
+@@@ encryption|server/internal/tailnetgateway/encryption.go|new|10
+// EncryptionUseCase is the organization encryption use case every gateway
+// secret is sealed under: node state and one-shot auth keys. Each value is
+// also bound to its column, so one data key per organization serves both.
+const EncryptionUseCase = orgencryption.UseCaseTailscaleGatewayState
+
+// Columns the gateway's ciphertexts are bound to.
+const (
+	nodeStateColumn = "network_ingress_node_states.value_encrypted"
+	authKeyColumn   = "network_ingress_nodes.auth_key_encrypted"
+)
+@@@ statestoreA|server/internal/tailnetgateway/statestore.go|new|31
+// sharedAcrossSlots reports whether a state key belongs to the whole
+// connection. Every slot serves the same Tailscale Service name, so they
+// share one TLS certificate and key (stored as "<domain>.crt" and
+// "<domain>.key") and the ACME account that issues and renews it. Without
+// this each slot requested its own certificate for the same name, spending
+// the tailnet's Let's Encrypt allowance once per slot, and again on every
+// renewal.
+func sharedAcrossSlots(id ipn.StateKey) bool {
+	key := string(id)
+	return key == acmeAccountKeyStateKey || strings.HasSuffix(key, ".crt") || strings.HasSuffix(key, ".key")
+}
+@@@ statestoreB|server/internal/tailnetgateway/statestore.go|new|117
+func (s *PostgresStateStore) WriteState(id ipn.StateKey, bs []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), stateStoreTimeout)
+	defer cancel()
+
+	queries := repo.New(s.db)
+	shared := sharedAcrossSlots(id)
+	if bs == nil {
+		var err error
+		if shared {
+			err = queries.DeleteNetworkIngressCertificateState(ctx, repo.DeleteNetworkIngressCertificateStateParams{
+				NetworkIngressID: s.ingressID, OrganizationID: s.orgID, StateKey: string(id),
+			})
+		} else {
+			err = queries.DeleteNetworkIngressNodeState(ctx, repo.DeleteNetworkIngressNodeStateParams{
+				NetworkIngressID: s.ingressID, OrganizationID: s.orgID, Slot: s.slot, StateKey: string(id),
+			})
+		}
+		if err != nil {
+			return fmt.Errorf("delete tailnet node state: %w", err)
+		}
+		return nil
+	}
+
+	ciphertext, err := s.enc.Encrypt(ctx, nodeStateColumn, bs)
+	if err != nil {
+		return fmt.Errorf("encrypt tailnet node state: %w", err)
+	}
+	switch {
+	case id == acmeAccountKeyStateKey:
+		err = queries.InsertNetworkIngressCertificateStateIfAbsent(ctx, repo.InsertNetworkIngressCertificateStateIfAbsentParams{
+			NetworkIngressID: s.ingressID, OrganizationID: s.orgID, StateKey: string(id), ValueEncrypted: ciphertext,
+		})
+	case shared:
+		err = queries.UpsertNetworkIngressCertificateState(ctx, repo.UpsertNetworkIngressCertificateStateParams{
+			NetworkIngressID: s.ingressID, OrganizationID: s.orgID, StateKey: string(id), ValueEncrypted: ciphertext,
+		})
+	default:
+		err = queries.UpsertNetworkIngressNodeState(ctx, repo.UpsertNetworkIngressNodeStateParams{
+			NetworkIngressID: s.ingressID, OrganizationID: s.orgID, Slot: s.slot, StateKey: string(id), ValueEncrypted: ciphertext,
+		})
+	}
+	if err != nil {
+		return fmt.Errorf("write tailnet node state: %w", err)
+	}
+	return nil
+}
+@@@ certA|server/internal/tailnetgateway/certificate.go|new|126
+// certState is a node's certificate state. Every transition goes through
+// apply, and every choice of what to do next through decide, both pure.
+type certState struct {
+	phase certPhase
+
+	// cert is the certificate served, nil in phaseObtaining and
+	// phaseRetrying.
+	cert *tls.Certificate
+
+	// err is why the last request failed, in phaseRetrying and
+	// phaseRenewFailing.
+	err error
+
+	// failures counts consecutive failures that back off: refusals naming
+	// their own retry time do not count.
+	failures int
+
+	// retryAt holds every request back after a failure; zero otherwise.
+	retryAt time.Time
+
+	// While a certificate is held: refreshAt is when to re-read the store,
+	// windowCheckAt when to ask for the renewal window, renewAt when to
+	// renew. A zero windowCheckAt means at once.
+	refreshAt     time.Time
+	windowCheckAt time.Time
+	renewAt       time.Time
+}
+@@@ certB|server/internal/tailnetgateway/certificate.go|new|187
+// decide is the step a node in st takes at now, or actionNone.
+func decide(st certState, now time.Time) certAction {
+	switch {
+	case st.phase == phaseStopped, now.Before(st.retryAt):
+		return actionNone
+	case st.cert == nil:
+		return actionObtain
+	case !now.Before(st.refreshAt):
+		return actionCheckStore
+	case !now.Before(st.windowCheckAt):
+		return actionFetchWindow
+	case !now.Before(st.renewAt):
+		return actionRenew
+	default:
+		return actionNone
+	}
+}
+
+// apply is the state after outcome at now. refreshIn is how long until the
+// next store read, passed in so the jitter stays out of apply.
+func apply(st certState, o certOutcome, now time.Time, refreshIn time.Duration) certState {
+	if st.phase == phaseStopped {
+		return st
+	}
+	switch o.action {
+	case actionObtain:
+		if o.err != nil {
+			return failed(st, o.err, now)
+		}
+		return serving(st, o.cert, now, refreshIn)
+	case actionCheckStore:
+		if o.err == nil && replaces(o.cert, st.cert) {
+			return serving(st, o.cert, now, refreshIn)
+		}
+		st.refreshAt = now.Add(refreshIn)
+		return st
+	case actionFetchWindow:
+		if o.err != nil {
+			st.renewAt, st.windowCheckAt = fallbackRenewAt(st.cert.Leaf), now.Add(renewalCheckMin)
+			return st
+		}
+		st.renewAt, st.windowCheckAt = o.renewAt, o.checkAgain
+		return st
+	case actionRenew:
+		if o.err == nil && o.cert.Leaf.Equal(st.cert.Leaf) {
+			o.err = errRenewalUnchanged
+		}
+		if o.err != nil {
+			return failed(st, o.err, now)
+		}
+		return serving(st, o.cert, now, refreshIn)
+	case actionNone:
+	}
+	return st
+}
+
+// serving holds cert with nothing failing; its window is asked for at once.
+func serving(st certState, cert *tls.Certificate, now time.Time, refreshIn time.Duration) certState {
+	return certState{
+		phase: phaseServing, cert: cert, err: nil, failures: 0, retryAt: time.Time{},
+		refreshAt: now.Add(refreshIn), windowCheckAt: time.Time{}, renewAt: time.Time{},
+	}
+}
+
+// failed records a failed obtain or renewal and when to retry.
+func failed(st certState, err error, now time.Time) certState {
+	if !isCertificateRateLimited(err) && !isCertificateDomainPending(err) && !errors.Is(err, errCertificateIssuing) {
+		st.failures++
+	}
+	st.err = err
+	st.retryAt = nextCertificateRetry(now, err, st.failures)
+	st.phase = phaseRetrying
+	if st.cert != nil {
+		st.phase = phaseRenewFailing
+	}
+	return st
+}
+@@@ identity|server/internal/tailnetgateway/identity.go|new|28
+// SetIdentityHeaders replaces every Tailscale-owned header on the request with
+// the identity resolved by WhoIs, so the private listener sees exactly the
+// headers the Tailscale operator proxy used to inject. Tagged devices and
+// unknown peers get no identity headers, which the listener's identity_required
+// setting then rejects.
+func SetIdentityHeaders(headers http.Header, who *apitype.WhoIsResponse) IdentityKind {
+	netingress.DeleteTailscaleIdentityHeaders(headers)
+	netingress.StripUnsupportedTailscaleHeaders(headers)
+	if who == nil || who.Node == nil || who.UserProfile == nil {
+		return IdentityKindUnknown
+	}
+	if who.Node.IsTagged() {
+		return IdentityKindTagged
+	}
+	login := headerValue(who.UserProfile.LoginName)
+	name := headerValue(who.UserProfile.DisplayName)
+	if name == "" {
+		name = login
+	}
+	if login == "" {
+		return IdentityKindUnknown
+	}
+	headers.Set(netingress.TailscaleUserLoginHeader, login)
+	headers.Set(netingress.TailscaleUserNameHeader, name)
+	if pic := strings.TrimSpace(who.UserProfile.ProfilePicURL); pic != "" && isASCIIPrintable(pic) {
+		headers.Set(netingress.TailscaleUserProfilePicHeader, pic)
+	}
+	return IdentityKindUser
+}
+@@@ gatewayh|server/internal/tailnetgateway/gateway.go|new|883
+// stamp identity headers, then proxy to the private listener with the pod's
+// attestation token.
+func (g *Gateway) handler(want desiredIngress, node Node, fqdn string) (http.Handler, error) {
+	proxy, err := netingress.NewAttestorHandler(netingress.AttestorConfig{
+		Upstream:     g.cfg.Upstream,
+		ExpectedHost: fqdn,
+		TokenPath:    g.cfg.TokenPath,
+		Transport:    g.cfg.UpstreamTransport,
+		Logger:       g.logger.With(attr.SlogNetworkIngressID(want.id.String())),
+		Telemetry:    g.telemetry,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("build private listener proxy: %w", err)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peer, err := PeerAddr(r)
+		if err != nil {
+			http.Error(w, "unknown tailnet peer", http.StatusForbidden)
+			return
+		}
+		who, err := node.WhoIs(r.Context(), peer)
+		if err != nil {
+			g.metrics.Identity(r.Context(), want.organizationSlug, IdentityKindUnknown)
+			http.Error(w, "unknown tailnet peer", http.StatusForbidden)
+			return
+		}
+		kind := SetIdentityHeaders(r.Header, who)
+		g.metrics.Identity(r.Context(), want.organizationSlug, kind)
+		proxy.ServeHTTP(w, r)
+	}), nil
+}
+@@@ attestA|server/internal/netingress/attestation.go|diff|0
+@@ -38,6 +40,7 @@ type TokenReviewer interface {
+ 
+ type AttestorIngressLookup interface {
+ 	ByAttestor(context.Context, string, string) (Ingress, error)
++	ByDNSName(context.Context, string) (Ingress, error)
+ 	Recheck(context.Context, Ingress) error
+ }
+ 
+@@@ attestB|server/internal/netingress/attestation.go|diff|0|cut
+@@ -180,25 +250,113 @@ func (v *AttestationVerifier) Verify(ctx context.Context, token, source string)
+ 		return Ingress{}, fmt.Errorf("lookup attestor ingress: %w", err)
+ 	}
+ 
+-	cacheExpiry := now.Add(v.maxTTL)
+-	if expiresAt.Before(cacheExpiry) {
+-		cacheExpiry = expiresAt
+-	}
+ 	reason = ReasonNone
+-	v.storeCached(hash, cacheEntry{ingress: ingress, expiresAt: cacheExpiry, rejected: false, lastChecked: now})
++	v.storeCached(hash, cacheEntry{ingress: ingress, expiresAt: cacheExpiry, rejected: false, lastChecked: now, gateway: false, hosts: nil})
+ 	return ingress, nil
+ }
+ 
++// gatewayHost resolves host under a cached gateway token. A fresh resolution
++// is served from the entry; a stale or missing one re-reads the host mapping,
++// which also confirms the ingress is still the single enabled gateway owner
++// of that name, before rechecking its serving state.
++func (v *AttestationVerifier) gatewayHost(ctx context.Context, hash [32]byte, host string, now time.Time) (Ingress, string, error) {
++	canonical, err := requestorigin.CanonicalHost(host)
++	if err != nil || canonical == "" {
++		return Ingress{}, ReasonAuthorityRejected, fmt.Errorf("%w: invalid request host", ErrAttestationRejected)
++	}
++	if cached, ok := v.cachedHost(hash, canonical); ok && now.Sub(cached.lastChecked) < servingStateRecheckTTL {
++		return cached.ingress, ReasonCacheHit, nil
++	}
++
++	results := v.rechecks.DoChan(string(hash[:])+"\x00"+canonical, func() (any, error) {
++		recheckCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), servingStateRecheckTimeout)
++		defer cancel()
++		previous, had := v.cachedHost(hash, canonical)
++		ingress, err := v.lookup.ByDNSName(recheckCtx, canonical)
++		if errors.Is(err, ErrIngressUnavailable) || (had && err == nil && ingress.ID != previous.ingress.ID) {
++			v.deleteHost(hash, canonical)
++			return zeroIngress(), fmt.Errorf("%w: host is not served by the gateway", ErrAttestationRejected)
++		}
++		if err != nil {
++			return zeroIngress(), fmt.Errorf("lookup gateway ingress by host: %w", err)
++		}
++		if err := v.lookup.Recheck(recheckCtx, ingress); err != nil {
++			if errors.Is(err, ErrIngressUnavailable) || errors.Is(err, ErrIngressChanged) {
++				v.deleteHost(hash, canonical)
++				return zeroIngress(), fmt.Errorf("%w: ingress authority is no longer active", ErrAttestationRejected)
++			}
++			return zeroIngress(), fmt.Errorf("recheck gateway ingress authority: %w", err)
++		}
++		v.storeHost(hash, canonical, hostEntry{ingress: ingress, lastChecked: v.now()})
++		return ingress, nil
++	})
+@@@ middleware|server/internal/netingress/middleware.go|diff|0
+@@ -15,7 +15,7 @@ import (
+ const AttestationHeader = middleware.PrivateIngressAttestationHeader
+ 
+ type WorkloadVerifier interface {
+-	Verify(ctx context.Context, token, source string) (Ingress, error)
++	Verify(ctx context.Context, token, source, host string) (Ingress, error)
+ }
+ 
+ func Middleware(verifier WorkloadVerifier, parsers IdentityParsers, telemetry ...*Telemetry) func(http.Handler) http.Handler {
+@@ -48,7 +48,7 @@ func Middleware(verifier WorkloadVerifier, parsers IdentityParsers, telemetry ..
+ 				http.Error(w, "private ingress unavailable", http.StatusServiceUnavailable)
+ 				return
+ 			}
+-			ingress, err := verifier.Verify(request.Context(), token, source)
++			ingress, err := verifier.Verify(request.Context(), token, source, request.Host)
+ 			if err != nil {
+ 				if errors.Is(err, ErrAttestationRejected) {
+ 					record(ResultDenied, ReasonAttestationRejected, "")
+@@@ lookup|server/internal/netingress/lookup.go|diff|0
+@@ -29,6 +29,7 @@ type Ingress struct {
+ 
+ type ingressRepository interface {
+ 	GetActiveIngressByAttestor(context.Context, repo.GetActiveIngressByAttestorParams) (repo.GetActiveIngressByAttestorRow, error)
++	GetActiveIngressesByDNSName(context.Context, string) ([]repo.GetActiveIngressesByDNSNameRow, error)
+ 	GetIngressServingState(context.Context, repo.GetIngressServingStateParams) (repo.GetIngressServingStateRow, error)
+ }
+ 
+@@ -57,6 +58,27 @@ func (l *IngressLookup) ByAttestor(ctx context.Context, namespace, serviceAccoun
+ 	return ingressFromRow(row, namespace, serviceAccount)
+ }
+ 
++// ByDNSName resolves the gateway-hosted ingress serving host. Exactly one
++// enabled gateway ingress may own a DNS name; anything else fails closed.
++func (l *IngressLookup) ByDNSName(ctx context.Context, host string) (Ingress, error) {
++	canonical, err := requestorigin.CanonicalHost(host)
++	if err != nil || canonical == "" {
++		return Ingress{}, fmt.Errorf("%w: invalid request host", ErrIngressUnavailable)
++	}
++	rows, err := l.repo.GetActiveIngressesByDNSName(ctx, canonical)
++	if err != nil {
++		return Ingress{}, fmt.Errorf("lookup private network ingress by host: %w", err)
++	}
++	if len(rows) != 1 {
++		return Ingress{}, ErrIngressUnavailable
++	}
++	row := rows[0]
++	return ingressFromRow(repo.GetActiveIngressByAttestorRow{
++		ID: row.ID, OrganizationID: row.OrganizationID, Provider: row.Provider,
++		DnsName: row.DnsName, IdentityRequired: row.IdentityRequired,
++	}, row.AttestorNamespace, row.AttestorServiceAccount)
++}
++
+ // Recheck compares every field that can alter serving authority. This does not
+ // rely on writers remembering to update a timestamp when changing policy.
+ func (l *IngressLookup) Recheck(ctx context.Context, cached Ingress) error {
+@@@ sqlq|server/internal/netingress/queries.sql|diff|0
+@@ -24,3 +24,22 @@ SELECT
+ FROM network_ingresses
+ WHERE id = @id
+   AND organization_id = @organization_id;
++
++-- name: GetActiveIngressesByDNSName :many
++-- Resolves the ingress a tailnet gateway pod is proxying for from the request
++-- Host. Only gateway-runtime ingresses are eligible; callers fail closed
++-- unless exactly one row matches.
++SELECT
++    id,
++    organization_id,
++    provider,
++    dns_name,
++    identity_required,
++    attestor_namespace,
++    attestor_service_account
++FROM network_ingresses
++WHERE dns_name = @dns_name::text
++  AND runtime = 'gateway'
++  AND enabled IS TRUE
++  AND deleted IS FALSE
++LIMIT 2;
+@@@ sqlgen|server/internal/netingress/repo/queries.sql.go|diff|0
+@@ -52,6 +52,64 @@ func (q *Queries) GetActiveIngressByAttestor(ctx context.Context, arg GetActiveI
+ 	return i, err
+ }
+ 
++const getActiveIngressesByDNSName = `-- name: GetActiveIngressesByDNSName :many
++SELECT
++    id,
++    organization_id,
++    provider,
++    dns_name,
++    identity_required,
++    attestor_namespace,
++    attestor_service_account
++FROM network_ingresses
++WHERE dns_name = $1::text
++  AND runtime = 'gateway'
++  AND enabled IS TRUE
++  AND deleted IS FALSE
++LIMIT 2
++`
++
++type GetActiveIngressesByDNSNameRow struct {
++	ID                     uuid.UUID
++	OrganizationID         string
++	Provider               string
++	DnsName                pgtype.Text
++	IdentityRequired       bool
++	AttestorNamespace      string
++	AttestorServiceAccount string
++}
++
++// Resolves the ingress a tailnet gateway pod is proxying for from the request
++// Host. Only gateway-runtime ingresses are eligible; callers fail closed
++// unless exactly one row matches.
++func (q *Queries) GetActiveIngressesByDNSName(ctx context.Context, dnsName string) ([]GetActiveIngressesByDNSNameRow, error) {
++	rows, err := q.db.Query(ctx, getActiveIngressesByDNSName, dnsName)
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	var items []GetActiveIngressesByDNSNameRow
++	for rows.Next() {
++		var i GetActiveIngressesByDNSNameRow
++		if err := rows.Scan(
++			&i.ID,
++			&i.OrganizationID,
++			&i.Provider,
++			&i.DnsName,
++			&i.IdentityRequired,
++			&i.AttestorNamespace,
++			&i.AttestorServiceAccount,
++		); err != nil {
++			return nil, err
++		}
++		items = append(items, i)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, err
++	}
++	return items, nil
++}
++
+ const getIngressServingState = `-- name: GetIngressServingState :one
+ SELECT
+     organization_id,
+@@@ gomod|go.mod|diff|0|cut
+@@ -112,27 +114,30 @@ require (
+ 	go.yaml.in/yaml/v4 v4.0.0-rc.4
+ 	goa.design/clue v1.2.5
+ 	goa.design/goa/v3 v3.25.3
+-	golang.org/x/crypto v0.54.0
+-	golang.org/x/mod v0.38.0
+-	golang.org/x/net v0.57.0
+-	golang.org/x/oauth2 v0.36.0
+-	golang.org/x/sync v0.22.0
++	golang.org/x/crypto v0.58.0
++	golang.org/x/mod v0.41.0
++	golang.org/x/net v0.60.0
++	golang.org/x/oauth2 v0.37.0
++	golang.org/x/sync v0.24.0
+ 	golang.org/x/sys v0.49.0
+ 	golang.org/x/term v0.47.0
+-	golang.org/x/text v0.40.0
+-	golang.org/x/time v0.15.0
++	golang.org/x/text v0.43.0
++	golang.org/x/time v0.16.0
+ 	google.golang.org/api v0.287.1
+ 	google.golang.org/grpc v1.82.1
+-	google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af
++	google.golang.org/protobuf v1.36.12
+ 	gopkg.in/yaml.v3 v3.0.1
+-	k8s.io/api v0.36.3
+-	k8s.io/apimachinery v0.36.3
+-	k8s.io/client-go v0.36.3
++	k8s.io/api v0.37.0
++	k8s.io/apimachinery v0.37.0
++	k8s.io/client-go v0.37.0
+ 	modernc.org/sqlite v1.54.0
+ 	sigs.k8s.io/yaml v1.6.0
++	tailscale.com v1.104.4
++	tailscale.com/client/tailscale/v2 v2.12.0
+ )
+@@@ uident|server/internal/netingress/tailscale_identity.go|ctx|66
+func DeleteTailscaleIdentityHeaders(headers http.Header) {
+	for name := range tailscaleIdentityHeaders {
+		headers.Del(name)
+	}
+}
+@@@ ucanon|server/internal/requestorigin/origin.go|ctx|90
+// CanonicalHost returns the lowercase hostname used for request routing. A
+// syntactically valid port is discarded. Trailing dots and ambiguous Host
+// forms are rejected rather than normalized so authorization and emitted URLs
+// cannot disagree about the request authority.
+func CanonicalHost(raw string) (string, error) {
+	if raw == "" || strings.TrimSpace(raw) != raw {
+		return "", fmt.Errorf("invalid host")
+	}
+	if strings.ContainsAny(raw, "/\\@,?#") {
+		return "", fmt.Errorf("invalid host")
+	}
+@@@ uhistory|server/internal/background/network_ingress_history_setup_test.go|ctx|48
+type historyIngressProvider struct {
+	credentialSeen chan []byte
+	failure        bool
+}
+
+func (p *historyIngressProvider) Apply(_ context.Context, desired k8s.NetworkIngressDesired) (k8s.NetworkIngressObservation, error) {
+	p.credentialSeen <- bytes.Clone(desired.Credentials)
+	if p.failure {
+		return k8s.NetworkIngressObservation{Status: "error", DNSName: "", ErrorCode: "invalid_credentials", ConnectedAt: nil}, fmt.Errorf("provider echoed %s", desired.Credentials)
+	}
+	return k8s.NetworkIngressObservation{Status: "online", DNSName: "history.example.ts.net", ErrorCode: "", ConnectedAt: nil}, nil
+}
+@@@ certC|server/internal/tailnetgateway/certificate.go|new|344
+// Poll reports whether a valid certificate is held and, when it is not, why.
+// It never blocks: when decide has a step due and no request is in flight,
+// it starts one in the background.
+func (t *certificateTracker) Poll() (bool, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	now := t.now()
+	if !t.attempting && decide(t.state, now) != actionNone && t.acquire() {
+		t.attempting = true
+		t.attempts.Go(func() {
+			defer t.release()
+			t.request()
+		})
+	}
+	return certStatus(t.state, t.domain, now)
+}
+@@@ certD|server/internal/tailnetgateway/certificate.go|new|447
+// request runs the steps decide picks until none is due, applying each
+// outcome before deciding again.
+func (t *certificateTracker) request() {
+	ctx, cancel := context.WithTimeout(context.Background(), certificateFetchTimeout)
+	defer cancel()
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-t.stop:
+			cancel()
+		case <-stopWatch:
+		}
+	}()
+	defer func() {
+		t.mu.Lock()
+		t.attempting = false
+		t.mu.Unlock()
+	}()
+
+	for range maxStepsPerRequest {
+		t.mu.Lock()
+		st, now := t.state, t.now()
+		t.mu.Unlock()
+		action := decide(st, now)
+		if action == actionNone {
+			return
+		}
+		outcome := t.run(ctx, action, st, now)
+
+		t.mu.Lock()
+		before := t.state
+		t.state = apply(t.state, outcome, t.now(), jittered(certificateRefreshInterval))
+		after := t.state
+		t.mu.Unlock()
+		t.log(ctx, before, after, outcome)
+	}
+}
+@@@ statestoreR|server/internal/tailnetgateway/statestore.go|new|81
+// ReadState returns the decrypted bytes for id, or ipn.ErrStateNotExist.
+func (s *PostgresStateStore) ReadState(id ipn.StateKey) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), stateStoreTimeout)
+	defer cancel()
+
+	queries := repo.New(s.db)
+	var ciphertext string
+	var err error
+	if sharedAcrossSlots(id) {
+		ciphertext, err = queries.GetNetworkIngressCertificateState(ctx, repo.GetNetworkIngressCertificateStateParams{
+			NetworkIngressID: s.ingressID, OrganizationID: s.orgID, StateKey: string(id),
+		})
+	} else {
+		ciphertext, err = queries.GetNetworkIngressNodeState(ctx, repo.GetNetworkIngressNodeStateParams{
+			NetworkIngressID: s.ingressID, OrganizationID: s.orgID, Slot: s.slot, StateKey: string(id),
+		})
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ipn.ErrStateNotExist
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read tailnet node state: %w", err)
+	}
+
+	value, err := s.enc.Decrypt(ctx, nodeStateColumn, ciphertext)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt tailnet node state: %w", err)
+	}
+	return value, nil
+}
+@@@ metrics|server/internal/k8s/network_ingress_metrics.go|diff|0
+@@ -95,7 +95,31 @@ func ObserveNetworkIngressProvisioner(provider string, provisioner NetworkIngres
+ 	if logger != nil {
+ 		logger = logger.With(attr.SlogComponent("network_ingress_provisioner"))
+ 	}
+-	return &observedNetworkIngressProvisioner{provider: provider, provisioner: provisioner, logger: logger, metrics: metrics}
++	observed := &observedNetworkIngressProvisioner{provider: provider, provisioner: provisioner, logger: logger, metrics: metrics}
++	if deleter, ok := provisioner.(NetworkIngressCredentialedDeleter); ok {
++		return &observedCredentialedNetworkIngressProvisioner{observedNetworkIngressProvisioner: observed, deleter: deleter}
++	}
++	return observed
++}
++
++// observedCredentialedNetworkIngressProvisioner wraps providers whose teardown
++// needs credentials, so the executor's interface check keeps its meaning.
++type observedCredentialedNetworkIngressProvisioner struct {
++	*observedNetworkIngressProvisioner
++	deleter NetworkIngressCredentialedDeleter
++}
++
++var _ NetworkIngressCredentialedDeleter = (*observedCredentialedNetworkIngressProvisioner)(nil)
++
++func (p *observedCredentialedNetworkIngressProvisioner) DeleteWithCredentials(ctx context.Context, resources NetworkIngressResourceNames, credentials []byte) (err error) {
++	started := time.Now()
++	defer func() {
++		p.record(ctx, networkIngressOperationDelete, NetworkIngressObservation{Status: "", DNSName: "", ErrorCode: "", ConnectedAt: nil}, err, time.Since(started))
++	}()
++	if err = p.deleter.DeleteWithCredentials(ctx, resources, credentials); err != nil {
++		return fmt.Errorf("delete network ingress resources: %w", err)
++	}
++	return nil
+ }
+ 
+ func (p *observedNetworkIngressProvisioner) Apply(ctx context.Context, desired NetworkIngressDesired) (observation NetworkIngressObservation, err error) {
+@@@ reconcile|server/internal/networkingress/reconcile.go|diff|0
+@@ -258,6 +280,31 @@ func (e *Executor) cleanup(ctx context.Context, conn *pgxpool.Conn, row repo.Net
+ 	return ReconcileResult{Requeue: false}, nil
+ }
+ 
++// deleteProviderResources hands the saved credentials to providers whose
++// teardown calls the customer's provider API. Such a provider always receives
++// the credentialed call, with nil credentials when none are saved or they no
++// longer decrypt, so it decides whether cleanup can finish without them.
++func (e *Executor) deleteProviderResources(ctx context.Context, provider k8s.NetworkIngressProvisioner, row repo.NetworkIngress, resources k8s.NetworkIngressResourceNames) error {
++	deleter, ok := provider.(k8s.NetworkIngressCredentialedDeleter)
++	if !ok {
++		return provider.Delete(ctx, resources) //nolint:wrapcheck // provider errors are classified by providerFailure
++	}
++	var credentials []byte
++	if e.enc != nil && row.CredentialsEncrypted.Valid && row.CredentialsEncrypted.String != "" {
++		plaintext, err := e.enc.Decrypt(row.CredentialsEncrypted.String)
++		switch {
++		case err != nil:
++			// Distinguishable from "nothing saved": the provider still reports
++			// the cleanup blocker, and this names the server-side cause.
++			e.options.Logger.ErrorContext(ctx, "saved network ingress credentials do not decrypt; cleanup proceeds without them",
++				attr.SlogError(err), attr.SlogNetworkIngressID(row.ID.String()))
++		case plaintext != "":
++			credentials = []byte(plaintext)
++		}
++	}
++	return deleter.DeleteWithCredentials(ctx, resources, credentials) //nolint:wrapcheck // provider errors are classified by providerFailure
++}
++
+ // recordCleanupBlocker exposes why a tombstone cannot finish cleanup, or clears
+ // a previous blocker once teardown is progressing again.
+ func recordCleanupBlocker(ctx context.Context, queries *repo.Queries, row repo.NetworkIngress, code string) error {
+@@@ runtimewire|server/cmd/gram/network_ingress_runtime.go|diff|0|cut
+@@ -6,31 +6,82 @@ import (
+ 	"log/slog"
+ 
+ 	"github.com/jackc/pgx/v5/pgxpool"
++	"github.com/urfave/cli/v2"
++	"go.opentelemetry.io/otel"
+ 	"go.opentelemetry.io/otel/metric"
+ 
+ 	"github.com/speakeasy-api/gram/server/internal/encryption"
++	"github.com/speakeasy-api/gram/server/internal/guardian"
+ 	"github.com/speakeasy-api/gram/server/internal/k8s"
+ 	"github.com/speakeasy-api/gram/server/internal/networkingress"
++	"github.com/speakeasy-api/gram/server/internal/orgencryption"
++	"github.com/speakeasy-api/gram/server/internal/tailnetgateway"
++	"github.com/speakeasy-api/gram/server/internal/thirdparty/tailscaleapi"
+ )
+ 
+-func newNetworkIngressExecutor(logger *slog.Logger, meterProvider metric.MeterProvider, db *pgxpool.Pool, enc *encryption.Client, clients *k8s.KubernetesClients, config networkingress.RuntimeConfig, publicationRequester networkingress.PublicationRequester) (*networkingress.Executor, error) {
++// newNetworkIngressExecutor registers the Tailscale provider as a composite
++// that routes by runtime: gateway ingresses to the tailnet gateway, every
++// other ingress to the operator provider while it is still enabled. enc
++// decrypts the customer's saved Tailscale credentials; the gateway's own
++// secrets use organization encryption (orgEnc, orgKeys), and either may be nil
++// when it is not configured.
++//
++// lockDB serves only the executor's reconcile connections, each held for a
++// whole reconcile because it carries the reconcile lock; providers and
++// organization encryption use db. A reconcile then never waits for a
++// connection of the kind it holds, so reconciles cannot exhaust a pool between
++// them and wait on each other for good.
++func newNetworkIngressExecutor(logger *slog.Logger, meterProvider metric.MeterProvider, db, lockDB *pgxpool.Pool, enc *encryption.Client, orgEnc *orgencryption.Service, orgKeys *orgencryption.Provisioner, clients *k8s.KubernetesClients, config networkingress.RuntimeConfig, publicationRequester networkingress.PublicationRequester) (*networkingress.Executor, error) {
+ 	providers := make(map[string]k8s.NetworkIngressProvisioner)
+-	if clients != nil && clients.Clientset != nil && clients.DynamicClient != nil && config.Tailscale.OperatorNamespace != "" {
++	var operator *k8s.TailscaleNetworkIngressProvisioner
++	if config.OperatorProviderEnabled && clients != nil && clients.Clientset != nil && clients.DynamicClient != nil && config.Tailscale.OperatorNamespace != "" {
+ 		provider, err := k8s.NewTailscaleNetworkIngressProvisioner(clients.Clientset, clients.DynamicClient, config.Tailscale)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("configure network ingress cleanup provider: %w", err)
+ 		}
+-		providers[networkingress.ProviderTailscale] = provider
++		operator = provider
+ 	}
++	// The composite always routes by the ingress's runtime column. A missing
++	// encryption key only disables Apply; observation and teardown still run,
++	// and the executor's gate reports the gap.
++	api, err := tailscaleapi.New(guardian.NewDefaultPolicy(otel.GetTracerProvider()), config.Gateway.APIURL)
++	if err != nil {
++		return nil, fmt.Errorf("configure Tailscale API client: %w", err)
++	}
++	tag := config.Gateway.Tag
++	if tag == "" {
++		tag = tailnetgateway.DefaultTag
++	}
++	slots := config.Gateway.Slots
++	if slots <= 0 {
++		slots = tailnetgateway.DefaultSlots
++	}
++	gateway, err := tailnetgateway.NewProvisioner(logger, db, orgEnc, gatewayKeyProvisioner(orgKeys), api, tailnetgateway.ProvisionerConfig{
++		Tag: tag, Slots: slots, AuthKeyTTL: 0, StaleAfter: 0, Now: nil,
++	})
++	if err != nil {
++		return nil, fmt.Errorf("configure tailnet gateway provider: %w", err)
++	}
++	var operatorProvider tailnetgateway.OperatorProvisioner
++	if operator != nil {
++		operatorProvider = operator
++	}
++	composite, err := tailnetgateway.NewCompositeProvisioner(operatorProvider, gateway, config.Gateway.Enabled)
++	if err != nil {
++		return nil, fmt.Errorf("configure network ingress provider: %w", err)
++	}
++	providers[networkingress.ProviderTailscale] = composite
+ 	registry, err := k8s.NewNetworkIngressProvisionerRegistry(providers, logger, k8s.NewNetworkIngressMetrics(logger, meterProvider))
+ 	if err != nil {
+ 		return nil, fmt.Errorf("configure network ingress registry: %w", err)
+ 	}
+-	return networkingress.NewExecutor(db, enc, registry, networkingress.ExecutorOptions{
++	return networkingress.NewExecutor(lockDB, enc, registry, networkingress.ExecutorOptions{
+ 		Queue: config.ReconcileTaskQueue, Image: config.AttestorImage,
+ 		BackendService: config.BackendService, BackendPort: config.BackendPort,
++		AttestorRequired:     !config.Gateway.Enabled,
+ 		PublicationRequester: publicationRequester,
+ 		PublicationActor:     "",
++		Logger:               logger,
+@@@ deps|server/cmd/gram/deps.go|diff|0
+@@ -543,6 +543,8 @@ func newLocalFeatureFlags(ctx context.Context, logger *slog.Logger, csvPath stri
+ 	// The dashboard shows every flag on in local dev, so the server lets local
+ 	// orgs create tool approval policies too. A CSV row can still turn it off.
+ 	inmem.SetFlag(feature.FlagToolApprovals, feature.AnyDistinctID, true)
++	// Local development runs the tailnet gateway, not the operator.
++	inmem.SetFlag(feature.FlagPrivateNetworkGateway, feature.AnyDistinctID, true)
+ 
+ 	if csvPath == "" {
+ 		logger.DebugContext(ctx, "newLocalFeatureFlags: no csv path provided, using empty in-memory feature flag provider")
+</script>
+
+<script>
+(() => {
+'use strict';
+window.addEventListener('error', e => { document.body.dataset.error = e.message + ' @' + e.lineno; });
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+function h(sel, props, ...kids) {
+  const parts = sel.split('.');
+  const el = document.createElement(parts[0] || 'div');
+  if (parts.length > 1) el.className = parts.slice(1).join(' ');
+  if (props) for (const k in props) {
+    const v = props[k];
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'data') Object.assign(el.dataset, v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const fmt = n => n.toLocaleString('en-US');
+const base = p => p.slice(p.lastIndexOf('/') + 1);
+const dirOf = p => p.slice(0, p.lastIndexOf('/') + 1);
+const shortPath = p => p.replace(/^server\/internal\//, '').replace(/^server\//, '');
+const sum = fs => fs.reduce((a, f) => a + f.add + f.del, 0);
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const byPath = (a, b) => cmp(dirOf(a.path), dirOf(b.path)) || cmp(base(a.path), base(b.path));
+const nFiles = n => (n === 1 ? '1 file' : n + ' files');
+
+const PR = { title: 'feat: host private network ingresses on a tsnet tailnet gateway', num: 8377, head: 'tsnet-gw/lib', into: 'main', commits: 71, base: '1343e57', commit: '9b16c1d' };
+const T = 'server/internal/tailnetgateway/', NI = 'server/internal/netingress/', NW = 'server/internal/networkingress/', K = 'server/internal/k8s/', SI = 'server/internal/', CG = 'server/cmd/gram/';
+
+// ---------------------------------------------------------------- data
+const FILES = $('#files').textContent.trim().split('\n').map(l => {
+  const [st, a, d, ...rest] = l.trim().split(' ');
+  return { st, add: +a, del: +d, path: rest.join(' ') };
+});
+const BYPATH = new Map(FILES.map(f => [f.path, f]));
+
+function langOf(p) {
+  if (p.endsWith('.go')) return 'go';
+  if (p.endsWith('.sql')) return 'sql';
+  if (/\.ya?ml$/.test(p)) return 'yaml';
+  if (p.endsWith('go.mod')) return 'gomod';
+  return 'text';
+}
+function buildLines(ex) {
+  const out = [];
+  if (ex.mode !== 'diff') {
+    ex.raw.forEach((t, i) => out.push({ t: ex.mode === 'new' ? 'add' : 'ctx', n: ex.start + i, text: t }));
+    return out;
+  }
+  let o = 0, n = 0;
+  for (const r of ex.raw) {
+    const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(r);
+    if (m) { o = +m[1]; n = +m[2]; out.push({ t: 'hunk', text: r }); continue; }
+    const c = r[0], text = r.slice(1);
+    if (c === '+') out.push({ t: 'add', n: n++, text });
+    else if (c === '-') out.push({ t: 'del', o: o++, text });
+    else out.push({ t: 'ctx', n: n++, o: o++, text });
+  }
+  return out;
+}
+const EX = {}, EXBYPATH = {};
+{
+  let cur = null;
+  for (const line of $('#code').textContent.split('\n')) {
+    if (line.startsWith('@@@ ')) {
+      const [id, path, mode, start, flag] = line.slice(4).split('|');
+      cur = EX[id] = { id, path, mode, start: +start || 1, cut: flag === 'cut', raw: [] };
+      (EXBYPATH[path] = EXBYPATH[path] || []).push(cur);
+    } else if (cur) cur.raw.push(line);
+  }
+  for (const ex of Object.values(EX)) {
+    while (ex.raw.length && ex.raw[ex.raw.length - 1].trim() === '') ex.raw.pop();
+    ex.lang = langOf(ex.path);
+    ex.lines = buildLines(ex);
+  }
+  for (const p in EXBYPATH) EXBYPATH[p].sort((a, b) => a.start - b.start);
+}
+
+// ---------------------------------------------------------------- state
+const S = {
+  mode: 'guided', step: '0', file: null, lastPath: null,
+  viewed: new Set(), seen0: false, checks: new Set(),
+  keyOnly: false, unviewedOnly: false, shelfOpen: false,
+  trips: {}, focus: 'home', homeK: 1, seq: 0, tripped: false, lsp: 'ready',
+  drafts: [], once: new Set(), rules: [],
+};
+
+// ---------------------------------------------------------------- rules for generated files
+// Shared rules: the repository's real .gitattributes. It is the same at the merge base and at the head.
+const GITATTR = ['client/dashboard/src/sdk/**', 'client/admin/src/sdk/**', 'server/gen/**', 'server/internal/**/*.sql.go', 'openrouter/**', '.speakeasy/*.lock', '.speakeasy/out.openapi.yaml', '.speakeasy/out.admin.openapi.yaml', '**/descriptors.pb'];
+const SCOPES = {
+  global: { label: 'Mine, everywhere', file: '~/.config/git/attributes', rank: 0 },
+  repo: { label: 'Shared', file: '.gitattributes', rank: 1 },
+  mine: { label: 'Mine, this repo', file: '.git/info/attributes', rank: 2 },
+  once: { label: 'This review only', file: 'not saved', rank: 3 },
+};
+const ATTR = { gen: 'linguist-generated', skip: 'review=skip', show: 'review=show' };
+S.rules = [
+  ...GITATTR.map(pat => ({ scope: 'repo', pat, attr: 'gen' })),
+  { scope: 'mine', pat: 'server/gen/http/openapi3.yaml', attr: 'show', example: true },
+];
+const MARKER = {
+  sqlc: 'Code generated by sqlc. DO NOT EDIT.',
+  goa: 'Code generated by goa v3.25.3, DO NOT EDIT.',
+  speakeasy: 'Code generated by Speakeasy (https://speakeasy.com). DO NOT EDIT.',
+};
+function markerOf(p) {
+  if (/\/repo\/(db|models|queries\.sql)\.go$|testrepo\/queries\.sql\.go$/.test(p)) return MARKER.sqlc;
+  if (/^server\/gen\/.*\.go$/.test(p)) return MARKER.goa;
+  if (/src\/sdk\/src\/.*\.ts$/.test(p)) return MARKER.speakeasy;
+  return null;
+}
+const LOCKS = ['go.sum', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock'];
+const globCache = new Map();
+function glob(pat) {
+  if (globCache.has(pat)) return globCache.get(pat);
+  let p = pat.trim();
+  if (p.endsWith('/')) p += '**';
+  const anchored = p.includes('/');
+  if (p.startsWith('/')) p = p.slice(1);
+  let re = '';
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
+    if (c === '*') {
+      if (p[i + 1] === '*') {
+        if (p[i + 2] === '/') { re += '(?:.*/)?'; i += 2; } else { re += '.*'; i += 1; }
+      } else re += '[^/]*';
+    } else if (c === '?') re += '[^/]';
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  let rx;
+  try { rx = new RegExp((anchored ? '^' : '(?:^|/)') + re + '$'); } catch (e) { rx = /$^/; }
+  globCache.set(pat, rx);
+  return rx;
+}
+function place(f) {
+  let gen = null, explicit = null;
+  for (const r of S.rules) {
+    if (!glob(r.pat).test(f.path)) continue;
+    if (r.attr === 'gen') { if (!gen) gen = { by: 'attr', rule: r }; }
+    else if (!explicit || SCOPES[r.scope].rank >= SCOPES[explicit.scope].rank) explicit = r;
+  }
+  const mk = markerOf(f.path);
+  if (!gen && mk) gen = { by: 'marker', text: mk };
+  if (!gen && LOCKS.includes(base(f.path))) gen = { by: 'lock' };
+  if (S.once.has(f.path)) return { shown: true, gen, explicit: null, once: true, pinned: !!gen };
+  if (explicit) return { shown: explicit.attr === 'show', gen, explicit, pinned: explicit.attr === 'show' && !!gen };
+  return { shown: !gen, gen, explicit: null, pinned: false };
+}
+function why(f) {
+  const pl = f.pl;
+  if (pl.once) return 'Shown for this review only';
+  if (pl.explicit) return `${ATTR[pl.explicit.attr]} from ${pl.explicit.pat} (${SCOPES[pl.explicit.scope].label.toLowerCase()})`;
+  if (!pl.gen) return 'Hand-written';
+  if (pl.gen.by === 'attr') return `linguist-generated from ${pl.gen.rule.pat} in .gitattributes`;
+  if (pl.gen.by === 'marker') return `File header: "${pl.gen.text}"`;
+  return 'Lockfile (built-in list)';
+}
+function classify(p) {
+  if (/_test\.go$|\.test\.mts$|issuancetest\/doc\.go$/.test(p)) return 'test';
+  if (/\.md$/.test(p)) return 'docs';
+  if (/go\.sum$|\.lock$/.test(p)) return 'lock';
+  if (/go\.mod$/.test(p)) return 'manifest';
+  if (/\.sql$|sqlc\.yaml$/.test(p)) return 'sql';
+  if (/catalogue\.json$/.test(p)) return 'snapshot';
+  if (/^(mise\.toml|pitchfork\.toml|zero)$|^\.mise-tasks\/|\.golangci\.yaml$/.test(p)) return 'config';
+  return 'source';
+}
+function causeOf(p) {
+  if (/^server\/gen\/|src\/sdk\/|^\.speakeasy\//.test(p)) return { label: 'design.go', step: '2.1' };
+  if (/netingress\/repo\//.test(p)) return { label: 'netingress/queries.sql', step: '8.2' };
+  if (/networkingress\/repo\//.test(p)) return { label: 'networkingress/queries.sql', step: '1.1' };
+  if (/tailnetgateway\/repo\//.test(p)) return { label: 'tailnetgateway/queries.sql', step: '5.2' };
+  if (/testrepo\//.test(p)) return { label: 'testenv/queries.sql', step: '5.2' };
+  if (/go\.sum$/.test(p)) return { label: 'go.mod', step: 'M' };
+  return null;
+}
+
+// ---------------------------------------------------------------- the guide
+// Which chapter each file belongs to. First match wins. Anything unmatched lands in "Not placed".
+const ASSIGN = [
+  ['2', /^server\/gen\/|src\/sdk\/|^\.speakeasy\//],
+  ['8', /netingress\/repo\//], ['1', /networkingress\/repo\//], ['5', /tailnetgateway\/repo\/|testenv\/testrepo\//],
+  ['M', /(^|\/)go\.(mod|sum)$/], ['M', /o11y\/setup(_test)?\.go$/], ['M', /runtime_kit_gke_volumes\.go$/],
+  ['M', /otel\/handler_i\w+_transforms\.go$/], ['M', /attr\/conventions\.go$/],
+  ['M', /k8s\/tailscale_network_ingress_provisioner\.go$/], ['M', /flags_org_encryption\.go$/], ['M', /\.golangci\.yaml$/],
+  ['M', /netingress\/(attestor_test|telemetry_test|middleware_test)\.go$/], ['M', /networkingress\/(setup_test|reconcile_delivery_test)\.go$/],
+  ['1', /feature\/flags\.go$/], ['1', /networkingress\/(impl|impl_test)\.go$/], ['1', /networkingress\/queries\.sql$/],
+  ['1', /mv\/networkingress\.go$/], ['1', /cmd\/gram\/deps\.go$/],
+  ['2', /design\/networkingress\/design\.go$/],
+  ['3', /tailnetgateway\/composite\.go$/], ['3', /k8s\/network_ingress_(provisioner|metrics|orphans)(_test)?\.go$/],
+  ['3', /networkingress\/reconcile(_test)?\.go$/], ['3', /cmd\/gram\/network_ingress_(runtime|worker|worker_test)\.go$/], ['3', /cmd\/gram\/start\.go$/],
+  ['4', /tailnetgateway\/provisioner(_test)?\.go$/], ['4', /tailnetgateway\/encryption(_internal_test|_test)?\.go$/],
+  ['4', /thirdparty\/tailscaleapi\//], ['4', /networkingress\/runtime_config(_test)?\.go$/], ['4', /cmd\/gram\/flags_network_ingress(_test)?\.go$/],
+  ['5', /tailnetgateway\/statestore(_test)?\.go$/], ['5', /tailnetgateway\/queries\.sql$/], ['5', /database\/sqlc\.yaml$/],
+  ['5', /tailnetgateway\/setup_test\.go$/], ['5', /testenv\/queries\.sql$/],
+  ['6', /tailnetgateway\/(certificate|certstate|renewal)\w*\.go$/], ['6', /tailnetgateway\/CERTIFICATES\.md$/], ['6', /tailnetgateway\/issuancetest\//],
+  ['7', /tailnetgateway\/(gateway|tsnet_runtime|runtime|identity|peer|nodes|ordinal|metrics|doc|machine)\w*\.go$/],
+  ['7', /cmd\/gram\/(tailnet_gateway|root)\.go$/], ['7', /^(pitchfork\.toml|mise\.toml|zero)$/], ['7', /^\.mise-tasks\//],
+  ['8', /netingress\/(attestation|attestation_test|lookup|lookup_test|middleware)\.go$/], ['8', /netingress\/queries\.sql$/], ['8', /cmd\/gram\/private_ingress(_test)?\.go$/],
+  ['9', /platformmcp\//], ['9', /platform_mcp_skills\//], ['9', /tailnetgateway\/README\.md$/], ['9', /^\.changeset\//],
+];
+const chapterOf = p => { const hit = ASSIGN.find(([, re]) => re.test(p)); return hit ? hit[0] : null; };
+
+// Narratives are capped at 280 characters, the limit the real guide schema would enforce.
+const CH = [
+  { id: '1', title: 'A flag picks the runtime when an ingress is created', risk: 'medium',
+    why: 'It fails closed to the operator, but the flag is read before the transaction and a flag error is only logged.',
+    steps: [{ id: '1.1', title: 'The runtime is fixed at creation', rest: true,
+      text: `A new ingress is created with runtime gateway only when its organization has the private-network-gateway flag. Anything else, including a flag that cannot be read, stores NULL, which means the operator.`,
+      checks: [`A flag outage never produces gateway: the error is logged, and the result still has to equal EvaluationEnabled.`, `The default hostname, speakeasy, cannot collide across organizations.`, `The runtime really is immutable. MarkNetworkIngressRuntime exists at tailnetgateway/queries.sql:169. Is it called anywhere in this change?`],
+      blocks: [{ ex: 'flags' }, { ex: 'impl' }, { ex: 'deps' }],
+      tests: ['TestCreateChoosesTheRuntimeFromThePrivateNetworkGatewayFlag', 'TestCreateDefaultsHostnameToSpeakeasy'] }] },
+  { id: '2', title: 'The API makes hostname optional and exposes runtime', risk: 'medium',
+    why: 'It changes the contract clients see.',
+    steps: [{ id: '2.1', title: 'Four design lines, and what they generate', rest: true, gen: /^server\/gen\/|src\/sdk\/|^\.speakeasy\//,
+      text: `The goa design drops hostname from the create payload's required list and adds a runtime attribute to NetworkIngress. Everything else in this chapter is generated from those lines.`,
+      checks: [`The dashboard handles an omitted hostname. That change is PR #8381, not this one.`, `The runtime enum agrees with mv.networkIngressRuntime.`, `The admin SDK did not need regenerating.`],
+      blocks: [{ ex: 'design' }, { ex: 'openapi' }] }] },
+  { id: '3', title: 'One provider routes each ingress by its runtime', risk: 'high',
+    why: 'Every existing customer passes through this code. A routing bug would send operator ingresses to the gateway, or tear them down.',
+    steps: [
+      { id: '3.1', title: 'CompositeProvisioner routes by the runtime column', match: /tailnetgateway\/composite\.go$/,
+        text: `One registered tailscale provider now sends each ingress to the gateway or to the operator by its runtime column alone. A gateway row waits as pending when the gateway is not deployed. It never falls back to the operator.`,
+        checks: [`Observe sends non-gateway rows to the gateway when operator is nil (composite.go:68). Apply and Delete return errOperatorDisabled instead. Is that asymmetry intended?`, `Every executor path sets Runtime before calling the provider. The field is json:"-", so any other caller of ParseNetworkIngressResourceNames gets the operator.`],
+        blocks: [{ ex: 'composite', from: 19, to: 86 }],
+        tests: ['TestCompositeLeavesOperatorIngressesOnTheOperator', 'TestCompositeHostsGatewayIngressesWithoutTheOperator', 'TestCompositeHoldsGatewayIngressesUntilTheGatewayIsDeployed', 'TestCompositeWithoutOperatorIsPlainGateway'] },
+      { id: '3.2', title: 'Teardown can receive the decrypted credentials', match: /k8s\/network_ingress_provisioner\.go$/,
+        text: `Gateway teardown has to call the customer's Tailscale API, so a provider can now implement DeleteWithCredentials. The executor prefers it whenever the saved credentials decrypt.`,
+        checks: [`The operator provisioner does not implement the new interface, so its teardown path is unchanged.`, `errors.Is ordering: Forbidden must be matched before CredentialsRejected (network_ingress_metrics.go:197, reconcile.go:422).`],
+        blocks: [{ ex: 'k8siface' }, { ex: 'composite', from: 87, to: 104 }] },
+      { id: '3.3', title: 'Executor, metrics and wiring', rest: true,
+        text: `The executor passes the row's runtime to the provider and takes its reconcile locks from a pool of their own, so a provider query never waits on a connection a reconcile holds.`,
+        checks: [`The separate lock pool really prevents exhaustion: the executor uses lockDB and providers use db.`],
+        blocks: [{ ex: 'reconcile' }, { ex: 'metrics' }, { ex: 'runtimewire' }] },
+    ] },
+  { id: '4', title: "The gateway provisioner works on the customer's tailnet", risk: 'high',
+    why: 'It mints credentials on customer tailnets, and deletes devices and services there.',
+    steps: [
+      { id: '4.1', title: 'Nothing is minted before the key can be sealed', match: /tailnetgateway\/(provisioner|encryption)\.go$/,
+        text: `Apply defines the service, keeps one slot row per pod ordinal and mints a one-shot key for each unregistered slot. Before any of that it confirms the organization's key can seal, so no auth key is minted that cannot be stored.`,
+        checks: [`The seal check at provisioner.go:202 runs before every CreateAuthKey.`, `Teardown without credentials refuses to finish once the gateway has touched the tailnet.`],
+        blocks: [{ ex: 'provisioner' }, { ex: 'encryption' }] },
+      { id: '4.2', title: 'Tailscale API client and runtime config', rest: true,
+        text: `A wrapper over the official client mints single-use tagged auth keys, defines and deletes services, and deletes devices. It accepts only HTTPS outside loopback, and an in-memory fake mirrors its input checks.` },
+    ] },
+  { id: '5', title: 'Node state lives in Postgres, sealed per organization', risk: 'high',
+    why: 'It holds machine keys, node keys and TLS private keys.',
+    steps: [
+      { id: '5.1', title: 'WriteState seals every value and routes it by key', match: /tailnetgateway\/statestore\.go$/,
+        text: `Each (ingress, slot) node keeps its tsnet state in Postgres, sealed under the organization's key. The certificate, its key and the ACME account are stored once per connection and shared by every slot.`,
+        checks: [`sharedAcrossSlots treats any key ending in .crt or .key as connection-wide. Confirm tsnet has no per-node keys with those suffixes.`, `Every value is sealed under one column label. Is a ciphertext that is bound to the organization, but not to its ingress, slot or table, acceptable?`],
+        blocks: [{ ex: 'statestoreA' }, { ex: 'statestoreB' }] },
+      { id: '5.2', title: 'Queries and sqlc config', rest: true, gen: /tailnetgateway\/repo\/|testenv\/testrepo\//,
+        text: `259 lines of new queries drive the slot rows, node state and the certificate lease. Their generated Go is skipped. Open it from the shelf when a signature matters.` },
+    ] },
+  { id: '6', title: 'The gateway decides when to obtain and renew certificates', risk: 'high',
+    why: "Let's Encrypt allows a tailnet 50 new certificates a week. A loop here burns the customer's allowance, and an expired certificate is an outage.",
+    steps: [
+      { id: '6.1', title: 'decide and apply are pure functions', match: /tailnetgateway\/certificate\.go$/,
+        text: `The gateway, not tsnet, decides when to obtain and renew. One certState holds everything: decide picks the next step and apply records its outcome. Both are pure and covered by table tests.`,
+        checks: [`apply reads o.cert.Leaf after a successful renew. A nil certificate with a nil error from Renew would panic.`, `A CheckStore error is swallowed: apply only moves refreshAt.`, `Rate-limit and still-issuing failures do not increment failures (certificate.go:253).`],
+        blocks: [{ ex: 'certA' }, { ex: 'certB' }],
+        tests: ['TestDecide', 'TestApplyObtain', 'TestApplyCheckStore', 'TestApplyFetchWindow', 'TestApplyRenew', 'TestCertStatus'] },
+      { id: '6.2', title: 'Renewal windows and the written rationale', rest: true,
+        text: `Each slot reads the certificate's ARI renewal window, renews at a point derived from the serial number so every slot agrees, and falls back to two thirds of the lifetime. CERTIFICATES.md explains the limits behind it.` },
+    ] },
+  { id: '7', title: 'The daemon hosts slots and stamps identity', risk: 'high',
+    why: 'This is new request handling next to the internet, and it is where identity comes from.',
+    steps: [
+      { id: '7.1', title: 'Identity headers come only from WhoIs', match: /tailnetgateway\/(identity|gateway)\.go$/,
+        text: `The gateway terminates TLS itself and takes the peer address only from the PROXY protocol header. WhoIs on that peer is the single source of the identity headers the private listener trusts.`,
+        checks: [`Tagged and unknown peers are still proxied, without identity headers. Correctness then rests on the listener's identity_required setting.`, `PeerAddr trusts only the PROXY header, which proxyproto.REQUIRE enforces (tsnet_runtime.go:455).`],
+        blocks: [{ ex: 'identity' }, { ex: 'gatewayh' }] },
+      { id: '7.2', title: 'tsnet runtime, slot lifecycle and the command', rest: true,
+        text: `Every 15 seconds each pod hosts the slot equal to its ordinal for every enabled gateway ingress on its shard, heartbeats the slot row and wakes the reconciler when a host goes online or offline.` },
+    ] },
+  { id: '8', title: 'The private listener resolves the ingress from Host', risk: 'high',
+    why: 'This is the authorization boundary. A gateway pod token can claim any gateway-hosted organization by choosing Host.',
+    steps: [
+      { id: '8.1', title: 'A gateway token resolves its ingress per host', match: /netingress\/(attestation|middleware)\.go$/,
+        text: `When the attesting principal is the shared gateway service account, the ingress is resolved from the request host. The cache stays keyed by token, with one bounded entry per host that is re-read on the serving-state interval.`,
+        checks: [`A changed owner is caught by the ID mismatch on re-read, before the token expires.`, `storeHost evicts an arbitrary entry at 256 hosts, and unknown hosts are never cached.`],
+        blocks: [{ ex: 'attestA' }, { ex: 'attestB' }, { ex: 'middleware' }] },
+      { id: '8.2', title: 'The lookup fails closed unless exactly one row matches', match: /netingress\/(lookup\.go$|queries\.sql$|repo\/)/, gen: /netingress\/repo\//,
+        text: `The lookup only considers enabled gateway-runtime rows and fails closed unless exactly one owns the name. LIMIT 2 is what lets it tell one owner from several.`,
+        checks: [`len(rows) != 1 rejects both no owner and more than one.`],
+        blocks: [{ ex: 'lookup' }, { ex: 'sqlq' }],
+        tests: ['TestIngressLookupByDNSName', 'TestAttestationVerifierGatewayPrincipalResolvesByHost'] },
+      { id: '8.3', title: 'Listener wiring', rest: true,
+        text: `Two new settings name the gateway's namespace and service account. They must be set together.` },
+    ] },
+  { id: '9', title: 'What operators and MCP clients see', risk: 'low',
+    why: 'Wording, docs and a snapshot. Nothing here changes behaviour.',
+    steps: [{ id: '9.1', title: 'Next actions, docs and the tool catalogue', rest: true,
+      text: `Three new next_action values tell Platform MCP clients to approve the gateway in Tailscale, wait for the certificate, or restore the organization's encryption key. The catalogue snapshot shows the exact text an agent will read.` }] },
+  { id: 'M', title: 'Mechanical changes', risk: null, steps: [{ id: 'M', title: 'Mechanical changes', kind: 'mech', rest: true }] },
+];
+const MECH = [
+  { title: 'Dependency bumps', match: /go\.(mod|sum)$/, blocks: [{ ex: 'gomod' }],
+    text: 'tailscale.com raised shared minimums: k8s.io 0.37, OpenTelemetry 1.45 with semconv 1.43, and golang.org/x.' },
+  { title: 'The same 14 lines, three times', match: /otel\/handler_i/,
+    text: 'The OTel attribute transforms now handle MAP values. One edit, repeated for logs, metrics and spans.' },
+  { title: 'Edits that follow the dependency bumps', match: /o11y\/setup|runtime_kit_gke_volumes|attr\/conventions|\.golangci/,
+    text: 'semconv import versions, the SDK schema version for the resource, a new Mode field on a Kubernetes literal, attribute keys and one lint setting.' },
+  { title: 'A rename and a move', match: /tailscale_network_ingress_provisioner|flags_org_encryption/,
+    text: 'parseTailscaleCredentials is exported so the new package can call it, and the encryption flags move within their file.' },
+  { title: 'Call-site updates in tests', match: /_test\.go$/,
+    text: 'Verify gained a host argument, so its test doubles follow. Two other tests change by a line or two.' },
+];
+const OVERVIEW = { id: '0', title: 'Start here', kind: 'overview', files: [], lines: 0 };
+// Declaration outlines, from `grep -n '^(func|type) '` on the file at the merge commit.
+const OUTLINE = {
+  [T + 'certificate.go']: [[78, 'type certificateIssuer interface'], [84, 'type certificateSource interface'], [110, 'type certPhase int'], [128, 'type certState struct'], [155, 'type certAction int'], [170, 'type certOutcome struct'], [188, 'func decide'], [207, 'func apply'], [244, 'func serving'], [252, 'func failed'], [267, 'func certStatus'], [289, 'func replaces'], [301, 'type certificateTracker struct'], [332, 'func newCertificateTracker'], [347, 'func (t *certificateTracker) Poll'], [365, 'func (t *certificateTracker) Certificate'], [375, 'func (t *certificateTracker) ExpiresAt'], [388, 'func (t *certificateTracker) Await'], [413, 'func (t *certificateTracker) nextRequestAfter'], [420, 'func (t *certificateTracker) Close'], [429, 'func (t *certificateTracker) acquire'], [441, 'func (t *certificateTracker) release'], [449, 'func (t *certificateTracker) request'], [487, 'func (t *certificateTracker) run'], [505, 'func certificateOperation'], [519, 'func (t *certificateTracker) log'], [563, 'func isCertificateRateLimited'], [569, 'func isCertificateDomainPending'], [576, 'func nextCertificateRetry'], [601, 'func certificateFailureMessage']],
+  [T + 'statestore.go']: [[38, 'func sharedAcrossSlots'], [47, 'type PostgresStateStore struct'], [67, 'func NewPostgresStateStore'], [82, 'func (s *PostgresStateStore) ReadState'], [117, 'func (s *PostgresStateStore) WriteState'], [168, 'func (s *PostgresStateStore) ReadTLSCertAndKey'], [201, 'func (s *PostgresStateStore) WriteTLSCertAndKey'], [243, 'func (s *PostgresStateStore) Registered'], [265, 'func knownProfilesPresent'], [279, 'func (s *PostgresStateStore) Reset'], [309, 'func (s *PostgresStateStore) ClaimCertificateIssuance']],
+};
+
+let STEPS = [], SKIPPED = [], UNPLACED = [];
+function build() {
+  for (const f of FILES) { f.cls = classify(f.path); f.pl = place(f); f.ch = chapterOf(f.path); f.step = null; }
+  STEPS = [OVERVIEW];
+  for (const ch of CH) {
+    const mine = FILES.filter(f => f.pl.shown && f.ch === ch.id);
+    const isTest = f => f.cls === 'test' && ch.id !== 'M';
+    ch.files = mine;
+    for (const s of ch.steps) s.files = [];
+    for (const f of mine.filter(f => !isTest(f))) {
+      const s = ch.steps.find(s => s.match && s.match.test(f.path)) || ch.steps.find(s => s.rest) || ch.steps[ch.steps.length - 1];
+      s.files.push(f); f.step = s.id;
+    }
+    ch.all = ch.steps.slice();
+    const tests = mine.filter(isTest);
+    if (tests.length) {
+      const t = ch.testStep || (ch.testStep = { id: ch.id + '.T', title: 'Tests', kind: 'tests' });
+      t.files = tests; tests.forEach(f => { f.step = t.id; });
+      ch.all.push(t);
+    }
+    for (const s of ch.all) { s.ch = ch; s.lines = sum(s.files); }
+    ch.lines = sum(mine);
+    ch.all = ch.all.filter(s => s.files.length || s.blocks);
+    STEPS.push(...ch.all);
+  }
+  UNPLACED = FILES.filter(f => f.pl.shown && !f.step);
+  SKIPPED = FILES.filter(f => !f.pl.shown);
+}
+const stepById = id => STEPS.find(s => s.id === id);
+const visibleSteps = () => (S.keyOnly ? STEPS.filter(s => s.kind === 'overview' || s.blocks) : STEPS);
+const stepDone = s => (s.kind === 'overview' ? S.seen0 : s.files.length > 0 && s.files.every(f => S.viewed.has(f.path)));
+const shownSorted = () => FILES.filter(f => f.pl.shown).sort(byPath);
+function progress() {
+  const shown = FILES.filter(f => f.pl.shown), total = sum(shown), done = sum(shown.filter(f => S.viewed.has(f.path)));
+  return { total, done, pct: total ? Math.round(done / total * 100) : 0 };
+}
+
+// ---------------------------------------------------------------- navigation data
+// Real definitions, call sites and implementers, found with `git grep` at the merge commit.
+// The real panel asks gopls; this mockup answers from the table below.
+const r = (p, l, t, c) => ({ p, l, t, c });
+const NAV = {
+  onGateway: [{ kind: 'func', sig: 'func onGateway(runtime string) bool',
+    doc: 'onGateway reports whether the ingress is hosted by the tailnet gateway. The executor passes the runtime from the row it already holds: reading it here would take a second pooled connection while the executor holds one for its reconcile lock, and with as many reconciles in flight as the pool has connections every one of them would wait for a connection none releases.',
+    def: { p: T + 'composite.go', l: 83, c: 1 },
+    refs: [r(T + 'composite.go', 50, 'if !onGateway(desired.Runtime) {', 1), r(T + 'composite.go', 68, 'if onGateway(resources.Runtime) || c.operator == nil {', 1), r(T + 'composite.go', 94, 'if onGateway(resources.Runtime) {', 1)] }],
+  RuntimeGateway: [{ kind: 'const', sig: 'const RuntimeGateway = "gateway"',
+    doc: 'RuntimeGateway is the network_ingresses.runtime value for an ingress hosted by the tsnet tailnet gateway. Any other value, including NULL, means the Tailscale Kubernetes operator hosts it.',
+    def: { p: NW + 'impl.go', l: 47, c: 1 },
+    refs: [r(NW + 'impl.go', 118, 'return conv.ToPGText(RuntimeGateway)', 1), r(T + 'composite.go', 84, 'return runtime == networkingress.RuntimeGateway', 1)],
+    tests: [r(NW + 'impl_test.go', 252, 'require.Equal(t, networkingress.RuntimeGateway, row.Runtime.String)'), r(NW + 'reconcile_test.go', 573, '{name: "gateway connection", gateway: true, want: networkingress.RuntimeGateway},'), r(T + 'provisioner_test.go', 53, 'resources.Runtime = networkingress.RuntimeGateway')] }],
+  NetworkIngressCredentialedDeleter: [{ kind: 'interface', sig: 'type NetworkIngressCredentialedDeleter interface {\n\tDeleteWithCredentials(context.Context, NetworkIngressResourceNames, []byte) error\n}',
+    doc: "NetworkIngressCredentialedDeleter is implemented by providers whose teardown must call the customer's provider API, such as deleting tailnet devices. The executor prefers it over Delete whenever the saved credentials decrypt.",
+    def: { p: K + 'network_ingress_provisioner.go', l: 247, c: 1 },
+    refs: [r(K + 'network_ingress_metrics.go', 99, 'if deleter, ok := provisioner.(NetworkIngressCredentialedDeleter); ok {', 1), r(K + 'network_ingress_metrics.go', 109, 'deleter NetworkIngressCredentialedDeleter', 1), r(K + 'network_ingress_metrics.go', 112, 'var _ NetworkIngressCredentialedDeleter = (*observedCredentialedNetworkIngressProvisioner)(nil)', 1), r(NW + 'reconcile.go', 288, 'deleter, ok := provider.(k8s.NetworkIngressCredentialedDeleter)', 1), r(T + 'composite.go', 35, '_ k8s.NetworkIngressCredentialedDeleter = (*CompositeProvisioner)(nil)', 1), r(T + 'provisioner.go', 83, '_ k8s.NetworkIngressCredentialedDeleter = (*Provisioner)(nil)', 1)],
+    tests: [r(K + 'network_ingress_metrics_test.go', 203, '_, ok := plain.(NetworkIngressCredentialedDeleter)'), r(K + 'network_ingress_metrics_test.go', 208, 'deleter, ok := wrapped.(NetworkIngressCredentialedDeleter)')],
+    impls: [{ n: '*tailnetgateway.CompositeProvisioner', p: T + 'composite.go', l: 93, state: 'new' }, { n: '*tailnetgateway.Provisioner', p: T + 'provisioner.go', l: 485, state: 'new' }, { n: '*k8s.observedCredentialedNetworkIngressProvisioner', p: K + 'network_ingress_metrics.go', l: 114, state: 'new' }, { n: 'telemetryCredentialedProvisioner', p: K + 'network_ingress_metrics_test.go', l: 188, state: 'test' }, { n: 'credentialedProvider', p: NW + 'reconcile_test.go', l: 31, state: 'test' }],
+    implNote: 'TailscaleNetworkIngressProvisioner, the operator path, does not implement this interface.' }],
+  NetworkIngressProvisioner: [{ kind: 'interface', sig: 'type NetworkIngressProvisioner interface {\n\tApply(context.Context, NetworkIngressDesired) (NetworkIngressObservation, error)\n\tObserve(context.Context, NetworkIngressResourceNames) (NetworkIngressObservation, error)\n\tDelete(context.Context, NetworkIngressResourceNames) error\n}',
+    def: { p: K + 'network_ingress_provisioner.go', l: 236, c: 0 },
+    impls: [{ n: '*tailnetgateway.CompositeProvisioner', p: T + 'composite.go', l: 49, state: 'new' }, { n: '*tailnetgateway.Provisioner', p: T + 'provisioner.go', l: 173, state: 'new' }, { n: '*k8s.observedCredentialedNetworkIngressProvisioner', p: K + 'network_ingress_metrics.go', l: 107, state: 'new', note: 'through embedding' }, { n: '*k8s.TailscaleNetworkIngressProvisioner', p: K + 'tailscale_network_ingress_provisioner.go', l: 118, state: 'same', note: 'file changed for a rename only' }, { n: '*k8s.observedNetworkIngressProvisioner', p: K + 'network_ingress_metrics.go', l: 125, state: 'same' }, { n: 'fakeOperator', p: T + 'provisioner_test.go', l: 489, state: 'test' }, { n: 'telemetryNetworkIngressProvisioner', p: K + 'network_ingress_metrics_test.go', l: 28, state: 'test' }, { n: 'lifecycleProvider', p: NW + 'reconcile_test.go', l: 35, state: 'test' }, { n: 'historyIngressProvider', p: SI + 'background/network_ingress_history_setup_test.go', l: 53, state: 'outside' }] }],
+  SetIdentityHeaders: [{ kind: 'func', sig: 'func SetIdentityHeaders(headers http.Header, who *apitype.WhoIsResponse) IdentityKind',
+    doc: "SetIdentityHeaders replaces every Tailscale-owned header on the request with the identity resolved by WhoIs, so the private listener sees exactly the headers the Tailscale operator proxy used to inject. Tagged devices and unknown peers get no identity headers, which the listener's identity_required setting then rejects.",
+    def: { p: T + 'identity.go', l: 33, c: 1 },
+    refs: [r(T + 'gateway.go', 909, 'kind := SetIdentityHeaders(r.Header, who)', 1)],
+    tests: [30, 47, 61, 74, 88, 90].map(l => r(T + 'identity_test.go', l, 'tailnetgateway.SetIdentityHeaders(headers, ...)')) }],
+  DeleteTailscaleIdentityHeaders: [{ kind: 'func', sig: 'func DeleteTailscaleIdentityHeaders(headers http.Header)',
+    def: { p: NI + 'tailscale_identity.go', l: 66 },
+    refs: [r(T + 'identity.go', 34, 'netingress.DeleteTailscaleIdentityHeaders(headers)', 1), r(NI + 'middleware.go', 87, 'DeleteTailscaleIdentityHeaders(request.Header)', 0)] }],
+  ByDNSName: [{ kind: 'method', sig: 'func (AttestorIngressLookup) ByDNSName(context.Context, string) (Ingress, error)',
+    doc: 'Interface method. The production implementation says: ByDNSName resolves the gateway-hosted ingress serving host. Exactly one enabled gateway ingress may own a DNS name; anything else fails closed.',
+    def: { p: NI + 'attestation.go', l: 43, c: 1 },
+    refs: [r(NI + 'attestation.go', 275, 'ingress, err := v.lookup.ByDNSName(recheckCtx, canonical)', 1)],
+    tests: [r(NI + 'lookup_test.go', 167, 'ingress, err := lookup.ByDNSName(t.Context(), "Speakeasy.Example.ts.net")'), r(NI + 'lookup_test.go', 200, '_, err := lookup.ByDNSName(t.Context(), test.host)')],
+    impls: [{ n: '*netingress.IngressLookup', p: NI + 'lookup.go', l: 63, state: 'new' }, { n: 'fakeAttestorLookup', p: NI + 'attestation_test.go', l: 54, state: 'test' }] }],
+  GetActiveIngressesByDNSName: [{ kind: 'method', sig: 'func (ingressRepository) GetActiveIngressesByDNSName(context.Context, string) ([]repo.GetActiveIngressesByDNSNameRow, error)',
+    doc: 'Resolves the ingress a tailnet gateway pod is proxying for from the request Host. Only gateway-runtime ingresses are eligible; callers fail closed unless exactly one row matches.',
+    def: { p: NI + 'lookup.go', l: 32, c: 1 },
+    refs: [r(NI + 'lookup.go', 68, 'rows, err := l.repo.GetActiveIngressesByDNSName(ctx, canonical)', 1)],
+    impls: [{ n: '*repo.Queries', p: NI + 'repo/queries.sql.go', l: 85, state: 'gen', derived: { tool: 'sqlc', p: NI + 'queries.sql', l: 28 } }, { n: 'fakeIngressRepository', p: NI + 'lookup_test.go', l: 28, state: 'test' }] }],
+  CanonicalHost: [{ kind: 'func', sig: 'func CanonicalHost(raw string) (string, error)',
+    doc: 'CanonicalHost returns the lowercase hostname used for request routing. A syntactically valid port is discarded. Trailing dots and ambiguous Host forms are rejected rather than normalized so authorization and emitted URLs cannot disagree about the request authority.',
+    def: { p: SI + 'requestorigin/origin.go', l: 94 },
+    refs: [
+      r(NI + 'attestation.go', 263, 'canonical, err := requestorigin.CanonicalHost(host)', 1), r(NI + 'lookup.go', 64, 'canonical, err := requestorigin.CanonicalHost(host)', 1),
+      r(NI + 'lookup.go', 101, 'host, err := requestorigin.CanonicalHost(row.DnsName.String)', 0), r(NI + 'lookup.go', 115, 'host, err := requestorigin.CanonicalHost(row.DnsName.String)', 0), r(NI + 'middleware.go', 63, 'host, err := requestorigin.CanonicalHost(request.Host)', 0), r(CG + 'start.go', 248, 'if _, err := requestorigin.CanonicalHost(serverURL.Host); err != nil {', 0),
+      r(CG + 'flags_callback_origins.go', 82, 'host, err := requestorigin.CanonicalHost(parsed.Host)'), r(CG + 'flags_callback_origins.go', 86, 'serverHost, err := requestorigin.CanonicalHost(serverURL.Host)'),
+      r(SI + 'auth/orghostmove.go', 89, 'current, err := requestorigin.CanonicalHost(currentHost)'), r(SI + 'auth/orghostmove.go', 93, 'target, err := requestorigin.CanonicalHost(targetHost)'),
+      r(SI + 'customdomains/middleware.go', 40, 'host, err := requestorigin.CanonicalHost(raw)'), r(SI + 'customdomains/middleware.go', 62, 'platformHost, _ := requestorigin.CanonicalHost(serverURL.Host)'), r(SI + 'customdomains/middleware.go', 81, 'host, hostErr := requestorigin.CanonicalHost(r.Host)'),
+      r(SI + 'mcp/authentication_host.go', 84, 'host, err := requestorigin.CanonicalHost(parsed.Host)'), r(SI + 'mcp/authentication_host.go', 88, 'platformHost, err := requestorigin.CanonicalHost(serverURL.Host)'), r(SI + 'mcp/authentication_host.go', 145, 'host, err := requestorigin.CanonicalHost(r.Host)'),
+      r(SI + 'mcp/authnchallenge_federation.go', 204, 'host, err := requestorigin.CanonicalHost(r.Host)'), r(SI + 'mcp/authnchallenge_shared.go', 370, 'host, err := requestorigin.CanonicalHost(parsed.Host)'), r(SI + 'mcp/authnchallenge_shared.go', 508, 'serverHost, err := requestorigin.CanonicalHost(s.serverURL.Host)'),
+      r(SI + 'mcp/workload_token_target.go', 82, 'host, err := requestorigin.CanonicalHost(rawHost)'), r(NI + 'attestor.go', 146, 'host, err := requestorigin.CanonicalHost(value)'),
+      r(SI + 'orghost/orghost.go', 62, 'serverHost, _ = requestorigin.CanonicalHost(cfg.ServerURL.Host)'), r(SI + 'orghost/orghost.go', 178, 'host, err := requestorigin.CanonicalHost(raw)'), r(SI + 'orghost/orghost.go', 196, 'canonical, err := requestorigin.CanonicalHost(host)'),
+      r(SI + 'requestorigin/origin.go', 79, 'host, err = CanonicalHost(rawHost)')],
+    tests: [r(SI + 'requestorigin/origin_test.go', 36, 'got, err := CanonicalHost(tt.raw)')] }],
+  decide: [{ scope: /tailnetgateway\/cert/, kind: 'func', sig: 'func decide(st certState, now time.Time) certAction',
+    doc: 'decide is the step a node in st takes at now, or actionNone.',
+    def: { p: T + 'certificate.go', l: 188, c: 1 },
+    refs: [r(T + 'certificate.go', 352, 'if !t.attempting && decide(t.state, now) != actionNone && t.acquire() {', 1), r(T + 'certificate.go', 471, 'action := decide(st, now)', 1)],
+    tests: [r(T + 'certstate_internal_test.go', 69, 'require.Equal(t, tc.want, decide(tc.state, stateNow))'), r(T + 'certstate_internal_test.go', 83, 'require.Equal(t, actionFetchWindow, decide(st, stateNow), ...)'), r(T + 'certstate_internal_test.go', 156, 'require.Equal(t, actionFetchWindow, decide(st, stateNow), ...)'), r(T + 'certstate_internal_test.go', 163, 'require.Equal(t, actionNone, decide(st, stateNow), "and backs off")'), r(T + 'certstate_internal_test.go', 164, 'require.Equal(t, actionRenew, decide(st, st.retryAt), "then retries")')] }],
+  apply: [{ scope: /tailnetgateway\/cert/, kind: 'func', sig: 'func apply(st certState, o certOutcome, now time.Time, refreshIn time.Duration) certState',
+    doc: 'apply is the state after outcome at now. refreshIn is how long until the next store read, passed in so the jitter stays out of apply.',
+    def: { p: T + 'certificate.go', l: 207, c: 1 },
+    refs: [r(T + 'certificate.go', 479, 't.state = apply(t.state, outcome, t.now(), jittered(certificateRefreshInterval))', 1)],
+    tests: [79, 86, 91, 102, 107, 112, 117, 124, 136, 140].map(l => r(T + 'certstate_internal_test.go', l, 'apply(start, outcome(...), stateNow, testRefresh)')), testsMore: true }],
+  failed: [{ scope: /tailnetgateway\/cert/, kind: 'func', sig: 'func failed(st certState, err error, now time.Time) certState',
+    doc: 'failed records a failed obtain or renewal and when to retry.',
+    def: { p: T + 'certificate.go', l: 252, c: 1 },
+    refs: [r(T + 'certificate.go', 214, 'return failed(st, o.err, now)', 1), r(T + 'certificate.go', 235, 'return failed(st, o.err, now)', 1)] }],
+  serving: [{ scope: /tailnetgateway\/cert/, kind: 'func', sig: 'func serving(st certState, cert *tls.Certificate, now time.Time, refreshIn time.Duration) certState',
+    doc: 'serving holds cert with nothing failing; its window is asked for at once.',
+    def: { p: T + 'certificate.go', l: 244, c: 1 },
+    refs: [r(T + 'certificate.go', 216, 'return serving(st, o.cert, now, refreshIn)', 1), r(T + 'certificate.go', 219, 'return serving(st, o.cert, now, refreshIn)', 1), r(T + 'certificate.go', 237, 'return serving(st, o.cert, now, refreshIn)', 1)] }],
+  certState: [{ scope: /tailnetgateway\/cert/, kind: 'type', sig: 'type certState struct {\n\tphase certPhase\n\tcert *tls.Certificate\n\terr error\n\tfailures int\n\tretryAt, refreshAt, windowCheckAt, renewAt time.Time\n}',
+    doc: "certState is a node's certificate state. Every transition goes through apply, and every choice of what to do next through decide, both pure.",
+    def: { p: T + 'certificate.go', l: 128, c: 1 } }],
+  sharedAcrossSlots: [{ kind: 'func', sig: 'func sharedAcrossSlots(id ipn.StateKey) bool',
+    doc: 'sharedAcrossSlots reports whether a state key belongs to the whole connection. Every slot serves the same Tailscale Service name, so they share one TLS certificate and key (stored as "<domain>.crt" and "<domain>.key") and the ACME account that issues and renews it.',
+    def: { p: T + 'statestore.go', l: 38, c: 1 },
+    refs: [r(T + 'statestore.go', 89, 'if sharedAcrossSlots(id) {', 1), r(T + 'statestore.go', 122, 'shared := sharedAcrossSlots(id)', 1)] }],
+  nodeStateColumn: [{ kind: 'const', sig: 'const nodeStateColumn = "network_ingress_node_states.value_encrypted"',
+    doc: "Columns the gateway's ciphertexts are bound to.",
+    def: { p: T + 'encryption.go', l: 17, c: 1 },
+    refs: [r(T + 'statestore.go', 105, 'value, err := s.enc.Decrypt(ctx, nodeStateColumn, ciphertext)', 1), r(T + 'statestore.go', 140, 'ciphertext, err := s.enc.Encrypt(ctx, nodeStateColumn, bs)', 1), r(T + 'statestore.go', 182, 'value, err := s.enc.Decrypt(ctx, nodeStateColumn, row.ValueEncrypted)', 1), r(T + 'statestore.go', 205, 'certCiphertext, err := s.enc.Encrypt(ctx, nodeStateColumn, cert)', 1), r(T + 'statestore.go', 209, 'keyCiphertext, err := s.enc.Encrypt(ctx, nodeStateColumn, key)', 1), r(T + 'statestore.go', 255, 'raw, err := s.enc.Decrypt(ctx, nodeStateColumn, ciphertext)', 1), r(T + 'statestore.go', 311, 'marker, err := s.enc.Encrypt(ctx, nodeStateColumn, []byte("issuing:"+uuid.NewString()))', 1)],
+    tests: [r(T + 'provisioner_test.go', 621, '_, err = gatewayEncryptor(t, f.db, f.orgID).Decrypt(ctx, nodeStateColumn, ciphertext)'), r(T + 'statestore_test.go', 72, 'decrypted, err := gatewayEncryptor(t, db, orgID).Decrypt(ctx, nodeStateColumn, row)')] }],
+  EncryptionUseCase: [{ kind: 'const', sig: 'const EncryptionUseCase = orgencryption.UseCaseTailscaleGatewayState',
+    doc: 'EncryptionUseCase is the organization encryption use case every gateway secret is sealed under: node state and one-shot auth keys. Each value is also bound to its column, so one data key per organization serves both.',
+    def: { p: T + 'encryption.go', l: 13, c: 1 } }],
+  NewCompositeProvisioner: [{ kind: 'func', sig: 'func NewCompositeProvisioner(operator OperatorProvisioner, gateway *Provisioner, gatewayDeployed bool) (*CompositeProvisioner, error)',
+    doc: 'NewCompositeProvisioner builds the routing provider. operator may be nil once the operator is decommissioned. gatewayDeployed is false until the gateway pods run in this environment.',
+    def: { p: T + 'composite.go', l: 41, c: 1 },
+    refs: [r(CG + 'network_ingress_runtime.go', 69, 'composite, err := tailnetgateway.NewCompositeProvisioner(operatorProvider, gateway, ...)', 1)],
+    tests: [517, 542, 565, 585, 593].map(l => r(T + 'provisioner_test.go', l, 'tailnetgateway.NewCompositeProvisioner(...)')) }],
+  FlagPrivateNetworkGateway: [{ kind: 'const', sig: 'const FlagPrivateNetworkGateway Flag = "private-network-gateway"',
+    doc: "FlagPrivateNetworkGateway chooses which runtime hosts an organization's new private network connection: the tsnet tailnet gateway when enabled, the Tailscale Kubernetes operator otherwise. Fails closed to the operator. Existing connections keep the runtime they were created with.",
+    def: { p: SI + 'feature/flags.go', l: 35, c: 1 },
+    refs: [r(NW + 'impl.go', 111, 'evaluation, err := feature.EvaluateFlag(ctx, s.features, feature.FlagPrivateNetworkGateway, ...)', 1), r(CG + 'deps.go', 547, 'inmem.SetFlag(feature.FlagPrivateNetworkGateway, feature.AnyDistinctID, true)', 1)],
+    tests: [r(NW + 'impl_test.go', 230, 'flags.SetFlag(feature.FlagPrivateNetworkGateway, ti.orgID, true)'), r(NW + 'impl_test.go', 235, 'flags.SetFlag(feature.FlagPrivateNetworkGateway, ti.orgID, false)'), r(NW + 'reconcile_test.go', 580, 'flags.SetFlag(feature.FlagPrivateNetworkGateway, ti.orgID, tc.gateway)')] }],
+  newIngressRuntime: [{ kind: 'method', sig: 'func (s *Service) newIngressRuntime(ctx context.Context, authCtx *contextvalues.AuthContext) pgtype.Text',
+    doc: 'newIngressRuntime is the runtime a new ingress is created with: the tailnet gateway when the organization has the private-network-gateway flag, the operator (NULL) otherwise. It fails closed to the operator, the path every existing ingress already runs on, when the flag is unset or unavailable.',
+    def: { p: NW + 'impl.go', l: 107, c: 1 },
+    refs: [r(NW + 'impl.go', 226, 'runtime := s.newIngressRuntime(ctx, authCtx)', 1)] }],
+  Verify: [{ scope: /netingress\//, kind: 'method', sig: 'func (WorkloadVerifier) Verify(ctx context.Context, token, source, host string) (Ingress, error)',
+    sigChanged: true, doc: 'Interface method. This change adds the host argument.',
+    def: { p: NI + 'middleware.go', l: 18, c: 1 },
+    refs: [r(NI + 'middleware.go', 51, 'ingress, err := verifier.Verify(request.Context(), token, source, request.Host)', 1)],
+    tests: [r(NI + 'attestation_test.go', 98, 'about 30 calls between lines 98 and 505'), r(NI + 'telemetry_test.go', 67, 'verifier.Verify(...)'), r(NI + 'telemetry_test.go', 95, 'verifier.Verify(...)'), r(NI + 'telemetry_test.go', 98, 'verifier.Verify(...)')],
+    impls: [{ n: '*netingress.AttestationVerifier', p: NI + 'attestation.go', l: 142, state: 'changed' }, { n: 'fakeWorkloadVerifier', p: NI + 'middleware_test.go', l: 24, state: 'test' }, { n: 'staticWorkloadVerifier', p: NI + 'attestor_test.go', l: 27, state: 'test' }],
+    approx: [{ p: SI + 'usersessions/assertion/workload/reuse_test.go', l: 79, t: 'A different Verify. A search by name cannot tell them apart.' }] }],
+};
+const navFor = (name, path) => (NAV[name] || []).find(e => !e.scope || e.scope.test(path || '')) || null;
+function locInfo(p) {
+  const f = BYPATH.get(p);
+  return { f, inChange: !!f, shown: !!f && f.pl.shown, step: f && f.pl.shown ? f.step : null, gen: !!f && !!f.pl.gen };
+}
+function findLine(p, l) {
+  for (const ex of EXBYPATH[p] || []) {
+    const i = ex.lines.findIndex(x => x.n === l && x.t !== 'del');
+    if (i >= 0) return { ex, i };
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- syntax colouring
+const GO_KW = new Set('break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var'.split(' '));
+const GO_TY = new Set('string int int32 int64 uint8 byte bool error any uint float64 rune'.split(' '));
+const GO_LIT = new Set('nil true false iota'.split(' '));
+const SQL_KW = new Set('SELECT FROM WHERE AND OR LIMIT IS TRUE FALSE NOT NULL INSERT INTO VALUES UPDATE SET DELETE ON CONFLICT DO RETURNING ORDER BY AS'.split(' '));
+function tokenize(lang, text, st) {
+  const out = [];
+  const push = (cls, v, id) => {
+    if (!v) return;
+    const last = out[out.length - 1];
+    if (!id && last && last[0] === cls && !last[2]) last[1] += v; else out.push([cls, v, !!id]);
+  };
+  if (lang === 'go') {
+    let i = 0; const n = text.length;
+    if (st.raw) {
+      const j = text.indexOf('`');
+      if (j < 0) { push('s', text); return out; }
+      push('s', text.slice(0, j + 1)); i = j + 1; st.raw = false;
+    }
+    while (i < n) {
+      const c = text[i];
+      if (c === '/' && text[i + 1] === '/') { push('c', text.slice(i)); break; }
+      if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < n && text[j] !== c) j += text[j] === '\\' ? 2 : 1;
+        push('s', text.slice(i, Math.min(j + 1, n))); i = j + 1; continue;
+      }
+      if (c === '`') {
+        const j = text.indexOf('`', i + 1);
+        if (j < 0) { push('s', text.slice(i)); st.raw = true; break; }
+        push('s', text.slice(i, j + 1)); i = j + 1; continue;
+      }
+      if (c >= '0' && c <= '9') {
+        let j = i + 1;
+        while (j < n && /[\w.]/.test(text[j])) j++;
+        push('n', text.slice(i, j)); i = j; continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        let j = i + 1;
+        while (j < n && /\w/.test(text[j])) j++;
+        const w = text.slice(i, j);
+        const cls = GO_KW.has(w) || GO_TY.has(w) ? 'k' : GO_LIT.has(w) ? 'n' : text[j] === '(' ? 'f' : 'v';
+        push(cls, w, cls === 'f' || cls === 'v'); i = j; continue;
+      }
+      let j = i + 1;
+      while (j < n && !/[A-Za-z0-9_"'`\/]/.test(text[j])) j++;
+      push('p', text.slice(i, j)); i = j;
+    }
+    return out;
+  }
+  if (lang === 'sql') {
+    const nm = /^(\s*-- name: )(\w+)(.*)$/.exec(text);
+    if (nm) { push('c', nm[1]); push('f', nm[2], true); push('c', nm[3]); return out; }
+    const cm = /^(\s*)(--.*)$/.exec(text);
+    if (cm) { push('p', cm[1]); push('c', cm[2]); return out; }
+    const re = /('(?:[^']|'')*')|([@$]\w+)|([A-Za-z_]\w*)|(\d+)|([\s\S])/g; let x;
+    while ((x = re.exec(text))) {
+      if (x[1]) push('s', x[1]); else if (x[2]) push('n', x[2]);
+      else if (x[3]) push(SQL_KW.has(x[3]) ? 'k' : 'p', x[3]);
+      else if (x[4]) push('n', x[4]); else push('p', x[5]);
+    }
+    return out;
+  }
+  if (lang === 'yaml') {
+    const kv = /^(\s*(?:- )?)([A-Za-z_][\w-]*)(:)(.*)$/.exec(text);
+    if (kv) { push('p', kv[1]); push('n', kv[2]); push('p', kv[3]); push('s', kv[4]); return out; }
+    const li = /^(\s*- )(.*)$/.exec(text);
+    if (li) { push('p', li[1]); push('s', li[2]); return out; }
+  }
+  if (lang === 'gomod') {
+    const m = /^(\s*\S+\s+)(v\S+)(.*)$/.exec(text);
+    if (m) { push('p', m[1]); push('n', m[2]); push('c', m[3]); return out; }
+  }
+  push('p', text);
+  return out;
+}
+
+// ---------------------------------------------------------------- code rendering
+function noteEl(d) {
+  return h('div.note', null,
+    h('div.note-h', { text: 'Your draft comment' }),
+    h('div', { text: d.body }),
+    h('button.link', { text: 'Remove', onclick: e => { S.drafts.splice(S.drafts.indexOf(d), 1); e.target.closest('.note').remove(); renderHead(); } }));
+}
+function codeEl(ex, lines, opt = {}) {
+  const el = h('div.code' + (ex.mode === 'new' ? '.is-new' : ''), { data: { path: ex.path, ex: ex.id } });
+  const st = { raw: false };
+  for (const ln of lines) {
+    if (ln.t === 'hunk') { st.raw = false; el.append(h('div.ln.hunk', null, h('span.gut'), h('span.mk'), h('span.src', { text: ln.text }))); continue; }
+    const src = h('span.src');
+    for (const [cls, v, isId] of tokenize(ex.lang, ln.text, st)) {
+      if (isId && navFor(v, ex.path)) src.append(h('span.sym.t-' + cls, { data: { sym: v }, tabindex: '0', role: 'button', text: v }));
+      else if (cls === 'p' || cls === 'v') src.append(v);
+      else src.append(h('span.t-' + cls, { text: v }));
+    }
+    const old = ln.t === 'del', no = old ? ln.o : ln.n;
+    el.append(h('div.ln.' + ln.t + (!old && opt.mark === ln.n ? '.mark' : ''), { data: old ? { o: no } : { n: no } },
+      h('span.gut', { text: String(no) }),
+      h('span.mk', { text: ln.t === 'add' ? '+' : old ? '−' : '' }),
+      src,
+      opt.plain ? null : h('button.cbtn', { title: 'Comment on this line', 'aria-label': 'Comment on line ' + no, text: '+' })));
+    if (!opt.plain) for (const d of S.drafts) if (d.path === ex.path && d.line === no && d.side === (old ? 'old' : 'new')) el.append(noteEl(d));
+  }
+  return el;
+}
+function startComment(row) {
+  const nx = row.nextElementSibling;
+  if (nx && nx.classList.contains('composer')) return void nx.querySelector('textarea').focus();
+  const code = row.closest('.code'), side = row.classList.contains('del') ? 'old' : 'new';
+  const line = +(side === 'old' ? row.dataset.o : row.dataset.n);
+  const ta = h('textarea', { rows: '3', placeholder: 'Say what should change, or ask a question', 'aria-label': 'Comment' });
+  const box = h('div.composer', null, ta, h('div.crow', null,
+    h('button.btn.pri', { text: 'Add to review', onclick: () => {
+      const body = ta.value.trim();
+      if (!body) return void ta.focus();
+      const d = { path: code.dataset.path, line, side, body, text: row.querySelector('.src').textContent.trim() };
+      S.drafts.push(d); box.replaceWith(noteEl(d)); renderHead();
+    } }),
+    h('button.btn', { text: 'Cancel', onclick: () => box.remove() })));
+  row.after(box); ta.focus();
+}
+function viewedToggle(f) {
+  const on = S.viewed.has(f.path);
+  return h('button.vw' + (on ? '.on' : ''), { 'aria-pressed': String(on), onclick: () => toggleViewed([f.path]), text: on ? 'Viewed' : 'Mark viewed' });
+}
+function fileHead(f, extra) {
+  return h('div.fb-h', null,
+    h('span.path', { title: f.path }, h('span.dir', { text: dirOf(f.path) }), h('b', { text: base(f.path) })),
+    f.st === 'A' ? h('span.tag', { text: 'new file' }) : null,
+    f.pl.gen ? h('span.tag.gen', { title: why(f), text: f.pl.pinned ? 'generated, shown by rule' : 'generated' }) : null,
+    f.cls === 'test' ? h('span.tag', { text: 'test' }) : null,
+    h('span.sp'),
+    h('span.mono.stat-a', { text: '+' + fmt(f.add) }), f.del ? h('span.mono.stat-d', { text: '−' + fmt(f.del) }) : null,
+    extra, viewedToggle(f));
+}
+function gapRow(ex, a, b) {
+  const btn = h('button.gap', { text: `Show ${b - a + 1} more lines (${a} to ${b})` });
+  btn.addEventListener('click', () => btn.replaceWith(codeEl(ex, ex.lines.filter(l => l.n >= a && l.n <= b))));
+  return btn;
+}
+function restOutline(f, decl, shown) {
+  const inShown = l => shown.some(([a, b]) => l >= a && l <= b);
+  const rows = decl.map(([l, label], i) => ({ l, label, end: (decl[i + 1] ? decl[i + 1][0] : f.add + 1) - 1 })).filter(d => !inShown(d.l));
+  if (!rows.length) return null;
+  const box = h('details.rest', null, h('summary', { text: `${rows.length} more declarations in this file` }));
+  for (const d of rows) box.append(h('button.decl', { onclick: () => toast(`${base(f.path)} lines ${d.l} to ${d.end} are not loaded in this mockup. The real panel opens the declaration in place.`) }, h('span', { text: d.label }), h('span.rng', { text: `${d.l} to ${d.end}` })));
+  return box;
+}
+function fileBlock(f, specs, extra) {
+  const el = h('section.fb', { data: { path: f.path } });
+  el.append(fileHead(f, extra));
+  const shown = [];
+  let prev = null;
+  for (const sp of specs) {
+    const ex = EX[sp.ex];
+    if (!ex) continue;
+    const lines = sp.from ? ex.lines.filter(l => l.n >= sp.from && l.n <= sp.to) : ex.lines;
+    const ns = lines.filter(l => l.n).map(l => l.n);
+    if (ns.length) shown.push([Math.min(...ns), Math.max(...ns)]);
+    if (prev && prev.sp.ex === sp.ex && sp.from && prev.sp.to + 1 < sp.from) el.append(gapRow(ex, prev.sp.to + 1, sp.from - 1));
+    else if (prev && prev.ex.mode !== 'diff' && ex.mode !== 'diff' && prev.ex !== ex) el.append(h('div.more', { text: `Lines ${prev.ex.start + prev.ex.lines.length} to ${ex.start - 1} are not loaded in this mockup.` }));
+    el.append(codeEl(ex, lines));
+    if (ex.cut) el.append(h('div.more', { text: 'This hunk continues. The mockup loads only its first part.' }));
+    prev = { sp, ex };
+  }
+  if (!specs.length) el.append(h('div.more', { text: 'This diff is not loaded in the mockup. The real panel loads every hunk on demand.' }));
+  const decl = OUTLINE[f.path];
+  if (decl) { const ro = restOutline(f, decl, shown); if (ro) el.append(ro); }
+  return el;
+}
+const fileRow = f => h('div.frow', null,
+  h('span.path', { title: f.path }, h('span.dir', { text: dirOf(f.path) }), h('b', { text: base(f.path) })),
+  f.st === 'A' ? h('span.tag', { text: 'new file' }) : null,
+  f.pl.gen ? h('span.tag.gen', { title: why(f), text: f.pl.pinned ? 'generated, shown by rule' : 'generated' }) : null,
+  h('span.sp'), h('span.mono.stat-a', { text: '+' + fmt(f.add) }), f.del ? h('span.mono.stat-d', { text: '−' + fmt(f.del) }) : null,
+  EXBYPATH[f.path] ? h('button.link', { text: 'Open', onclick: () => goFile(f.path) }) : null, viewedToggle(f));
+
+// ---------------------------------------------------------------- header
+function strip() {
+  const el = h('div.strip', { role: 'group', 'aria-label': 'Map of the change, sized by changed lines' });
+  let cur = null;
+  if (S.mode === 'guided') { const s = stepById(S.step); cur = s && s.ch ? s.ch.id : null; } else { const f = BYPATH.get(S.file); cur = f ? f.ch : null; }
+  const all = sum(FILES);
+  for (const ch of CH) {
+    if (!ch.lines || !ch.all.length) continue;
+    const done = sum(ch.files.filter(f => S.viewed.has(f.path))), share = ch.lines / all;
+    el.append(h('button' + (cur === ch.id ? '.cur' : ''), {
+      style: `flex-grow:${ch.lines}`,
+      title: `${ch.id === 'M' ? '' : 'Chapter ' + ch.id + '. '}${ch.title}. ${fmt(ch.lines)} changed lines, ${Math.round(done / ch.lines * 100)}% viewed.`,
+      onclick: () => (S.mode === 'classic' ? goFile(ch.files.slice().sort(byPath)[0].path) : goStep(ch.all[0].id)) },
+      h('span.fill', { style: `width:${done / ch.lines * 100}%` }),
+      ch.risk ? h('span.risk.' + ch.risk) : null,
+      share < 0.012 ? null : h('span.lbl', { text: ch.id !== 'M' ? ch.id : share > 0.06 ? 'Mechanical' : 'M' })));
+  }
+  if (SKIPPED.length) el.append(h('button.skip', { style: `flex-grow:${sum(SKIPPED)}`, title: `${nFiles(SKIPPED.length)} skipped by rules. Open the rules.`, onclick: openRules }, h('span.lbl', { text: 'Skipped' })));
+  return el;
+}
+function renderHead() {
+  const p = progress();
+  const tot = FILES.reduce((a, f) => ({ add: a.add + f.add, del: a.del + f.del }), { add: 0, del: 0 });
+  $('.head').replaceChildren(
+    h('div.head-top', null,
+      h('div', null,
+        h('h1.ttl', { text: PR.title }),
+        h('div.meta', null,
+          h('span', null, h('b', { text: '#' + PR.num }), ' ', h('span.mono', { text: PR.head }), ' into ', h('span.mono', { text: PR.into })),
+          h('span', { text: FILES.length + ' files' }), h('span.mono.stat-a', { text: '+' + fmt(tot.add) }), h('span.mono.stat-d', { text: '−' + fmt(tot.del) }), h('span', { text: PR.commits + ' commits' }))),
+      h('div.acts', null,
+        h('div.seg', { role: 'group', 'aria-label': 'Review mode' },
+          h('button' + (S.mode === 'guided' ? '.on' : ''), { 'aria-pressed': String(S.mode === 'guided'), onclick: () => setMode('guided'), text: 'Guided' }),
+          h('button' + (S.mode === 'classic' ? '.on' : ''), { 'aria-pressed': String(S.mode === 'classic'), onclick: () => setMode('classic'), text: 'Classic' })),
+        h('button.btn.lsp.' + S.lsp, { onclick: toggleLsp, title: 'Language server status. Click to simulate a cold start.' }, h('span.dot'), S.lsp === 'ready' ? 'gopls ready' : 'gopls indexing'),
+        h('button.btn', { onclick: openRules }, 'Rules', h('span.count', { title: 'Files skipped by rules', text: String(SKIPPED.length) })),
+        h('button.btn', { onclick: openDrafts }, 'Comments', h('span.count', { text: String(S.drafts.length) })),
+        h('button.btn.pri', { onclick: openFinish, text: 'Finish review' }))),
+    strip(),
+    h('div.strip-cap', null,
+      h('span', { text: `${p.pct}% viewed: ${fmt(p.done)} of ${fmt(p.total)} changed lines` }),
+      h('span', { text: `${nFiles(SKIPPED.length)} skipped by rules (${fmt(sum(SKIPPED))} lines), not counted` })),
+    h('div.journey', { hidden: true }));
+  renderJourney();
+}
+
+// ---------------------------------------------------------------- left pane
+function stepBtn(s) {
+  return h('button.st' + (S.step === s.id ? '.cur' : '') + (stepDone(s) ? '.done' : ''), { 'aria-current': S.step === s.id ? 'step' : null, onclick: () => goStep(s.id) },
+    s.kind || !s.id.includes('.') ? null : h('span.sid', { text: s.id + '  ' }), s.title);
+}
+function guideOutline() {
+  const out = [h('div.lhead', null, h('div.lt', { text: 'Guide' }),
+    h('label.sw', null, h('input', { type: 'checkbox', checked: S.keyOnly, onchange: e => { S.keyOnly = e.target.checked; if (!visibleSteps().some(s => s.id === S.step)) S.step = '0'; render(); } }), 'Key changes only'))];
+  out.push(h('p.lnote', { text: 'Drafted by an agent, then checked against the diff. ' + (UNPLACED.length ? `${UNPLACED.length} files are not placed yet.` : 'Every changed line sits in a step, a mechanical group or the skipped shelf.') }));
+  const top = h('div.steps'); top.append(stepBtn(OVERVIEW)); out.push(top);
+  for (const ch of CH) {
+    const steps = visibleSteps().filter(s => s.ch === ch);
+    if (!steps.length) continue;
+    if (ch.id === 'M') { out.push(h('button.ch' + (S.step === 'M' ? '.cur' : ''), { onclick: () => goStep('M') }, h('span.num'), h('span.nm', { text: ch.title }), h('span.lc', { text: fmt(ch.lines) }))); continue; }
+    out.push(h('button.ch', { onclick: () => goStep(steps[0].id) }, h('span.num', { text: ch.id }), h('span.nm', null, h('span.risk-dot.' + ch.risk, { title: ch.risk + ' risk' }), ch.title), h('span.lc', { title: 'Changed lines', text: fmt(ch.lines) })));
+    const box = h('div.steps'); steps.forEach(s => box.append(stepBtn(s))); out.push(box);
+  }
+  if (UNPLACED.length) {
+    out.push(h('div.ch', null, h('span.num'), h('span.nm', { text: 'Not placed by the guide' }), h('span.lc', { text: fmt(sum(UNPLACED)) })));
+    UNPLACED.forEach(f => out.push(h('button.frow2', { onclick: () => goFile(f.path) }, h('span.stt.' + f.st, { text: f.st }), h('span.fn', { text: base(f.path) }), h('span'))));
+  }
+  return out;
+}
+function fileList() {
+  const out = [h('div.lhead', null, h('div.lt', { text: 'Files' }),
+    h('label.sw', null, h('input', { type: 'checkbox', checked: S.unviewedOnly, onchange: e => { S.unviewedOnly = e.target.checked; renderLeft(); } }), 'Unviewed only'))];
+  let files = shownSorted();
+  if (S.unviewedOnly) files = files.filter(f => !S.viewed.has(f.path) || f.path === S.file);
+  let dir = null;
+  for (const f of files) {
+    const d = dirOf(f.path) || '(repository root)';
+    if (d !== dir) { dir = d; out.push(h('div.dir-h', { title: d, text: d })); }
+    out.push(h('button.frow2' + (S.file === f.path ? '.cur' : '') + (S.viewed.has(f.path) ? '.done' : ''), { data: { file: f.path }, title: f.path, onclick: () => goFile(f.path) },
+      h('span.stt.' + f.st, { text: f.st }), h('span.fn', { text: base(f.path) }),
+      h('span.mono.fs', null, h('span.stat-a', { text: '+' + f.add }), f.del ? h('span.stat-d', { text: ' −' + f.del }) : null)));
+  }
+  return out;
+}
+function shelf() {
+  const el = h('div.shelf');
+  el.append(h('button.shelf-h', { 'aria-expanded': String(S.shelfOpen), onclick: () => { S.shelfOpen = !S.shelfOpen; renderLeft(); } },
+    h('span.lt', { text: (S.shelfOpen ? '▾ ' : '▸ ') + 'Skipped by rules' }), h('span.lc', { text: `${nFiles(SKIPPED.length)}, ${fmt(sum(SKIPPED))} lines` })));
+  if (!S.shelfOpen) return el;
+  const groups = new Map();
+  for (const f of SKIPPED.slice().sort(byPath)) { const k = why(f); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(f); }
+  for (const [k, fs] of groups) {
+    el.append(h('div.sk-g', { text: k }));
+    for (const f of fs) {
+      const cause = causeOf(f.path);
+      el.append(h('div.sk', null,
+        h('div.sk-top', null, h('span.fn', { title: f.path, text: shortPath(f.path) }), h('span.sp'), h('span.mono.fs', null, h('span.stat-a', { text: '+' + f.add }), f.del ? h('span.stat-d', { text: ' −' + f.del }) : null)),
+        h('div.sk-a', null,
+          cause ? h('button.link', { title: 'Open the hand-written change that produced this file', onclick: () => goStep(cause.step), text: 'from ' + cause.label }) : null,
+          EXBYPATH[f.path] ? h('button.link', { onclick: () => openPeek(f), text: 'Peek' }) : null,
+          h('button.link', { onclick: () => { S.once.add(f.path); build(); render(); toast(`${base(f.path)} is shown for this review only. It now counts toward progress.`); }, text: 'Show once' }))));
+    }
+  }
+  el.append(h('div.sk', null, h('button.btn.sm', { onclick: openRules, text: 'Edit rules' })));
+  return el;
+}
+function renderLeft() {
+  const left = $('.left'), y = left.scrollTop;
+  left.replaceChildren(...(S.mode === 'guided' ? guideOutline() : fileList()), shelf());
+  left.scrollTop = y;
+}
+
+// ---------------------------------------------------------------- main pane
+function checksBox(s) {
+  const box = h('div.checks', null, h('h3', { text: 'Check before you move on' }));
+  s.checks.forEach((c, i) => {
+    const key = s.id + ':' + i;
+    box.append(h('label', null, h('input', { type: 'checkbox', checked: S.checks.has(key), onchange: e => { e.target.checked ? S.checks.add(key) : S.checks.delete(key); } }), h('span', { text: c })));
+  });
+  return box;
+}
+function footer() {
+  return h('div.foot', null,
+    h('button.btn', { onclick: () => next(-1), text: 'Previous' }),
+    h('button.btn.pri', { onclick: () => markCurrent(true), text: S.mode === 'classic' ? 'Mark file viewed and continue' : 'Mark step viewed and continue' }),
+    h('button.btn', { onclick: () => next(1), text: 'Next' }),
+    h('span.muted', { text: 'j and k move, v marks, t switches view' }));
+}
+function groupBlocks(blocks) {
+  const m = new Map();
+  for (const b of blocks) { const ex = EX[b.ex]; if (!ex) continue; if (!m.has(ex.path)) m.set(ex.path, []); m.get(ex.path).push(b); }
+  return m;
+}
+function stepView(s) {
+  const ch = s.ch, out = [];
+  out.push(h('div.crumb', { text: `Chapter ${ch.id} of ${CH.length - 1}. ${ch.title}` }));
+  if (s.kind === 'tests') {
+    out.push(h('h2.step-h', { text: 'Tests for chapter ' + ch.id }));
+    out.push(h('p.lede', { text: `${s.files.length === 1 ? '1 test file' : s.files.length + ' test files'}, ${fmt(s.lines)} changed lines. They sit after the code they prove, not in a pile at the end of the review.` }));
+    s.files.forEach(f => out.push(fileRow(f)));
+    out.push(footer());
+    return out;
+  }
+  out.push(h('h2.step-h', { text: `${s.id}  ${s.title}` }));
+  if (s.text) out.push(h('p.lede', { text: s.text }));
+  if (s === ch.steps[0]) out.push(h('p.riskline', null, h('span.tag.' + ch.risk, { text: ch.risk + ' risk' }), h('span', { text: ch.why })));
+  if (s.checks) out.push(checksBox(s));
+  const done = new Set();
+  if (s.blocks) for (const [path, specs] of groupBlocks(s.blocks)) {
+    const f = BYPATH.get(path);
+    done.add(path);
+    if (!f.pl.shown) { out.push(h('div.frow', null, h('span.path', null, h('b', { text: base(path) })), h('span.tag.gen', { text: 'skipped' }), h('span.muted', { text: why(f) }), h('span.sp'), h('button.link', { onclick: () => openPeek(f), text: 'Peek' }))); continue; }
+    out.push(fileBlock(f, specs, f.step !== s.id ? h('button.link', { onclick: () => goStep(f.step), text: 'counted in step ' + f.step }) : null));
+  }
+  const others = s.files.filter(f => !done.has(f.path));
+  if (others.length) { out.push(h('h3.sub', { text: done.size ? 'Also in this step' : 'Files in this step' })); others.forEach(f => out.push(fileRow(f))); }
+  if (s.gen) {
+    const g = SKIPPED.filter(f => s.gen.test(f.path));
+    if (g.length) out.push(h('p.tests', null, `Generated from this step and skipped: ${nFiles(g.length)}, ${fmt(sum(g))} lines. `, h('button.link', { onclick: () => { S.shelfOpen = true; renderLeft(); $('.shelf').scrollIntoView({ block: 'nearest' }); }, text: 'Show them in the shelf' })));
+  }
+  if (s.tests) {
+    const p = h('p.tests', null, 'Tests that pin this down: ');
+    s.tests.forEach((t, i) => { if (i) p.append(' '); p.append(h('code', { text: t })); });
+    if (ch.testStep && ch.testStep.files.length) p.append(' ', h('button.link', { onclick: () => goStep(ch.testStep.id), text: `All tests for chapter ${ch.id}` }));
+    out.push(p);
+  }
+  out.push(footer());
+  return out;
+}
+function mechView(s) {
+  const out = [h('div.crumb', { text: 'After the chapters' }), h('h2.step-h', { text: 'Mechanical changes' }),
+    h('p.lede', { text: `${s.files.length} files, ${fmt(s.lines)} changed lines, grouped so one look covers each kind. They still count toward progress.` })];
+  const left = new Set(s.files);
+  for (const g of MECH) {
+    const fs = s.files.filter(f => left.has(f) && g.match.test(f.path));
+    if (!fs.length) continue;
+    fs.forEach(f => left.delete(f));
+    const box = h('section.mech', null, h('h3', { text: g.title }), h('p', { text: g.text }));
+    for (const f of fs) { const specs = (g.blocks || []).filter(b => EX[b.ex] && EX[b.ex].path === f.path); box.append(specs.length ? fileBlock(f, specs) : fileRow(f)); }
+    out.push(box);
+  }
+  if (left.size) { const box = h('section.mech', null, h('h3', { text: 'Other small edits' })); left.forEach(f => box.append(fileRow(f))); out.push(box); }
+  out.push(footer());
+  return out;
+}
+function overviewView() {
+  const shown = FILES.filter(f => f.pl.shown);
+  const part = [
+    ['c-src', 'Hand-written source', shown.filter(f => f.cls === 'source' && !f.pl.gen)],
+    ['c-test', 'Tests', shown.filter(f => f.cls === 'test' && !f.pl.gen)],
+    ['c-oth', 'SQL, docs, config and manifests', shown.filter(f => !['source', 'test'].includes(f.cls) && !f.pl.gen)],
+    ['c-gen', 'Generated, shown by a rule', shown.filter(f => f.pl.gen)],
+    ['c-skip', 'Skipped by rules', SKIPPED],
+  ];
+  const comp = h('div.comp', { role: 'img', 'aria-label': 'What the change is made of' });
+  const legend = h('div.legend');
+  for (const [cls, label, fs] of part) {
+    if (!fs.length) continue;
+    comp.append(h('span.' + cls, { style: `flex-grow:${sum(fs)}`, title: `${label}: ${fmt(sum(fs))} lines` }));
+    legend.append(h('span', null, h('i.' + cls), `${label}: ${nFiles(fs.length)}, ${fmt(sum(fs))} lines`));
+  }
+  const route = h('div.route');
+  for (const ch of CH) {
+    if (ch.id === 'M' || !ch.all.length) continue;
+    route.append(h('button', { onclick: () => goStep(ch.all[0].id) }, h('span.muted', { text: ch.id }), h('span', { text: ch.title }), h('span.tag.' + ch.risk, { text: ch.risk + ' risk' }), h('span.lc', { text: fmt(ch.lines) + ' lines' })));
+  }
+  return [
+    h('div.crumb', { text: 'Guided review' }),
+    h('h2.step-h', { text: 'Start here' }),
+    h('p.lede', { text: 'All backend changes for hosting private network ingresses on a tsnet tailnet gateway instead of the Tailscale Kubernetes operator. One unprivileged StatefulSet now hosts every customer. Each ingress is routed by its runtime column alone, so existing customers stay on the operator.' }),
+    h('h3.sub', { text: 'What this change is made of' }), comp, legend,
+    h('div.hint', null, h('b', { text: 'Names with a dotted underline are live. ' }), 'Hover one for its signature and doc comment. Click it and a new pane opens to the right with the definition, every reference and every implementer, split into what this change touched and what it left alone. Each lookup from there opens another pane, so your trail stays laid out left to right.'),
+    h('h3.sub', { text: 'The route, foundations first' }), route,
+    h('div.foot', null, h('button.btn.pri', { onclick: () => { S.seen0 = true; next(1); }, text: 'Start with chapter 1' }), h('button.btn', { onclick: () => setMode('classic'), text: 'Read file by file instead' })),
+  ];
+}
+function classicView() {
+  const shown = shownSorted();
+  let f = BYPATH.get(S.file);
+  if (!f || !f.pl.shown) { f = shown[0]; S.file = f.path; }
+  const i = shown.indexOf(f), exs = EXBYPATH[f.path] || [];
+  const link = f.step ? h('button.link', { onclick: () => setMode('guided'), text: f.step === 'M' ? 'In the guide: mechanical' : 'In the guide: step ' + f.step.replace('.T', ' tests') }) : null;
+  return [h('div.crumb', { text: `File ${i + 1} of ${shown.length}, in path order` }), fileBlock(f, exs.map(ex => ({ ex: ex.id })), link), footer()];
+}
+function renderMain() {
+  const main = $('.main');
+  if (S.mode === 'classic') return void main.replaceChildren(...classicView());
+  const s = stepById(S.step) || OVERVIEW;
+  main.replaceChildren(...(s.kind === 'overview' ? overviewView() : s.kind === 'mech' ? mechView(s) : stepView(s)));
+}
+
+// ---------------------------------------------------------------- side trips: a strip of panes
+// Every lookup opens a new pane to the right of the pane it came from. Nothing already open is resized:
+// the strip slides instead. A trail belongs to the step (or file) it started from, and comes back with it.
+const STATE_TAG = { new: ['good', 'new in this change'], changed: ['good', 'changed in this change'], same: ['', 'untouched'], test: ['', 'test double'], gen: ['gen', 'generated'], outside: ['warn', 'outside this change'] };
+const SIZES = [[1, 'Half'], [4 / 3, 'Two thirds'], [2, 'Full']];
+const sizeName = k => (SIZES.find(s => Math.abs(s[0] - k) < 0.01) || SIZES[0])[1];
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let instant = true;
+const homeKey = () => (S.mode === 'classic' ? 'file:' + S.file : 'step:' + S.step);
+const trips = () => S.trips[homeKey()] || (S.trips[homeKey()] = []);
+const paneEls = new Map();
+const paneEl = id => (id === 'home' ? $('.p-home') : id === 'out' ? $('.p-out') : paneEls.get(id));
+const tripLabel = t => (t.kind === 'sym' ? t.name : `${base(t.p)}:${t.l}`);
+const stepName = id => (id === '0' ? 'Start' : id === 'M' ? 'Mechanical' : 'Step ' + String(id).replace('.T', ' tests'));
+const homeLabel = () => (S.mode === 'classic' ? base(S.file || '') : stepName(S.step));
+
+function whereTags(p, c) {
+  const info = locInfo(p), tags = [];
+  if (!info.inChange) tags.push(h('span.tag', { text: 'unchanged file' }));
+  else if (!info.shown) tags.push(h('span.tag.gen', { text: 'generated, skipped' }));
+  else if (c === 0) tags.push(h('span.tag', { text: 'changed file, this line untouched' }));
+  else if (info.step) tags.push(h('span.tag.good', { text: stepName(info.step).toLowerCase() }));
+  return tags;
+}
+function preview(p, l, before = 5, after = 12) {
+  const hit = findLine(p, l);
+  if (!hit) return null;
+  const a = Math.max(0, hit.i - before), b = Math.min(hit.ex.lines.length, hit.i + after + 1);
+  return h('div.pv', null, codeEl(hit.ex, hit.ex.lines.slice(a, b), { mark: l, plain: true }));
+}
+// Move your place in the review to a location. Side trips never do this on their own.
+function go(p, l) {
+  const info = locInfo(p);
+  if (!info.inChange) return void toast(`${shortPath(p)} is not part of this change, so it has no place in the review.`);
+  if (!info.shown) return void openPeek(info.f);
+  if (S.mode === 'classic') goFile(p, { flash: l }); else goStep(info.step, { flash: { p, l } });
+}
+function reviewButton(p, l) {
+  const info = locInfo(p);
+  if (!info.shown || !info.step) return null;
+  const here = S.mode === 'guided' ? info.step === S.step : p === S.file;
+  return h('button.btn.sm', { onclick: () => { if (here) { setFocus('home'); flash(p, l); } else go(p, l); },
+    text: here ? 'Show it in my place' : S.mode === 'classic' ? 'Move the review to this file' : `Move the review to ${stepName(info.step).toLowerCase()}` });
+}
+function locRow(x) {
+  return h('button.loc', { data: { loc: x.p + ':' + x.l }, onclick: e => openLoc(x.p, x.l, e.currentTarget.closest('.pane'), { c: x.c }) },
+    h('span.where', null, h('span', { text: `${shortPath(x.p)}:${x.l}` }), ...whereTags(x.p, x.c)),
+    x.t ? h('span.txt', { text: x.t }) : null);
+}
+function symBody(t, nav) {
+  const precise = S.lsp === 'ready', out = [];
+  out.push(h('div.sy', null,
+    h('div.sy-name', { text: t.name }),
+    h('div.sy-tags', null, h('span.tag', { text: nav.kind }), precise ? h('span.tag.good', { text: 'precise, from gopls' }) : h('span.tag.warn', { text: 'approximate, text search' })),
+    h('pre.sig', { text: nav.sig }),
+    nav.doc ? h('p.doc', { text: nav.doc }) : null,
+    precise ? null : h('div.box.warn', { text: 'gopls is still indexing. These answers come from a text search and may include other symbols with the same name. They are replaced in place when the server is ready.' })));
+  const d = nav.def, info = locInfo(d.p);
+  out.push(h('section.sec', { data: { sec: 'def' } },
+    h('h3', null, 'Definition'),
+    h('div.where', null, h('span', { text: `${shortPath(d.p)}:${d.l}` }), ...whereTags(d.p, d.c)),
+    preview(d.p, d.l, 5, 16) || h('div.box.info', { text: 'This part of the file is not loaded in the mockup. The real panel shows the declaration here.' }),
+    info.inChange ? null : h('div.box.info', { text: 'This file is not part of the change. It opens here, read only, and every name in it stays live.' }),
+    reviewButton(d.p, d.l)));
+  if (nav.refs) {
+    const touched = nav.refs.filter(x => x.c === 1), rest = nav.refs.filter(x => x.c !== 1);
+    const sites = k => (k === 1 ? '1 call site' : k + ' call sites');
+    const sec = h('section.sec', { data: { sec: 'refs' } }, h('h3', null, 'References', h('span.n', { text: String(nav.refs.length) })));
+    if (!precise) { /* no conclusions from a text search */ }
+    else if (!rest.length && nav.sigChanged) sec.append(h('div.box.good', { text: 'The signature changed, and every call site outside tests was updated with it.' }));
+    else if (!rest.length && d.c === 1) sec.append(h('div.box.good', { text: 'New in this change. Every call site outside tests is in this change too.' }));
+    else if (rest.length && d.c === 1) sec.append(h('div.box.warn', { text: `The definition changed. ${sites(rest.length)} did not. Check ${rest.length === 1 ? 'it still holds' : 'they still hold'}.` }));
+    else if (rest.length && !info.inChange) sec.append(h('div.box.info', { text: `This change adds ${sites(touched.length)} to a function it does not modify. The other ${rest.length} ${rest.length === 1 ? 'is' : 'are'} here for comparison.` }));
+    sec.append(h('h4', null, 'Changed in this review', h('span.n', { text: String(touched.length) })));
+    touched.forEach(x => sec.append(locRow(x)));
+    if (!touched.length) sec.append(h('p.muted', { text: 'None.' }));
+    sec.append(h('h4', null, 'Not changed in this review', h('span.n', { text: String(rest.length) })));
+    rest.forEach(x => sec.append(locRow(x)));
+    if (!rest.length) sec.append(h('p.muted', { text: 'None.' }));
+    if (nav.tests) {
+      const dt = h('details', null, h('summary', { text: `Tests ${nav.tests.length}${nav.testsMore ? ' or more' : ''}` }));
+      nav.tests.forEach(x => dt.append(locRow(x)));
+      sec.append(dt);
+    }
+    if (!precise && nav.approx) {
+      sec.append(h('h4', null, 'Same name, possibly unrelated', h('span.n', { text: String(nav.approx.length) })));
+      nav.approx.forEach(x => sec.append(h('div.loc', null, h('span.where', null, h('span', { text: `${shortPath(x.p)}:${x.l}` }), ...whereTags(x.p)), h('div.muted', { style: 'font-size:12px;margin-top:2px', text: x.t }))));
+    }
+    out.push(sec);
+  }
+  if (nav.impls) {
+    const sec = h('section.sec', { data: { sec: 'impls' } }, h('h3', null, 'Implementations', h('span.n', { text: String(nav.impls.length) })));
+    const outside = nav.impls.filter(x => x.state === 'outside');
+    if (outside.length) sec.append(h('div.box.warn', { text: `${outside.length === 1 ? '1 implementer is' : outside.length + ' implementers are'} outside this change, untouched: ${outside.map(x => x.n).join(', ')}.` }));
+    if (nav.implNote) sec.append(h('div.box.info', { text: nav.implNote }));
+    for (const x of nav.impls) {
+      const [cls, label] = STATE_TAG[x.state];
+      sec.append(h('button.loc', { data: { loc: x.p + ':' + x.l }, onclick: e => openLoc(x.p, x.l, e.currentTarget.closest('.pane'), { label: x.n, derived: x.derived, c: x.state === 'same' ? 0 : 1 }) },
+        h('span.where', null, h('span.tag' + (cls ? '.' + cls : ''), { text: label }), x.note ? h('span', { text: x.note }) : null, x.derived ? h('span', { text: `source: ${shortPath(x.derived.p)}:${x.derived.l}` }) : null),
+        h('span.txt', { text: x.n }),
+        h('span.where', null, h('span', { text: `${shortPath(x.p)}:${x.l}` }))));
+    }
+    out.push(sec);
+  }
+  return out;
+}
+function implAt(p, l) {
+  for (const list of Object.values(NAV)) for (const nav of list) for (const x of nav.impls || []) if (x.p === p && x.l === l) return x;
+  return null;
+}
+function locBody(t) {
+  const info = locInfo(t.p), impl = implAt(t.p, t.l);
+  if (impl) { t.derived = t.derived || impl.derived; t.label = t.label || impl.n; }
+  const sec = h('section.sec');
+  if (t.derived) sec.append(h('div.box.info', null, `Written by ${t.derived.tool} from `,
+    h('button.link', { data: { loc: t.derived.p + ':' + t.derived.l }, onclick: e => openLoc(t.derived.p, t.derived.l, e.currentTarget.closest('.pane'), { c: 1 }), text: `${shortPath(t.derived.p)}:${t.derived.l}` }),
+    '. That query is the code to review.'));
+  if (info.inChange && !info.shown) sec.append(h('div.box.info', { text: `Skipped, not gone. ${why(info.f)}.` }));
+  sec.append(preview(t.p, t.l, 14, 26) || h('div.box.info', { text: info.inChange
+    ? 'The mockup has not loaded this part of the file. The real panel shows the enclosing declaration here, with every name live.'
+    : 'This file is not part of the change, and the mockup has not loaded it. The real panel opens it here, read only, at this line.' }));
+  const rb = reviewButton(t.p, t.l);
+  if (rb) sec.append(rb);
+  return [h('div.sy', null,
+    t.label ? h('div.sy-name', { style: 'margin-bottom:6px', text: t.label }) : null,
+    h('div.where', null, h('span', { text: `${shortPath(t.p)}:${t.l}` }), ...whereTags(t.p, t.c))), sec];
+}
+function tripPane(t) {
+  const nav = t.kind === 'sym' ? navFor(t.name, t.path) : null;
+  const fromT = trips().find(x => x.id === t.from);
+  const el = h('section.pane.trip', { data: { pane: t.id }, style: `--k:${t.k}`, 'aria-label': 'Side trip: ' + tripLabel(t) });
+  el.append(h('header.pane-h', null,
+    h('span.tag', { text: nav ? nav.kind : 'place' }),
+    h('span.ttl2.mono', { title: tripLabel(t), text: tripLabel(t) }),
+    h('button.from.link', { title: 'Show the pane this was opened from', onclick: () => setFocus(t.from), text: 'from ' + (fromT ? tripLabel(fromT) : homeLabel()) }),
+    h('span.sp'),
+    h('button.btn.sm', { title: 'Change the width of this pane. The other panes keep theirs.', onclick: () => cycleWidth(t), text: sizeName(t.k) }),
+    h('button.x', { title: 'Close this pane', 'aria-label': 'Close this pane', onclick: () => closeTrip(t.id), text: '×' })));
+  el.append(h('div.pane-body', null, t.kind === 'sym' ? symBody(t, nav) : locBody(t)));
+  return el;
+}
+function renderHomeHead() {
+  $('.p-home').style.setProperty('--k', S.homeK);
+  $('.p-home .pane-h').replaceChildren(
+    h('span.tag.good', { text: 'your place' }),
+    h('span.ttl2', { text: homeLabel() }),
+    h('span.sp'),
+    h('button.btn.sm', { title: 'Change the width of this pane. The other panes keep theirs.', onclick: () => cycleWidth(null), text: sizeName(S.homeK) }));
+}
+function renderTrips(force) {
+  const list = trips(), ids = new Set(list.map(t => t.id));
+  for (const [id, el] of paneEls) if (!ids.has(id)) { el.remove(); paneEls.delete(id); }
+  let prev = $('.p-home');
+  for (const t of list) {
+    let el = paneEls.get(t.id);
+    if (!el || force) {
+      const neu = tripPane(t);
+      if (el) { const y = el.querySelector('.pane-body').scrollTop; el.replaceWith(neu); neu.querySelector('.pane-body').scrollTop = y; }
+      paneEls.set(t.id, el = neu);
+    }
+    if (prev.nextElementSibling !== el) prev.after(el);
+    prev = el;
+  }
+  const ghost = $('.ghost');
+  ghost.hidden = list.length > 0;
+  ghost.firstElementChild.replaceChildren(...(S.tripped
+    ? ['No side trips open from ', h('b', { text: homeLabel() }), '. Click a name to start one.']
+    : [h('b', { text: 'Side trips open here. ' }), 'Click a name with a dotted underline. Each lookup opens a new pane to the right, and nothing you already have open is resized. Scroll sideways, or press h and l, to walk back and forth along your trail.']));
+  if (!paneEl(S.focus)) S.focus = 'home';
+  $$('.pane.focus').forEach(e => e.classList.remove('focus'));
+  paneEl(S.focus).classList.add('focus');
+  markOrigin(); renderJourney();
+}
+function renderJourney() {
+  const bar = $('.journey');
+  if (!bar) return;
+  const list = trips();
+  bar.hidden = !list.length;
+  if (!list.length) return void bar.replaceChildren();
+  const chip = (id, label, cls) => h('button.chip' + (cls || ''), { data: { chip: id }, title: label, onclick: () => setFocus(id), text: label });
+  bar.replaceChildren(h('span.lab', { text: 'Your trail' }), chip('home', homeLabel(), '.home'),
+    ...list.flatMap(t => [h('span.sep', { text: '›' }), chip(t.id, tripLabel(t))]),
+    h('span.sp'),
+    h('button.btn.sm', { title: 'Esc', style: 'flex:none', onclick: goHome, text: 'Back to my place' }),
+    h('button.btn.sm', { style: 'flex:none', onclick: closeAllTrips, text: 'Close side trips' }));
+  edges();
+}
+function edges() {
+  const sv = $('.stripv'), x = sv.scrollLeft, vw = sv.clientWidth, wrap = $('.stripwrap');
+  wrap.classList.toggle('more-left', x > 2);
+  wrap.classList.toggle('more-right', x + vw < sv.scrollWidth - 2);
+  for (const c of $$('.journey .chip')) {
+    const el = paneEl(c.dataset.chip);
+    if (!el) continue;
+    const l = el.offsetLeft, seen = Math.min(l + el.offsetWidth, x + vw) - Math.max(l, x);
+    c.classList.toggle('vis', seen > Math.min(el.offsetWidth, vw) * 0.5);
+    c.classList.toggle('cur', c.dataset.chip === S.focus);
+  }
+}
+// Two panes fill the view on a desktop, three on a very wide screen, one on a phone.
+function layout() {
+  const sv = $('.stripv'), vw = sv.clientWidth;
+  const cols = vw >= 2100 ? 3 : vw >= 900 ? 2 : 1, ow = vw < 700 ? vw : Math.min(296, vw);
+  sv.style.setProperty('--w', (cols > 1 ? Math.floor(vw / cols) : vw < 700 ? vw : vw - ow) + 'px');
+  sv.style.setProperty('--ow', ow + 'px');
+  sv.dataset.cols = cols;
+  edges();
+}
+function reveal(el) {
+  const sv = $('.stripv'), l = el.offsetLeft, r = l + el.offsetWidth, vw = sv.clientWidth;
+  let x = sv.scrollLeft;
+  if (r > x + vw) x = r - vw;
+  if (l < x) x = l;                                   // a pane is never cut on its left, where lines begin
+  if (x !== sv.scrollLeft) sv.scrollTo({ left: x, behavior: instant || reduced ? 'auto' : 'smooth' });
+}
+function markOrigin() {
+  $$('.sym.on, [data-loc].open').forEach(e => e.classList.remove('on', 'open'));
+  const t = trips().find(t => t.id === S.focus);
+  const o = t && paneEl(t.from);
+  if (!o) return;
+  if (t.kind === 'sym') $$('.sym', o).filter(e => e.dataset.sym === t.name).forEach(e => e.classList.add('on'));
+  else $$('[data-loc]', o).filter(e => e.dataset.loc === t.p + ':' + t.l).forEach(e => e.classList.add('open'));
+}
+function setFocus(id, opt = {}) {
+  if (!paneEl(id)) id = 'home';
+  S.focus = id;
+  $$('.pane.focus').forEach(e => e.classList.remove('focus'));
+  paneEl(id).classList.add('focus');
+  if (!opt.quiet) reveal(paneEl(id));
+  markOrigin(); edges();
+}
+function scrollSec(t) {
+  const el = t.sec && paneEl(t.id), sec = el && el.querySelector(`[data-sec="${t.sec}"]`);
+  if (sec) el.querySelector('.pane-body').scrollTop = sec.offsetTop - 6;
+}
+function addTrip(t, originEl) {
+  const list = trips();
+  const same = list.find(x => x.kind === t.kind && x.name === t.name && x.p === t.p && x.l === t.l);
+  if (same) {                                          // already on the trail: go there, do not open it twice
+    if (t.sec) same.sec = t.sec;
+    setFocus(same.id);
+    const el = paneEl(same.id);
+    if (!instant) { el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter'); }
+    scrollSec(same);
+    return same;
+  }
+  const pid = originEl && originEl.dataset ? originEl.dataset.pane : null;
+  Object.assign(t, { id: 't' + (++S.seq), from: pid && pid !== 'out' ? pid : 'home', k: 1 });
+  list.splice(list.findIndex(x => x.id === t.from) + 1, 0, t);
+  S.tripped = true;
+  renderTrips();
+  if (!instant) paneEl(t.id).classList.add('enter');
+  setFocus(t.id);
+  scrollSec(t);
+  return t;
+}
+function openSym(name, path, sec, originEl) {
+  if (!navFor(name, path)) return null;
+  return addTrip({ kind: 'sym', name, path, sec: sec && sec !== 'def' ? sec : null }, originEl);
+}
+function openLoc(p, l, originEl, extra) {
+  return addTrip(Object.assign({ kind: 'loc', p, l }, extra), originEl);
+}
+function closeTrip(id) {
+  const list = trips(), i = list.findIndex(t => t.id === id);
+  if (i < 0) return;
+  const next = i > 0 ? list[i - 1].id : 'home', was = S.focus;
+  list.splice(i, 1);
+  renderTrips();
+  setFocus(was === id ? next : was, { quiet: was !== id });
+}
+function closeAllTrips() { trips().length = 0; renderTrips(); goHome(); }
+function goHome() {
+  setFocus('home', { quiet: true });
+  $('.stripv').scrollTo({ left: 0, behavior: instant || reduced ? 'auto' : 'smooth' });
+}
+function cycleWidth(t) {
+  const cur = t ? t.k : S.homeK, k = SIZES[(SIZES.findIndex(s => Math.abs(s[0] - cur) < 0.01) + 1) % SIZES.length][0];
+  if (t) { t.k = k; const el = paneEl(t.id); el.style.setProperty('--k', k); el.querySelector('.pane-h .btn').textContent = sizeName(k); setFocus(t.id); }
+  else { S.homeK = k; renderHomeHead(); setFocus('home'); }
+  edges();
+}
+function movePane(d) {
+  const order = ['out', 'home', ...trips().map(t => t.id)], i = Math.max(0, order.indexOf(S.focus));
+  setFocus(order[Math.max(0, Math.min(order.length - 1, i + d))]);
+}
+
+// ---------------------------------------------------------------- hover card
+let hcShow = 0, hcHide = 0;
+function hideCard() { clearTimeout(hcShow); $('.hc').hidden = true; }
+function showCard(el) {
+  const code = el.closest('.code'), pane = el.closest('.pane'), name = el.dataset.sym, path = code ? code.dataset.path : '';
+  const nav = navFor(name, path);
+  if (!nav) return;
+  const card = $('.hc');
+  const open = sec => () => { hideCard(); if (sheetOpen) closeSheet(); openSym(name, path, sec, pane); };
+  card.replaceChildren(
+    h('div.hc-k', null, h('span.tag', { text: nav.kind }), h('span.muted', { text: S.lsp === 'ready' ? 'from gopls' : 'from a text search while gopls indexes' })),
+    h('pre.sig', { text: nav.sig }),
+    nav.doc ? h('p.doc', { text: nav.doc }) : null,
+    h('div.hc-loc.where', null, h('span', { text: `${shortPath(nav.def.p)}:${nav.def.l}` }), ...whereTags(nav.def.p, nav.def.c)),
+    h('div.hc-a', null,
+      h('button.btn.sm', { onclick: open(null), text: 'Open in a new pane' }),
+      nav.refs ? h('button.btn.sm', { onclick: open('refs'), text: `References ${nav.refs.length}` }) : null,
+      nav.impls ? h('button.btn.sm', { onclick: open('impls'), text: `Implementations ${nav.impls.length}` }) : null));
+  card.hidden = false;
+  const rc = el.getBoundingClientRect();
+  let y = rc.bottom + 6;
+  if (y + card.offsetHeight > innerHeight - 8) y = rc.top - card.offsetHeight - 6;
+  card.style.left = Math.max(8, Math.min(rc.left, innerWidth - card.offsetWidth - 12)) + 'px';
+  card.style.top = Math.max(8, y) + 'px';
+}
+document.addEventListener('mouseover', e => {
+  const t = e.target.closest ? e.target : e.target.parentElement;
+  if (!t) return;
+  const sy = t.closest('.sym');
+  if (sy) { clearTimeout(hcHide); clearTimeout(hcShow); hcShow = setTimeout(() => showCard(sy), 240); }
+  else if (t.closest('.hc')) clearTimeout(hcHide);
+});
+document.addEventListener('mouseout', e => {
+  const t = e.target.closest ? e.target : e.target.parentElement;
+  if (t && t.closest('.sym, .hc')) { clearTimeout(hcShow); clearTimeout(hcHide); hcHide = setTimeout(hideCard, 220); }
+});
+document.addEventListener('click', e => {
+  const cb = e.target.closest('.cbtn');
+  if (cb) return void startComment(cb.closest('.ln'));
+  const sy = e.target.closest('.sym');
+  if (!sy) return;
+  const code = sy.closest('.code'), pane = sy.closest('.pane');
+  hideCard();
+  if (sheetOpen) closeSheet();
+  openSym(sy.dataset.sym, code ? code.dataset.path : '', null, pane);
+});
+$('.stripv').addEventListener('pointerdown', e => {
+  const p = e.target.closest('.pane');
+  if (p && p.dataset.pane && p.dataset.pane !== S.focus) setFocus(p.dataset.pane, { quiet: true });
+}, true);
+$('.stripv').addEventListener('scroll', () => requestAnimationFrame(edges), { passive: true });
+window.addEventListener('resize', layout);
+
+// ---------------------------------------------------------------- moving around
+function toast(msg) {
+  const t = $('.toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.hidden = true; }, 4200);
+}
+function flash(p, l) {
+  for (const c of $$('.main .code').filter(c => c.dataset.path === p)) {
+    const row = c.querySelector(`.ln[data-n="${l}"]`);
+    if (row) { row.scrollIntoView({ block: 'center' }); row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); return true; }
+  }
+  toast(`${base(p)}:${l} belongs here, but the mockup has not loaded that part of the file.`);
+  return false;
+}
+function atHome() {
+  $('.main').scrollTop = 0;
+  $('.stripv').scrollTo({ left: 0, behavior: 'auto' });
+  setFocus('home', { quiet: true });
+}
+function goStep(id, opt = {}) {
+  S.mode = 'guided'; S.step = id;
+  render(); atHome();
+  if (opt.flash) flash(opt.flash.p, opt.flash.l);
+}
+function goFile(p, opt = {}) {
+  S.mode = 'classic'; S.file = p;
+  render(); atHome();
+  if (opt.flash) flash(p, opt.flash);
+  const row = $$('.left .frow2').find(e => e.dataset.file === p);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+function setMode(m) {
+  if (m === S.mode) return;
+  const carry = trips();                               // the trail follows you across the toggle
+  if (m === 'classic') {
+    const s = stepById(S.step);
+    const f = s && s.files && s.files[0] ? s.files[0] : shownSorted()[0];
+    goFile(f.path);
+    toast(s && s.files && s.files[0] ? `Classic view, same place: ${base(f.path)}. Viewed marks carry over.` : 'Classic view: every file, in path order.');
+  } else {
+    const f = BYPATH.get(S.file);
+    goStep(f && f.step && stepById(f.step) ? f.step : '0');
+    if (f && f.step) {
+      const blk = $$('.main .fb, .main .frow').find(e => (e.dataset.path || '') === f.path);
+      if (blk) blk.scrollIntoView({ block: 'nearest' });
+      toast(`Guided view, same place: ${stepName(f.step).toLowerCase()}.`);
+    }
+  }
+  if (carry.length && !trips().length) { S.trips[homeKey()] = carry; renderTrips(true); }
+}
+function next(d) {
+  if (S.mode === 'classic') {
+    const shown = shownSorted(), i = shown.findIndex(f => f.path === S.file);
+    const f = shown[Math.max(0, Math.min(shown.length - 1, i + d))];
+    if (f && f.path !== S.file) goFile(f.path);
+    return;
+  }
+  const vs = visibleSteps(), i = vs.findIndex(s => s.id === S.step);
+  const s = vs[Math.max(0, Math.min(vs.length - 1, i + d))];
+  if (s && s.id !== S.step) goStep(s.id);
+}
+// Re-draw your place without touching the side-trip panes or anyone's scroll position.
+function refresh() { const m = $('.main'), y = m.scrollTop; renderHead(); renderLeft(); renderMain(); m.scrollTop = y; markOrigin(); }
+function toggleViewed(paths, force) {
+  const on = force === undefined ? !paths.every(p => S.viewed.has(p)) : force;
+  paths.forEach(p => (on ? S.viewed.add(p) : S.viewed.delete(p)));
+  refresh();
+}
+function markCurrent(advance) {
+  const before = S.mode + S.step + S.file;
+  if (S.mode === 'classic') S.viewed.add(S.file);
+  else { const s = stepById(S.step); if (!s) return; if (s.kind === 'overview') S.seen0 = true; else s.files.forEach(f => S.viewed.add(f.path)); }
+  if (advance) next(1);
+  if (!advance || before === S.mode + S.step + S.file) refresh();
+}
+function toggleLsp() {
+  S.lsp = S.lsp === 'ready' ? 'indexing' : 'ready';
+  renderHead(); renderTrips(true);
+  toast(S.lsp === 'ready' ? 'gopls is ready. Lookups are precise again.' : 'Simulating a cold start. Lookups answer from a text search and say so. Try Verify in step 8.1.');
+}
+
+// ---------------------------------------------------------------- sheets
+let sheetOpen = false, lastFocus = null;
+function openSheet(title, content) {
+  lastFocus = document.activeElement;
+  const close = h('button.btn.sm', { onclick: closeSheet, text: 'Close' });
+  $('.sheet').replaceChildren(h('div.sheet-h', null, h('h2', { text: title }), h('span.sp'), close), content);
+  $('.sheet').setAttribute('aria-label', title);
+  $('.scrim').hidden = false; sheetOpen = true; close.focus();
+}
+function closeSheet() { $('.scrim').hidden = true; sheetOpen = false; if (lastFocus && lastFocus.isConnected) lastFocus.focus(); }
+$('.scrim').addEventListener('click', e => { if (e.target === $('.scrim')) closeSheet(); });
+
+function openRules() {
+  const body = h('div');
+  const form = { pat: '', attr: 'skip', scope: 'mine' };
+  const draw = () => {
+    const pinned = FILES.filter(f => f.pl.pinned);
+    body.replaceChildren(
+      h('p', { text: 'Generated files are skipped unless a rule says to show them. Rules are git attributes, so git matches the patterns itself and the same rules work outside Paseo.' }),
+      h('p.muted', { style: 'margin-top:6px', text: `Shared rules are read from the merge base (${PR.base}), so a change cannot hide its own files. Now: ${nFiles(SKIPPED.length)} skipped (${fmt(sum(SKIPPED))} lines), ${pinned.length} generated file${pinned.length === 1 ? '' : 's'} shown by rule.` }));
+    const tbl = h('table.rt', null, h('tr', null, h('th', { text: 'Pattern' }), h('th', { text: 'Says' }), h('th', { text: 'Where it lives' }), h('th', { text: 'In this change' }), h('th')));
+    const ordered = S.rules.slice().sort((a, b) => SCOPES[b.scope].rank - SCOPES[a.scope].rank);
+    for (const rule of ordered) {
+      const hit = FILES.filter(f => glob(rule.pat).test(f.path));
+      tbl.append(h('tr', null,
+        h('td.mono', { text: rule.pat }),
+        h('td', null, h('span.tag' + (rule.attr === 'show' ? '.good' : rule.attr === 'skip' ? '.warn' : '.gen'), { text: ATTR[rule.attr] })),
+        h('td', null, SCOPES[rule.scope].label, h('div.muted.mono', { text: SCOPES[rule.scope].file }), rule.example ? h('div.muted', { text: 'Example rule added for this mockup' }) : null),
+        h('td.num', { text: hit.length ? `${nFiles(hit.length)}, ${fmt(sum(hit))} lines` : 'no files' }),
+        h('td', null, rule.scope === 'repo' ? null : h('button.link', { text: 'Remove', onclick: () => { S.rules.splice(S.rules.indexOf(rule), 1); build(); render(); draw(); } }))));
+    }
+    const byMarker = FILES.filter(f => f.pl.gen && f.pl.gen.by === 'marker'), byLock = FILES.filter(f => f.pl.gen && f.pl.gen.by === 'lock');
+    if (byMarker.length) tbl.append(h('tr', null, h('td.mono', { text: byMarker.map(f => shortPath(f.path)).join('\n'), style: 'white-space:pre' }), h('td', null, h('span.tag.gen', { text: 'generated' })), h('td', null, 'Detected from the file header', h('div.muted', { text: 'No pattern covers these. The .gitattributes rule matches only *.sql.go.' })), h('td.num', { text: `${nFiles(byMarker.length)}, ${fmt(sum(byMarker))} lines` }), h('td')));
+    if (byLock.length) tbl.append(h('tr', null, h('td.mono', { text: byLock.map(f => f.path).join(', ') }), h('td', null, h('span.tag.gen', { text: 'lockfile' })), h('td', { text: 'Built-in list' }), h('td.num', { text: `${nFiles(byLock.length)}, ${fmt(sum(byLock))} lines` }), h('td')));
+    body.append(h('h3', { text: 'Rules in effect, strongest first' }), tbl);
+
+    const pv = h('div.pvlist');
+    const upd = () => {
+      const pat = form.pat.trim();
+      if (!pat) return void pv.replaceChildren('Type a pattern to see what it matches in this change.');
+      const hit = FILES.filter(f => glob(pat).test(f.path));
+      const flips = hit.filter(f => f.pl.shown !== (form.attr === 'show'));
+      pv.replaceChildren(`Matches ${hit.length} of ${FILES.length} changed files. ${flips.length} would become ${form.attr === 'show' ? 'shown' : 'skipped'}.`,
+        ...hit.slice(0, 8).map(f => h('div', { text: `${f.pl.shown ? 'shown  ' : 'skipped'}  ${f.path}` })), hit.length > 8 ? h('div', { text: `and ${hit.length - 8} more` }) : null);
+    };
+    const inp = h('input', { type: 'text', value: form.pat, placeholder: 'server/gen/**   or   *.snap', 'aria-label': 'Pattern', oninput: e => { form.pat = e.target.value; upd(); } });
+    const selA = h('select', { 'aria-label': 'What the rule says', onchange: e => { form.attr = e.target.value; upd(); } }, h('option', { value: 'skip', text: 'Skip in reviews' }), h('option', { value: 'show', text: 'Always show' }));
+    const selS = h('select', { 'aria-label': 'Where the rule lives', onchange: e => { form.scope = e.target.value; } }, ['mine', 'global', 'once'].map(k => h('option', { value: k, text: SCOPES[k].label })));
+    selA.value = form.attr; selS.value = form.scope;
+    const add = () => {
+      const pat = form.pat.trim();
+      if (!pat) return void inp.focus();
+      S.rules.push({ scope: form.scope, pat, attr: form.attr });
+      form.pat = ''; build(); render(); draw();
+      toast(`Rule added. Skipped now: ${nFiles(SKIPPED.length)}.`);
+    };
+    body.append(h('h3', { text: 'Add a rule' }),
+      h('div.form', null, inp, selA, selS, h('button.btn.pri', { onclick: add, text: 'Add rule' })),
+      h('div.form', { style: 'margin-top:8px' }, h('span.muted', { text: 'Try:' }),
+        h('button.btn.sm', { onclick: () => { form.pat = 'server/gen/network_ingress/**'; form.attr = 'show'; draw(); }, text: 'show the goa service types' }),
+        h('button.btn.sm', { onclick: () => { form.pat = '**/tooleval/catalogue.json'; form.attr = 'skip'; draw(); }, text: 'skip the tool catalogue snapshot' }),
+        h('button.btn.sm', { onclick: () => { form.pat = '*_test.go'; form.attr = 'skip'; draw(); }, text: 'skip Go tests' })),
+      pv,
+      h('p.muted', { style: 'margin-top:10px', text: 'Rules added here go to your own attributes file, so they apply at once and to every worktree. To share one, add the same line to .gitattributes in a pull request: it takes effect once it reaches the base branch.' }));
+    upd();
+  };
+  draw();
+  openSheet('Rules for generated files', body);
+}
+function openPeek(f) {
+  const exs = EXBYPATH[f.path] || [];
+  const body = h('div', null, h('p.muted', { style: 'margin-bottom:10px', text: `${why(f)}. Skipped files are one click away, and they do not count toward progress.` }));
+  const blk = h('section.fb', null, h('div.fb-h', null, h('span.path', null, h('span.dir', { text: dirOf(f.path) }), h('b', { text: base(f.path) })), h('span.sp'), h('span.mono.stat-a', { text: '+' + f.add }), f.del ? h('span.mono.stat-d', { text: '−' + f.del }) : null));
+  exs.forEach(ex => blk.append(codeEl(ex, ex.lines, { plain: true })));
+  if (!exs.length) blk.append(h('div.more', { text: 'This diff is not loaded in the mockup.' }));
+  body.append(blk);
+  openSheet('Peek: ' + base(f.path), body);
+}
+function draftsMarkdown() {
+  return S.drafts.map(d => `- ${d.path}:${d.line}${d.side === 'old' ? ' (removed line)' : ''}\n  > ${d.text}\n  ${d.body}`).join('\n');
+}
+function openDrafts() {
+  const body = h('div');
+  const draw = () => {
+    body.replaceChildren();
+    if (!S.drafts.length) return void body.append(h('p', { text: 'No comments yet. Hover a line of code and press the + beside its number.' }));
+    for (const d of S.drafts) body.append(h('div.checks', null, h('div.mono.muted', { text: `${shortPath(d.path)}:${d.line}` }), h('div.mono', { style: 'margin:4px 0;white-space:pre-wrap', text: d.text }), h('div', { text: d.body }),
+      h('button.link', { text: 'Remove', onclick: () => { S.drafts.splice(S.drafts.indexOf(d), 1); refresh(); draw(); } })));
+    body.append(h('p.muted', { text: 'Comments stay in this draft until you send them. Each one travels with its file, line and the surrounding hunk.' }),
+      h('div.foot', null,
+        h('button.btn.pri', { onclick: () => { const n = S.drafts.length; S.drafts = []; refresh(); closeSheet(); toast(`Sent ${n} comment${n === 1 ? '' : 's'} to the agent in this workspace, as Paseo's review attachment.`); }, text: 'Send to the agent' }),
+        h('button.btn', { onclick: () => { const md = draftsMarkdown(); (navigator.clipboard ? navigator.clipboard.writeText(md) : Promise.reject()).then(() => toast('Copied as Markdown.'), () => toast('Copy is not available here.')); }, text: 'Copy as Markdown' }),
+        h('button.btn', { disabled: true, title: 'A later milestone', text: 'Post to the pull request' })));
+  };
+  draw();
+  openSheet('Draft comments', body);
+}
+function openFinish() {
+  const p = progress(), left = FILES.filter(f => f.pl.shown && !S.viewed.has(f.path));
+  openSheet('Finish review', h('div', null,
+    h('p', { text: `${p.pct}% viewed. ${left.length} of ${FILES.length - SKIPPED.length} files are not marked viewed. ${S.drafts.length} draft comment${S.drafts.length === 1 ? '' : 's'}.` }),
+    h('p.muted', { style: 'margin-top:6px', text: 'Viewed marks are remembered against the content you saw. When the agent pushes again, only what changed since comes back.' }),
+    h('div.foot', null, h('button.btn.pri', { onclick: openDrafts, text: 'Review draft comments' }), h('button.btn', { disabled: true, title: 'A later milestone', text: 'Approve on GitHub' }))));
+}
+function openAbout() {
+  openSheet('What is real here', h('div', null,
+    h('h3', { text: 'Real' }),
+    h('ul', null,
+      h('li', { text: `The change: speakeasy-api/gram #${PR.num}, read from its merge commit ${PR.commit}. All ${FILES.length} files and their line counts.` }),
+      h('li', { text: 'Every line of code shown, with its real line numbers. A script copied it from git; none of it was typed by hand.' }),
+      h('li', { text: 'The shared rules: the repository’s own .gitattributes. The file headers that mark generated code.' }),
+      h('li', { text: 'Definitions, call sites and implementers, found with git grep at that commit.' })),
+    h('h3', { text: 'Simulated' }),
+    h('ul', null,
+      h('li', { text: 'The language server. Answers are precomputed, and only names with a dotted underline respond. In the real panel every name does.' }),
+      h('li', { text: 'Most hunks are not loaded. Where one is missing the mockup says so.' }),
+      h('li', { text: 'The guide’s wording. It was written for this mockup from the pull request description, in the form an agent would submit.' }),
+      h('li', { text: 'Progress is tracked per file here. The real panel tracks each changed declaration against the content you saw.' }),
+      h('li', { text: 'One personal rule, which shows server/gen/http/openapi3.yaml, is an example. Sending comments does nothing.' }),
+      h('li', { text: 'The Paseo sidebar and tabs. Colours and fonts are Paseo’s default theme.' }))));
+}
+function openKeys() {
+  const row = (k, t) => h('tr', null, h('td', null, h('span.kbd', { text: k })), h('td', { text: t }));
+  openSheet('Shortcuts', h('table.rt', null, row('j', 'Next step, or next file in classic view'), row('k', 'Previous'), row('v', 'Mark the current step or file viewed'), row('t', 'Switch between guided and classic, keeping your place'), row('h', 'Move to the pane on the left'), row('l', 'Move to the pane on the right'), row('w', 'Change the width of the pane you are in'), row('x', 'Close the side-trip pane you are in'), row('Esc', 'Close a sheet, or go back to your place'), row('r', 'Open the rules for generated files'), row('?', 'Show this list')));
+}
+
+// ---------------------------------------------------------------- wiring
+function render() { renderHead(); renderLeft(); renderMain(); renderHomeHead(); renderTrips(true); }
+document.addEventListener('keydown', e => {
+  if (e.target.matches && e.target.matches('.sym') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); return void e.target.click(); }
+  if (e.target.matches && e.target.matches('input,textarea,select')) { if (e.key === 'Escape') e.target.blur(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') { if (sheetOpen) closeSheet(); else goHome(); return; }
+  if (sheetOpen) return;
+  const act = {
+    j: () => next(1), k: () => next(-1), h: () => movePane(-1), l: () => movePane(1),
+    w: () => cycleWidth(trips().find(t => t.id === S.focus) || null), x: () => closeTrip(S.focus),
+    v: () => markCurrent(false), t: () => setMode(S.mode === 'guided' ? 'classic' : 'guided'), r: openRules, '?': openKeys,
+  }[e.key];
+  if (act) { e.preventDefault(); act(); }
+});
+$('#theme-btn').addEventListener('click', () => {
+  const root = document.documentElement, dark = root.dataset.theme === 'dark';
+  root.dataset.theme = dark ? 'light' : 'dark';
+  $('#theme-btn').textContent = dark ? 'Dark theme' : 'Light theme';
+});
+$('#about-btn').addEventListener('click', openAbout);
+$('#keys-btn').addEventListener('click', openKeys);
+
+build();
+S.file = shownSorted()[0].path;
+layout();
+// Deep links, for sharing a view:
+//   #step=6.1&chain=decide~refs,@server/internal/tailnetgateway/certificate.go:471,apply,failed
+//   #mode=classic&file=...   #sheet=rules   #theme=light   #lsp=indexing
+const q = new URLSearchParams(location.hash.slice(1));
+if (q.get('theme') === 'light') $('#theme-btn').click();
+if (q.get('lsp') === 'indexing') S.lsp = 'indexing';
+if (q.get('key')) S.keyOnly = true;
+if (q.get('shelf')) S.shelfOpen = true;
+if (q.get('step') && stepById(q.get('step'))) S.step = q.get('step');
+if (q.get('mode') === 'classic') { S.mode = 'classic'; if (BYPATH.has(q.get('file'))) S.file = q.get('file'); }
+render();
+// One trail item per comma: a name opens its pane (name~refs scrolls to references), @path:line opens that place.
+function openChain(items, origin) {
+  for (const item of items) {
+    let t = null;
+    if (item.startsWith('@')) { const i = item.lastIndexOf(':'); t = openLoc(item.slice(1, i), +item.slice(i + 1), origin, { c: 1 }); }
+    else {
+      const [name, sec] = item.split('~');
+      const code = $$('.code', origin).find(c => navFor(name, c.dataset.path));
+      t = openSym(name, code ? code.dataset.path : '', sec, origin);
+    }
+    if (t) origin = paneEl(t.id);
+  }
+}
+if (q.get('sym')) openChain([q.get('sym') + (q.get('tab') ? '~' + q.get('tab') : '')], $('.p-home'));
+if (q.get('chain')) openChain(q.get('chain').split(','), $('.p-home'));
+if (q.get('focus')) setFocus(q.get('focus') === 'home' ? 'home' : (trips()[+q.get('focus')] || {}).id);
+({ rules: openRules, about: openAbout, keys: openKeys, finish: openFinish, drafts: openDrafts }[q.get('sheet')] || (() => {}))();
+if (S.mode === 'classic') { const row = $$('.left .frow2').find(e => e.dataset.file === S.file); if (row) row.scrollIntoView({ block: 'center' }); }
+if (q.get('hover')) { const el = $$('.main .sym').find(e => e.dataset.sym === q.get('hover')); if (el) { el.scrollIntoView({ block: 'center' }); showCard(el); } }
+setTimeout(() => { instant = false; }, 60);
+
+if (q.get('selftest')) {
+  // Walks every step, file, symbol, pane and sheet, and checks each embedded line number against the code it points at.
+  try {
+    const bad = []; let defs = 0, refs = 0;
+    const flagOk = (c, ln) => c === undefined || (c === 1 ? ln.t === 'add' : ln.t === 'ctx');
+    for (const [name, list] of Object.entries(NAV)) for (const nav of list) {
+      const d = findLine(nav.def.p, nav.def.l);
+      if (d) { defs++; const ln = d.ex.lines[d.i]; if (!ln.text.includes(name)) bad.push('def ' + name); if (!flagOk(nav.def.c, ln)) bad.push('def flag ' + name); }
+      for (const x of nav.refs || []) {
+        const hit = findLine(x.p, x.l);
+        if (!hit) continue;
+        refs++;
+        const ln = hit.ex.lines[hit.i];
+        if (!ln.text.includes(name)) bad.push(`ref ${name} ${base(x.p)}:${x.l}`);
+        if (!flagOk(x.c, ln)) bad.push(`flag ${name} ${base(x.p)}:${x.l}`);
+      }
+      for (const x of nav.impls || []) { const hit = findLine(x.p, x.l); if (hit && !/func|type/.test(hit.ex.lines[hit.i].text)) bad.push(`impl ${name} ${base(x.p)}:${x.l}`); }
+    }
+    for (const s of STEPS) goStep(s.id);
+    for (const f of shownSorted()) goFile(f.path);
+    goStep('0');
+    for (const name of Object.keys(NAV)) openSym(name, NAV[name][0].def.p, 'refs', null);
+    const wide = trips().length;
+    S.lsp = 'indexing'; renderTrips(true); S.lsp = 'ready'; renderTrips(true);
+    closeAllTrips();
+
+    goStep('6.1');
+    const home = $('.p-home'), cert = T + 'certificate.go';
+    const a = openSym('decide', cert, 'refs', home);
+    const b = openLoc(cert, 471, paneEl(a.id), { c: 1 });
+    const c = openSym('apply', cert, null, paneEl(b.id));
+    const d2 = openSym('failed', cert, null, paneEl(c.id));
+    const again = openSym('decide', cert, null, paneEl(d2.id));
+    const line = trips().map(tripLabel).join('>');
+    const branch = openSym('certState', cert, null, home);
+    const branched = trips().map(tripLabel).join('>');
+    const sv = $('.stripv');
+    const shape = `panes=${$$('.stripv .pane.trip').length} chips=${$$('.journey .chip').length} scrolls=${sv.scrollWidth > sv.clientWidth} loaded=${$$('.stripv .pane.trip .code').length}`;
+    cycleWidth(a); cycleWidth(null); cycleWidth(null); cycleWidth(null);
+    movePane(-1); movePane(-1); movePane(1); movePane(1);
+    closeTrip(branch.id);
+    goStep('6.2'); const elsewhere = trips().length;
+    goStep('6.1'); const restored = trips().length;
+    setMode('classic'); const carried = trips().length; setMode('guided');
+    goHome(); closeAllTrips();
+
+    setMode('classic'); setMode('guided'); markCurrent(true); next(1); next(-1);
+    S.rules.push({ scope: 'mine', pat: '*_test.go', attr: 'skip' }); build(); render();
+    const withRule = SKIPPED.length;
+    S.rules.pop(); build(); render();
+    S.keyOnly = true; render(); const key = visibleSteps().length; for (const s of visibleSteps()) goStep(s.id); S.keyOnly = false;
+    for (const f of [openRules, openDrafts, openFinish, openAbout, openKeys]) { f(); closeSheet(); }
+    for (const f of SKIPPED) { openPeek(f); closeSheet(); }
+    S.shelfOpen = true; S.viewed.clear(); S.seen0 = false;
+
+    goStep('6.1');
+    const row = $$('.main .ln.add').find(e => e.dataset.n === '188');
+    startComment(row); $('.composer textarea').value = 'self-test'; $('.composer .btn.pri').click();
+    const drafted = S.drafts.length + ':' + $$('.main .note').length;
+    openDrafts(); $$('.sheet .btn.pri')[0].click();
+    openRules(); const inp = $('.sheet input[type=text]'); inp.value = '**/tooleval/catalogue.json'; inp.dispatchEvent(new Event('input', { bubbles: true }));
+    $$('.sheet .btn.pri').find(x => x.textContent === 'Add rule').click();
+    const afterAdd = SKIPPED.length;
+    S.rules.pop(); build(); render(); closeSheet();
+    $$('.main .vw')[0].click(); const seen = progress().done; $$('.main .vw')[0].click();
+    $$('.main .sym')[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    setTimeout(() => {
+      const shown = !$('.hc').hidden;
+      if (shown) $$('.hc .btn')[0].click();
+      document.body.dataset.hover = `card=${shown} openedPane=${trips().length}`;
+      closeAllTrips(); S.drafts = []; S.viewed.clear(); S.tripped = false; goStep('0');
+    }, 600);
+    document.body.dataset.selftest = `ok steps=${STEPS.length} keySteps=${key} files=${shownSorted().length} skipped=${SKIPPED.length} withTestRule=${withRule} unplaced=${UNPLACED.length} syms=${Object.keys(NAV).length} allOpen=${wide} defsChecked=${defs} refsChecked=${refs} bad=[${bad.join('; ')}] trail=${line} noDuplicate=${again.id === a.id} branched=${branched} ${shape} otherStep=${elsewhere} restored=${restored} carried=${carried} drafted=${drafted} afterSend=${S.drafts.length} skippedAfterAdd=${afterAdd} viewedLines=${seen}`;
+  } catch (e) { document.body.dataset.selftest = 'FAIL ' + e.message + ' | ' + String(e.stack).split('\n').slice(1, 4).join(' '); }
+}
+})();
+</script>
+</body>
+</html>

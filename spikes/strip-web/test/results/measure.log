@@ -1,0 +1,123 @@
+{
+ "errors": [],
+ "screenshots": [
+  {
+   "size": "1600x1000",
+   "files": [
+    "strip-1600x1000-initial.png",
+    "strip-1600x1000-trail.png"
+   ],
+   "paneWidth": 800,
+   "afterTrail": {
+    "scrollLeft": 800,
+    "fullyVisiblePanes": [
+     3,
+     4
+    ]
+   }
+  },
+  {
+   "size": "900x900",
+   "files": [
+    "strip-900x900-initial.png",
+    "strip-900x900-trail.png"
+   ],
+   "paneWidth": 450,
+   "afterTrail": {
+    "scrollLeft": 450,
+    "fullyVisiblePanes": [
+     3,
+     4
+    ]
+   }
+  },
+  {
+   "size": "430x900",
+   "files": [
+    "strip-430x900-half-initial.png",
+    "strip-430x900-half-trail.png"
+   ],
+   "paneWidth": 215,
+   "afterTrail": {
+    "scrollLeft": 215,
+    "fullyVisiblePanes": [
+     3,
+     4
+    ]
+   }
+  },
+  {
+   "size": "430x900?cols=auto",
+   "files": [
+    "strip-430x900-cols-auto-initial.png",
+    "strip-430x900-cols-auto-trail.png"
+   ],
+   "paneWidth": 430,
+   "afterTrail": {
+    "scrollLeft": 860,
+    "fullyVisiblePanes": [
+     4
+    ]
+   }
+  }
+ ],
+ "insertion": {
+  "summary": {
+   "allDirectlyRight": true,
+   "allFullyVisible": true,
+   "allWidthsUnchanged": true,
+   "medianClickToDomMs": 13.1,
+   "medianEditorCreateMs": 5,
+   "medianClickToFirstFrameMs": 27.4,
+   "medianClickToScrollEndMs": 522.3
+  },
+  "withoutScrollHandler": {
+   "scrollLeftAfterApply": 0,
+   "expected": 800,
+   "newPaneFullyVisible": false
+  }
+ },
+ "memory": {
+  "heapMB": {
+   "twoPanes": 4.2,
+   "eightPanes": 6.09,
+   "eightPanesLazyMargin05": 5.13,
+   "eightPanesLazyMargin0": 4.81
+  },
+  "liveEditors": {
+   "eightPanes": 8,
+   "lazyMargin05": 4,
+   "lazyMargin0": 2
+  },
+  "perEditorHeapMB": 0.32,
+  "domNodes": {
+   "twoPanes": 1673,
+   "eightPanes": 9746,
+   "lazyMargin05": 4334,
+   "lazyMargin0": 3122
+  },
+  "perEditorDomNodes": 1346,
+  "editorCreateMs": {
+   "median": 4.4,
+   "max": 16.5,
+   "n": 39
+  },
+  "sixteenPanes": {
+   "heapMB": 8.08,
+   "perEditorHeapMB": 0.28,
+   "domNodes": 20930
+  }
+ },
+ "hoverDelay": {
+  "cardAt150ms": false,
+  "cardAt400ms": true
+ },
+ "focusClickOnPartialPane": {
+  "pane": 1,
+  "scrollLeftBefore": 0,
+  "afterClick": 0,
+  "afterFiveArrowDowns": 0,
+  "focusInThatPane": true
+ }
+}
+exit 0

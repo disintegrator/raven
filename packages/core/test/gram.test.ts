@@ -1,0 +1,90 @@
+// Golden test against the pressure-test change, speakeasy-api/gram#8377 (squash-merged as 9b16c1d3b9).
+// Opt-in: runs when a clone of gram exists at PASEO_REVIEW_GRAM (default /tmp/paseo-review-scratch/gram).
+// Use a throwaway clone, never a working checkout: one test writes to its .git/info/attributes.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { ReviewEngine } from '../src/index.ts';
+
+const GRAM = process.env.PASEO_REVIEW_GRAM ?? '/tmp/paseo-review-scratch/gram';
+const skip = existsSync(join(GRAM, '.git')) ? false : `no gram clone at ${GRAM}`;
+const target = { dir: GRAM, base: '1343e575e4', head: '9b16c1d3b9' };
+const engine = new ReviewEngine();
+after(() => engine.dispose());
+
+const SHELF = [
+  '.speakeasy/out.openapi.yaml',
+  'client/dashboard/src/sdk/.speakeasy/gen.lock',
+  'client/dashboard/src/sdk/src/models/components/createingressrequestbody.ts',
+  'client/dashboard/src/sdk/src/models/components/networkingress.ts',
+  'go.sum',
+  'server/gen/http/network_ingress/client/encode_decode.go',
+  'server/gen/http/network_ingress/client/types.go',
+  'server/gen/http/network_ingress/server/encode_decode.go',
+  'server/gen/http/network_ingress/server/types.go',
+  'server/gen/http/openapi3.yaml',
+  'server/gen/network_ingress/service.go',
+  'server/internal/netingress/repo/queries.sql.go',
+  'server/internal/networkingress/repo/queries.sql.go',
+  'server/internal/tailnetgateway/repo/db.go',
+  'server/internal/tailnetgateway/repo/models.go',
+  'server/internal/tailnetgateway/repo/queries.sql.go',
+  'server/internal/testenv/testrepo/queries.sql.go',
+];
+
+test('gram#8377: totals match git and GitHub', { skip }, async () => {
+  const s = await engine.open(target);
+  assert.deepEqual(s.total, { files: 119, additions: 13246, deletions: 374 });
+});
+
+test('gram#8377: the default shelf is exactly 17 files, each naming what decided', { skip }, async () => {
+  const s = await engine.open(target);
+  const skipped = s.files.filter((f) => f.disposition === 'skipped');
+  assert.deepEqual(skipped.map((f) => f.path).sort(), SHELF);
+  const kinds = skipped.reduce<Record<string, number>>((n, f) => ({ ...n, [f.decidedBy.kind]: (n[f.decidedBy.kind] ?? 0) + 1 }), {});
+  assert.deepEqual(kinds, { attribute: 14, marker: 2, lockfile: 1 });
+  for (const f of skipped.filter((x) => x.decidedBy.kind === 'attribute')) {
+    assert.ok(f.decidedBy.kind === 'attribute' && f.decidedBy.pattern && f.decidedBy.line, `${f.path} names its pattern and line`);
+  }
+});
+
+test('gram#8377: one personal rule un-shelves server/gen/http/openapi3.yaml', { skip }, async () => {
+  const file = join(GRAM, '.git', 'info', 'attributes');
+  const before = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  writeFileSync(file, 'server/gen/http/openapi3.yaml review=show\n');
+  try {
+    const s = await engine.open(target);
+    assert.equal(s.skipped.files, 16);
+    const f = s.files.find((x) => x.path === 'server/gen/http/openapi3.yaml')!;
+    assert.deepEqual([f.disposition, f.generated], ['shown', true]);
+  } finally {
+    writeFileSync(file, before);
+  }
+});
+
+test('gram#8377: segments cover every shown changed line exactly once', { skip }, async () => {
+  const s = await engine.open(target);
+  const segments = engine.segments(s.id);
+  assert.equal(new Set(segments.map((x) => x.key)).size, segments.length, 'keys are unique');
+  assert.equal(segments.reduce((n, x) => n + x.additions, 0), s.shown.additions);
+  assert.equal(segments.reduce((n, x) => n + x.deletions, 0), s.shown.deletions);
+  const keys = new Set(segments.map((x) => x.key));
+  for (const key of [
+    'server/internal/tailnetgateway/certificate.go#decide',
+    'server/internal/tailnetgateway/certificate.go#apply',
+    'server/internal/tailnetgateway/composite.go#(*CompositeProvisioner).Apply',
+    'server/internal/netingress/queries.sql#GetActiveIngressesByDNSName',
+    "server/internal/tailnetgateway/CERTIFICATES.md#Gateway certificates and Let's Encrypt limits",
+  ]) assert.ok(keys.has(key), key);
+});
+
+test('gram#8377: a common name resolves to the definition next to where it was clicked', { skip }, async () => {
+  const s = await engine.open({ ...target, head: 'WORKTREE' });
+  const T = 'server/internal/tailnetgateway/';
+  const apply = await engine.lookup(s.id, 'apply', { path: `${T}certificate.go`, line: 479 });
+  assert.equal(`${apply.definitions[0]?.path}:${apply.definitions[0]?.line}`, `${T}certificate.go:207`);
+  assert.ok(apply.references.some((r) => r.path === `${T}certificate.go` && r.line === 479 && r.changed));
+  const sqlc = await engine.lookup(s.id, 'GetActiveIngressesByDNSName', { path: 'server/internal/netingress/lookup.go', line: 68 });
+  assert.equal(`${sqlc.definitions[0]?.path}:${sqlc.definitions[0]?.line}`, 'server/internal/netingress/queries.sql:28', 'the sqlc query is the definition to review');
+});

@@ -1,0 +1,11 @@
+gopls v0.24.0, go go1.27.4, 10 cores, 58 GiB RAM
+1 cold cache: implementations of NodeRuntime                 34.09s   10.89 GiB    2 results
+2 warm cache: implementations of NodeRuntime                 12.29s    5.83 GiB    2 results
+3 warm cache: references to Node                              5.02s    1.14 GiB    5 results
+4 warm cache: implementations of NetworkIngressProvisioner   10.89s    5.32 GiB   14 results
+5 warm cache: definition of GetActiveIngressesByDNSName       3.13s    0.79 GiB    1 results
+6 cold cache, GOMEMLIMIT=4GiB: implementations               54.33s    7.14 GiB    2 results
+7 cold cache, GOMEMLIMIT=2GiB: implementations               53.80s    7.08 GiB    2 results
+gopls disk cache after the runs: 410M
+done
+
