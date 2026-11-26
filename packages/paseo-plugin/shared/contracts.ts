@@ -12,9 +12,12 @@ export const METHOD_NAMES = Object.keys(methods) as MethodName[];
 /** A protocol method as the client calls it, with its types erased. */
 export type Caller = (input: unknown) => Promise<unknown>;
 
-/** One Paseo RPC per protocol method, named review.<method>, keeping each method's own types. */
+/** Paseo accepts only /^[a-z][a-z0-9._-]*$/ as an RPC name, so review.setPosition becomes review.review.set-position. */
+export const rpcName = (method: string) => `review.${method.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
+
+/** One Paseo RPC per protocol method, keeping each method's own types. */
 export const contracts = Object.fromEntries(
-  METHOD_NAMES.map((name) => [name, defineRpc({ name: `review.${name}`, input: methods[name].input, output: methods[name].output })]),
+  METHOD_NAMES.map((name) => [name, defineRpc({ name: rpcName(name), input: methods[name].input, output: methods[name].output })]),
 ) as unknown as ProtocolContracts;
 
 export const rpc = {

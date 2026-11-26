@@ -19,6 +19,15 @@ const PARSERS: Record<string, Parser> = {
   jsx: jsParser.configure({ dialect: 'jsx' }),
 };
 const NAME = /^[A-Za-z_$][\w$]*$/;
+
+// Names a lookup cannot resolve inside the repository: they belong to the language.
+const GO_BUILTINS = new Set(
+  'bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr any comparable true false iota nil append cap clear close complex copy delete imag len make max min new panic print println real recover _'.split(' '),
+);
+const TS_BUILTINS = new Set(
+  'string number boolean any unknown never void undefined null object symbol bigint this super true false Array ReadonlyArray Promise Record Partial Required Readonly Pick Omit Exclude Extract ReturnType Parameters Awaited Map Set WeakMap WeakSet Error Date RegExp JSON Math Object Number String Boolean Symbol console globalThis'.split(' '),
+);
+const BUILTINS: Record<string, Set<string>> = { go: GO_BUILTINS, typescript: TS_BUILTINS, tsx: TS_BUILTINS, javascript: TS_BUILTINS, jsx: TS_BUILTINS };
 const NAME_CLASS = /tok-(variableName|typeName|propertyName|definition|className|namespace|labelName)/;
 
 /** Tokens for every line of a text. Unknown languages get one plain token per line. */
@@ -26,6 +35,7 @@ export function highlightLines(language: string | undefined, text: string): Tok[
   const lines = text.split('\n');
   const parser = language ? PARSERS[language] : undefined;
   if (!parser || text.length > 1_500_000) return lines.map((l) => [{ text: l }]);
+  const builtins = BUILTINS[language!] ?? new Set<string>();
   const spans: Array<[number, number, string]> = [];
   highlightTree(parser.parse(text), classHighlighter, (from, to, classes) => spans.push([from, to, classes]));
   const out: Tok[][] = [];
@@ -44,7 +54,7 @@ export function highlightLines(language: string | undefined, text: string): Tok[
       if (a > cur) toks.push({ text: text.slice(cur, a) });
       if (b > a) {
         const word = text.slice(a, b);
-        toks.push({ text: word, cls, ...(NAME_CLASS.test(cls) && NAME.test(word) ? { ident: true } : {}) });
+        toks.push({ text: word, cls, ...(NAME_CLASS.test(cls) && NAME.test(word) && !builtins.has(word) ? { ident: true } : {}) });
         cur = b;
       }
     }
