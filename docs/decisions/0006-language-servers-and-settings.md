@@ -1,7 +1,8 @@
 # 0006 Language servers from a table, set up in the tool's own settings
 
-Status: built on branch `lsp`, 2026-11-26, to be tried before it is merged. Replaces two points of
-0003: the cap of two servers and the 12 GiB default.
+Status: accepted and merged to `main`, 2026-11-26. Built on branch `lsp` and tried in Paseo first;
+the trust design was changed on the way (see "Who decides what runs"). Replaces two points of 0003:
+the cap of two servers and the 12 GiB default.
 
 ## Question
 
