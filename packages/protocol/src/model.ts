@@ -339,6 +339,8 @@ export const LspServer = z.object({
   memory: z.number().optional(),
   /** What it is doing while loading, or why it is missing or failed. */
   note: z.string().optional(),
+  /** The tool that gave it the project's own tool versions and variables, when one did: "mise". */
+  environment: z.string().optional(),
 });
 export type LspServer = z.infer<typeof LspServer>;
 

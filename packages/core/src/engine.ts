@@ -510,6 +510,7 @@ export class ReviewEngine {
           ...(row.product ? { product: row.product } : {}),
           ...(row.memory ? { memory: row.memory } : {}),
           ...(row.note ? { note: row.note } : {}),
+          ...(row.environment ? { environment: row.environment } : {}),
         });
       }
     }

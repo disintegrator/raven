@@ -10,6 +10,8 @@ import type { FoundCommand } from './resolve.ts';
 /** Documents kept open in a server. Past this, the one asked about longest ago is closed. */
 const MAX_OPEN_DOCUMENTS = 48;
 const STDERR_LINES = 12;
+/** How long after starting a server may take to say it is reading the project. */
+const SETTLE_MS = 4000;
 
 export interface SessionInit {
   /** The server's row in the settings: "go". */
@@ -83,6 +85,8 @@ export class Session {
   private readonly stderr: string[] = [];
   private exited = false;
   private ready = false;
+  /** Set once the server has finished its first piece of work or answered something: it has read the project. */
+  private warmed = false;
 
   constructor(init: SessionInit) {
     this.name = init.name;
@@ -209,8 +213,10 @@ export class Session {
     if (token === undefined || !value) return;
     // gopls ends its messages with advice for editor users: (Set "analysisProgressReporting" to false …).
     const say = (title: string | undefined, message: string | undefined) => [title, message?.replace(/\s*\(Set "[^)]*\)\s*$/, '')].filter(Boolean).join(': ');
-    if (value.kind === 'end') this.progress.delete(token);
-    else if (value.kind === 'begin') this.progress.set(token, say(value.title, value.message));
+    if (value.kind === 'end') {
+      this.progress.delete(token);
+      if (!this.progress.size) this.warmed = true;
+    } else if (value.kind === 'begin') this.progress.set(token, say(value.title, value.message));
     else if (value.kind === 'report' && value.message) this.progress.set(token, say((this.progress.get(token) ?? '').split(': ')[0], value.message));
   }
 
@@ -218,6 +224,15 @@ export class Session {
   busy(): string | undefined {
     for (const text of this.progress.values()) if (text) return text;
     return this.progress.size ? 'working' : undefined;
+  }
+
+  /**
+   * Still reading the project for the first time. Servers go on reporting work for as long as they
+   * run (gopls analyses in the background), so later work is not loading: by then it answers. A
+   * server gets a few seconds after starting to say what it is doing before it counts as ready.
+   */
+  get loading(): boolean {
+    return this.running && !this.warmed && (this.progress.size > 0 || Date.now() - this.startedAt < SETTLE_MS);
   }
 
   get running(): boolean {
@@ -271,7 +286,9 @@ export class Session {
     this.lastUsed = Date.now();
     this.active++;
     try {
-      return await this.conn.request<T>(method, params, signal);
+      const result = await this.conn.request<T>(method, params, signal);
+      this.warmed = true;
+      return result;
     } finally {
       this.active--;
       this.lastUsed = Date.now();

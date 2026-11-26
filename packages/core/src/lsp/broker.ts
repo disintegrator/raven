@@ -45,6 +45,8 @@ export interface ServerStatus {
   memory?: number;
   /** What it is doing while loading, or why it is missing or failed, or a remark about its environment. */
   note?: string;
+  /** The tool that gave the project's environment to it, when one did: "mise". */
+  environment?: string;
 }
 
 export interface BrokerOptions {
@@ -90,7 +92,7 @@ export class Broker {
   private readonly starting = new Map<string, { name: string; folder: string; promise: Promise<Session> }>();
   private readonly refused = new Map<string, Refusal>();
   private readonly crashes = new Map<string, number[]>();
-  private readonly remarks = new WeakMap<Session, string>();
+  private readonly remarks = new WeakMap<Session, { note?: string; via?: string }>();
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
   private disposed = false;
@@ -190,7 +192,7 @@ export class Broker {
       }
       this.sessions.set(key, session);
       this.refused.delete(key);
-      if (environment.note) this.remarks.set(session, environment.note);
+      this.remarks.set(session, { ...(environment.note ? { note: environment.note } : {}), ...(environment.via ? { via: environment.via } : {}) });
       this.timer ??= setInterval(() => void this.tick(), this.tickMs).unref();
       return session;
     }
@@ -304,13 +306,15 @@ export class Broker {
     const out: ServerStatus[] = [];
     for (const session of this.sessions.values()) {
       if (!session.running) continue;
-      const busy = session.busy();
+      const loading = session.loading;
       const remark = this.remarks.get(session);
+      const note = loading ? session.busy() ?? 'Starting' : remark?.note;
       out.push({
-        name: session.name, folder: session.folder, state: busy ? 'loading' : 'ready', command: session.command.bin,
+        name: session.name, folder: session.folder, state: loading ? 'loading' : 'ready', command: session.command.bin,
         ...(session.product ? { product: session.product } : {}),
         ...(session.memory ? { memory: session.memory } : {}),
-        ...(busy ?? remark ? { note: busy ?? remark } : {}),
+        ...(note ? { note } : {}),
+        ...(remark?.via ? { environment: remark.via } : {}),
       });
     }
     for (const start of this.starting.values()) out.push({ name: start.name, folder: start.folder, state: 'starting' });

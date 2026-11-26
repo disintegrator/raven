@@ -197,7 +197,8 @@ test('status lists the servers a change needs, and starting them loads the proje
   assert.equal(before.used, 0);
   await e.lspStatus(set.id, true);
   let now = await e.lspStatus(set.id);
-  for (let i = 0; i < 100 && now.servers[0]!.state !== 'ready'; i++) {
+  // A server that reports no work of its own counts as loading for its first few seconds.
+  for (let i = 0; i < 240 && now.servers[0]!.state !== 'ready'; i++) {
     await new Promise((r) => setTimeout(r, 50));
     now = await e.lspStatus(set.id);
   }

@@ -434,7 +434,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
           h('td', { text: `${s.languages.join(', ')}: ${fmt(s.files)} file${s.files === 1 ? '' : 's'} here` }),
           h('td', null, h(`span.tag${cls}`, { text: word })),
           h('td.nw', { text: s.memory ? bytes(s.memory) : '' }),
-          h('td', null, s.command ? h('div.mono.fs', { text: s.command }) : null, s.folder ? h('div.muted.small', { text: s.folder === '.' ? 'for the whole repository' : `for ${s.folder}` }) : null)),
+          h('td', null, s.command ? h('div.mono.fs', { text: s.command }) : null, s.folder ? h('div.muted.small', { text: `${s.folder === '.' ? 'for the whole repository' : `for ${s.folder}`}${s.environment ? `, with the project's tools from ${s.environment}` : ''}` }) : null)),
         s.note ? h('tr.why', null, h('td', { colSpan: 5, text: s.note })) : null,
       ];
     };

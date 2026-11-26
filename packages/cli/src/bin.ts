@@ -142,7 +142,7 @@ function serversText(s: LspStatus): string {
   if (s.note) lines.push(s.note);
   if (!s.servers.length) lines.push('No file in this change has a language server set up for it.');
   else {
-    lines.push(table([['SERVER', 'STATE', 'FILES', 'FOLDER', 'MEMORY', 'RUNS'], ...s.servers.map((x) => [x.name, x.state, String(x.files), x.folder ?? '', x.memory ? formatBytes(x.memory) : '', [x.product, x.command].filter(Boolean).join(', ')])]));
+    lines.push(table([['SERVER', 'STATE', 'FILES', 'FOLDER', 'MEMORY', 'RUNS'], ...s.servers.map((x) => [x.name, x.state, String(x.files), x.folder ?? '', x.memory ? formatBytes(x.memory) : '', [x.product, x.command, x.environment ? `tools from ${x.environment}` : ''].filter(Boolean).join(', ')])]));
     for (const x of s.servers) if (x.note) lines.push(`  ${x.name}: ${x.note}`);
   }
   lines.push(`Memory: ${formatBytes(s.used)} in use${s.budget ? ` of ${formatBytes(s.budget)} allowed` : ', no limit set'}`);
