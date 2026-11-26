@@ -1,7 +1,10 @@
 // The one table of methods a host exposes. A host maps each entry to its own transport:
 // Paseo RPCs in the plugin, JSON-RPC over stdio or WebSocket in the CLI.
 import { z } from 'zod';
-import { ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, FileView, NavResult, ReviewPosition, ReviewState, Rule, RuleValue, Segment } from './model.ts';
+import {
+  ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, NavResult, PullRequestInfo, ReviewPosition,
+  ReviewState, Rule, RuleValue, Segment,
+} from './model.ts';
 
 const ChangeSetRef = z.object({ changeSetId: z.string() });
 
@@ -59,6 +62,19 @@ export const methods = {
       }).optional(),
     }),
     output: NavResult,
+  },
+  /** Which commit last changed each line of a changed file, at the merge base (the old side of the diff). */
+  'history.blame': { input: z.object({ changeSetId: z.string(), path: z.string() }), output: FileBlame },
+  /** The commits that shaped lines start to end of a file at the merge base, newest first. */
+  'history.lines': {
+    input: z.object({ changeSetId: z.string(), path: z.string(), start: z.number().int().positive(), end: z.number().int().positive() }),
+    output: LineHistory,
+  },
+  'history.commit': { input: z.object({ changeSetId: z.string(), sha: z.string().regex(/^[0-9a-f]{7,64}$/) }), output: CommitDetail },
+  /** A pull request's title and description, from GitHub through the gh command, cached on disk. */
+  'history.pullRequest': {
+    input: z.object({ changeSetId: z.string(), number: z.number().int().positive() }),
+    output: z.object({ pr: PullRequestInfo.optional(), unavailable: z.string().optional() }),
   },
   'feedback.preview': {
     input: ChangeSetRef,

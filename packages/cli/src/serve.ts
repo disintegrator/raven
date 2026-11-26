@@ -3,7 +3,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { handlers, ReviewEngine } from '@paseo-review/core';
+import { handlers, ReviewEngine, type EngineOptions } from '@paseo-review/core';
 import { methods, type MethodName } from '@paseo-review/protocol';
 
 export interface ServeOptions {
@@ -13,6 +13,8 @@ export interface ServeOptions {
   title?: string;
   port: number;
   host: string;
+  /** Engine settings: where state and caches live, and the gh runner (tests keep GitHub out). */
+  engine?: EngineOptions;
 }
 
 async function body(req: IncomingMessage): Promise<unknown> {
@@ -28,7 +30,7 @@ function send(res: ServerResponse, status: number, value: unknown, type = 'appli
 }
 
 export async function serve(opts: ServeOptions): Promise<{ url: string; close(): Promise<void> }> {
-  const engine = new ReviewEngine();
+  const engine = new ReviewEngine(opts.engine);
   const table = handlers(engine);
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL('./web/main.ts', import.meta.url))],

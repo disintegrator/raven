@@ -285,3 +285,82 @@ export const NavResult = z.object({
   sameName: z.array(NavLoc).optional(),
 });
 export type NavResult = z.infer<typeof NavResult>;
+
+// ------------------------------------------------------------------ history of existing code
+
+/** A commit as the history views list it. Who wrote it is in CommitDetail, for the commit pane. */
+export const CommitBrief = z.object({
+  sha: z.string(),
+  /** The subject, without a pull request number at its end. */
+  subject: z.string(),
+  /** The pull request it came from: a squash-merge subject "… (#123)", or "Merge pull request #123 …". */
+  pr: z.number().int().optional(),
+  /** Author date, in Unix seconds. */
+  time: z.number().int(),
+});
+export type CommitBrief = z.infer<typeof CommitBrief>;
+
+/** Which commit last changed each line of a file as it was at the merge base: the old side of its diff. */
+export const FileBlame = z.object({
+  /** The commit blamed: the merge base. */
+  at: z.string(),
+  /** Consecutive lines last changed by the same commit, by line number at the merge base. */
+  runs: z.array(z.object({ start: z.number().int(), end: z.number().int(), sha: z.string() })),
+  commits: z.record(z.string(), CommitBrief),
+  /** Set when the history stops early (a shallow clone): older lines point at this commit. */
+  boundary: z.string().optional(),
+});
+export type FileBlame = z.infer<typeof FileBlame>;
+
+/** One change to a range of lines, in a history listed newest first. */
+export const HistoryEntry = z.object({
+  commit: CommitBrief,
+  /** Files the whole commit changed. */
+  files: z.number().int(),
+  /** A change across very many files (a rename, a formatter): shown folded. */
+  sweeping: z.boolean(),
+  /** Listed in the repository's .git-blame-ignore-revs. */
+  ignored: z.boolean(),
+  additions: z.number().int(),
+  deletions: z.number().int(),
+  /** The commit's diff of these lines: hunk headers, then +, - and context lines. */
+  diff: z.array(z.string()),
+});
+export type HistoryEntry = z.infer<typeof HistoryEntry>;
+
+/** The commits that shaped a range of lines at the merge base: a declaration's history. */
+export const LineHistory = z.object({
+  path: z.string(),
+  start: z.number().int(),
+  end: z.number().int(),
+  entries: z.array(HistoryEntry),
+  /** Older changes exist than were read. */
+  truncated: z.boolean(),
+});
+export type LineHistory = z.infer<typeof LineHistory>;
+
+export const CommitDetail = CommitBrief.extend({
+  /** The message after the subject. */
+  body: z.string(),
+  author: z.object({ name: z.string(), email: z.string() }),
+  parents: z.array(z.string()),
+  /** Files it changed, against its first parent; the first 200. */
+  files: z.array(z.object({ path: z.string(), additions: z.number().int(), deletions: z.number().int() })),
+  filesTotal: z.number().int(),
+  /** The commit and its pull request on GitHub, when the repository is there. */
+  url: z.string().optional(),
+  prUrl: z.string().optional(),
+});
+export type CommitDetail = z.infer<typeof CommitDetail>;
+
+export const PullRequestInfo = z.object({
+  number: z.number().int(),
+  title: z.string(),
+  body: z.string(),
+  url: z.string(),
+  /** The GitHub login of who opened it. */
+  author: z.string().optional(),
+  state: z.string(),
+  mergedAt: z.string().optional(),
+});
+export type PullRequestInfo = z.infer<typeof PullRequestInfo>;

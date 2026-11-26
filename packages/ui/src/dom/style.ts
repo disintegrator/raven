@@ -134,8 +134,19 @@ export const STYLE = `
 .pr-root .more{padding:6px 12px;color:var(--fg2);font-size:12px;border-top:1px solid var(--line)}
 
 .pr-root .code{font-family:var(--mono);font-size:var(--code-size);line-height:var(--code-line);tab-size:4;overflow-x:hidden}
-.pr-root .ln{display:grid;grid-template-columns:44px 44px 16px minmax(0,1fr);min-height:var(--code-line);position:relative}
-.pr-root .code.one .ln{grid-template-columns:52px 16px minmax(0,1fr)}
+.pr-root .ln{display:grid;grid-template-columns:var(--lane,0px) 44px 44px 16px minmax(0,1fr);min-height:var(--code-line);position:relative}
+.pr-root .code.one .ln{grid-template-columns:var(--lane,0px) 52px 16px minmax(0,1fr)}
+/* The history lane: which commit last changed each existing line. Its edge is brighter the newer the change. */
+.pr-root.hist .code.blamed{--lane:58px}
+.pr-root .lane{overflow:hidden;white-space:nowrap;padding:0 6px 0 4px;font:10.5px/var(--code-line) var(--mono);color:var(--fg3);border-right:2px solid transparent;user-select:none}
+.pr-root .lane[data-sha]{cursor:pointer}
+.pr-root .lane.a1{border-right-color:color-mix(in srgb,var(--accent2) 95%,transparent);color:var(--fg2)}
+.pr-root .lane.a2{border-right-color:color-mix(in srgb,var(--accent2) 55%,transparent)}
+.pr-root .lane.a3{border-right-color:color-mix(in srgb,var(--accent2) 28%,transparent)}
+.pr-root .lane.a4{border-right-color:color-mix(in srgb,var(--fg3) 40%,transparent)}
+.pr-root .lane[data-sha]:hover{background:var(--s2);color:var(--accent2)}
+.pr-root .origin{padding:4px 12px 4px calc(var(--lane,0px) + 12px);font:12px/1.5 var(--ui);color:var(--fg2);background:color-mix(in srgb,var(--del) 7%,var(--s0));border-top:1px solid var(--line)}
+.pr-root:not(.hist) .origin{display:none}
 .pr-root .gut{color:var(--fg3);text-align:right;padding-right:8px;user-select:none;font-variant-numeric:tabular-nums}
 .pr-root .mk{color:var(--fg3);text-align:center;user-select:none}
 .pr-root .src{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:12px}
@@ -145,12 +156,12 @@ export const STYLE = `
 .pr-root .fb.is-new .ln.add .mk,.pr-root .fb.is-gone .ln.remove .mk{visibility:hidden}
 .pr-root .fb.is-new .code{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--add) 55%,transparent)}
 .pr-root .fb.is-gone .code{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--del) 55%,transparent)}
-.pr-root .code.one .note,.pr-root .code.one .composer{margin-left:72px}
+.pr-root .code.one .note,.pr-root .code.one .composer{margin-left:calc(72px + var(--lane,0px))}
 .pr-root .ln.mark{background:color-mix(in srgb,var(--accent2) 16%,transparent);box-shadow:inset 3px 0 0 var(--accent2)}
 .pr-root .ln.hit{background:color-mix(in srgb,var(--warn) 28%,transparent)}
 .pr-root .ln.flash{animation:pr-flash 1.6s ease-out}
 @keyframes pr-flash{from{background-color:color-mix(in srgb,var(--accent2) 45%,transparent)}}
-.pr-root .cbtn{position:absolute;left:3px;top:1px;width:17px;height:17px;border-radius:4px;background:var(--accent);color:var(--on-accent);font:600 13px/17px var(--ui);text-align:center;opacity:0}
+.pr-root .cbtn{position:absolute;left:calc(var(--lane,0px) + 3px);top:1px;width:17px;height:17px;border-radius:4px;background:var(--accent);color:var(--on-accent);font:600 13px/17px var(--ui);text-align:center;opacity:0}
 .pr-root .ln:hover .cbtn,.pr-root .cbtn:focus-visible{opacity:1}
 .pr-root .id{cursor:pointer;border-radius:2px}
 .pr-root .id:hover{background:color-mix(in srgb,var(--accent2) 24%,transparent);text-decoration:underline;text-underline-offset:3px}
@@ -161,7 +172,7 @@ export const STYLE = `
 .pr-root .tok-number,.pr-root .tok-bool,.pr-root .tok-null,.pr-root .tok-atom,.pr-root .tok-literal,.pr-root .tok-propertyName{color:var(--n)}
 .pr-root .tok-definition{color:var(--f)}
 .pr-root .tok-typeName,.pr-root .tok-className,.pr-root .tok-namespace{color:var(--t)}
-.pr-root .note,.pr-root .composer{margin:4px 0 6px 104px;max-width:min(74ch,calc(100% - 120px));padding:7px 10px;border:1px solid var(--line2);border-radius:6px;background:var(--s1);font-family:var(--ui);font-size:13px;white-space:normal;line-height:1.45}
+.pr-root .note,.pr-root .composer{margin:4px 0 6px calc(104px + var(--lane,0px));max-width:min(74ch,calc(100% - 120px));padding:7px 10px;border:1px solid var(--line2);border-radius:6px;background:var(--s1);font-family:var(--ui);font-size:13px;white-space:normal;line-height:1.45}
 .pr-root .note.sent{opacity:.7}
 .pr-root .note-h{font-size:12px;font-weight:600;color:var(--fg2);margin-bottom:2px;display:flex;gap:8px}
 .pr-root .composer textarea{display:block;width:100%;min-height:60px;resize:vertical}
@@ -177,6 +188,24 @@ export const STYLE = `
 .pr-root .sec h4{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--fg2);margin:10px 0 2px}
 .pr-root .sec .n{color:var(--fg3);font-weight:400}
 .pr-root .sec .lead{margin:2px 0 8px;line-height:1.5;max-width:72ch}
+.pr-root .btn.on{background:var(--s2);border-color:var(--accent2)}
+.pr-root .sy-title{font-size:15px;font-weight:600;line-height:1.35}
+.pr-root .sy .sub{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px;color:var(--fg2);font-size:12px}
+.pr-root .nw{white-space:nowrap}
+.pr-root .hist{border-top:1px solid var(--line);padding:6px 0}
+.pr-root .hist-h{display:flex;align-items:baseline;gap:8px;min-width:0}
+.pr-root .hist-h .subj{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pr-root .hist.folded .hist-h{opacity:.6}
+.pr-root .hist.cur{box-shadow:inset 3px 0 0 var(--accent2);padding-left:9px}
+.pr-root .sec .hist summary{padding:2px 0 0;font-weight:400}
+.pr-root .hdiff{margin-top:4px;border:1px solid var(--line);border-radius:6px;overflow:auto;background:var(--s0);font:var(--code-size)/var(--code-line) var(--mono)}
+.pr-root .hdiff>div{white-space:pre-wrap;overflow-wrap:anywhere;padding:0 8px}
+.pr-root .hdiff .ha{background:var(--add-bg)}
+.pr-root .hdiff .hd{background:var(--del-bg)}
+.pr-root .hdiff .hh{color:var(--fg3)}
+.pr-root .msg{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;max-width:78ch}
+.pr-root .cf{display:flex;gap:8px;padding:2px 0;font-size:12px;min-width:0}
+.pr-root .cf .fn{min-width:0;font-family:var(--mono)}
 .pr-root .sec details summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--fg2);padding:8px 0 2px}
 .pr-root .loc{display:block;width:100%;padding:4px 8px;border-radius:6px}
 .pr-root button.loc:hover{background:var(--s2)}

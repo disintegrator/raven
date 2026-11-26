@@ -23,5 +23,9 @@ export function handlers(engine: ReviewEngine): Handlers {
     'text.read': ({ changeSetId, path, start, end }) => engine.read(changeSetId, path, start, end),
     'nav.lookup': ({ changeSetId, name, from }) => engine.lookup(changeSetId, name, from),
     'feedback.preview': ({ changeSetId }) => engine.feedback(changeSetId),
+    'history.blame': ({ changeSetId, path }) => engine.blame(changeSetId, path),
+    'history.lines': ({ changeSetId, path, start, end }) => engine.lineHistory(changeSetId, path, start, end),
+    'history.commit': ({ changeSetId, sha }) => engine.commit(changeSetId, sha),
+    'history.pullRequest': ({ changeSetId, number }) => engine.pullRequest(changeSetId, number),
   };
 }

@@ -3,13 +3,16 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import type {
-  BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, FileView, NavResult, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
+  BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, NavResult, PullRequestInfo,
+  ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
 } from '@paseo-review/protocol';
 import { feedbackMarkdown } from './feedback/markdown.ts';
 import { baseOptions } from './git/bases.ts';
 import { blobSizes, decodeText, readBlobHead, readBlobs } from './git/blobs.ts';
 import { diffFiles, mergeBase, snapshotWorktree, type FileDiff } from './git/changeset.ts';
 import { gitText } from './git/exec.ts';
+import { blameFile, commitDetail, ignoredRevs, lineHistory, type GitHubHome } from './history/git.ts';
+import { githubHome, PullRequests, type GhRun } from './history/github.ts';
 import { defaultBaseRef, openRepo, resolveCommit, treeOf, type Repo } from './git/repo.ts';
 import { approxLookup } from './nav/approx.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
@@ -27,7 +30,16 @@ const HEADER_BYTES = 16 * 1024;
 export interface EngineOptions {
   /** Where review state is kept. Defaults to $XDG_STATE_HOME/paseo-review. */
   stateRoot?: string;
+  /** Where fetched pull requests are cached. Defaults to $XDG_CACHE_HOME/paseo-review. */
+  cacheRoot?: string;
+  /** Runs the gh command; tests replace it. */
+  gh?: GhRun;
+  /** A commit changing at least this many files is folded in histories as a sweeping change. */
+  sweepingFiles?: number;
 }
+
+/** Blames kept in memory, most recent last; a blame at a fixed commit never changes. */
+const MAX_BLAMES = 200;
 
 interface OpenChangeSet {
   repo: Repo;
@@ -52,10 +64,14 @@ export class ReviewEngine {
   private readonly sets = new Map<string, OpenChangeSet>();
   private readonly evaluators = new Map<string, AttrEvaluator>();
   private readonly stores = new Map<string, ReviewStore>();
+  private readonly blames = new Map<string, Promise<FileBlame>>();
+  private readonly homes = new Map<string, Promise<GitHubHome | undefined>>();
+  private readonly pulls: PullRequests;
   private readonly options: EngineOptions;
 
   constructor(options: EngineOptions = {}) {
     this.options = options;
+    this.pulls = new PullRequests(options.cacheRoot, options.gh);
   }
 
   private evaluator(repo: Repo): AttrEvaluator {
@@ -275,6 +291,64 @@ export class ReviewEngine {
     }, name, from, plan);
   }
 
+  // ------------------------------------------------------------------ history of existing code
+
+  /** Which commit last changed each line of a changed file at the merge base: the old side of its diff. */
+  async blame(changeSetId: string, path: string): Promise<FileBlame> {
+    const set = this.get(changeSetId);
+    const file = set.summary.files.find((f) => f.path === path);
+    const at = set.summary.mergeBase;
+    if (!file?.oldBlob || file.binary) return { at, runs: [], commits: {} };
+    const key = `${set.repo.commonDir}\0${at}\0${file.oldPath ?? file.path}`;
+    let blame = this.blames.get(key);
+    if (!blame) {
+      blame = blameFile(set.repo, at, file.oldPath ?? file.path);
+      this.blames.set(key, blame);
+      blame.catch(() => this.blames.delete(key));
+      for (const k of this.blames.keys()) if (this.blames.size > MAX_BLAMES) this.blames.delete(k);
+    }
+    return blame;
+  }
+
+  /** The commits that shaped lines start to end of a file at the merge base (a declaration's history). */
+  async lineHistory(changeSetId: string, path: string, start: number, end: number): Promise<LineHistory> {
+    const set = this.get(changeSetId);
+    const file = set.summary.files.find((f) => f.path === path);
+    const empty: LineHistory = { path, start, end, entries: [], truncated: false };
+    if (file && !file.oldBlob) return empty; // new in this change: no history yet
+    const at = set.summary.mergeBase;
+    const basePath = file?.oldPath ?? path;
+    // git rejects a range past the end of the file; the old text, when known, bounds it.
+    const old = this.text(changeSetId, path, 'old');
+    const lines = old === undefined ? undefined : old.split('\n').length - (old.endsWith('\n') ? 1 : 0);
+    const last = lines ? Math.min(end, Math.max(1, lines)) : end;
+    if (start > last) return empty;
+    return lineHistory(set.repo, at, basePath, start, last, {
+      ignored: await ignoredRevs(set.repo, at),
+      ...(this.options.sweepingFiles ? { sweepingFiles: this.options.sweepingFiles } : {}),
+    });
+  }
+
+  /** One commit: message, author, files, and its GitHub links when the repository is on GitHub. */
+  async commit(changeSetId: string, sha: string): Promise<CommitDetail> {
+    const set = this.get(changeSetId);
+    return commitDetail(set.repo, sha, await this.githubHome(set.repo));
+  }
+
+  /** A pull request's title and description, from GitHub through gh, cached on disk. */
+  async pullRequest(changeSetId: string, number: number): Promise<{ pr?: PullRequestInfo; unavailable?: string }> {
+    const set = this.get(changeSetId);
+    const home = await this.githubHome(set.repo);
+    if (!home) return { unavailable: 'this repository has no GitHub remote named origin' };
+    return this.pulls.get(home, number);
+  }
+
+  private githubHome(repo: Repo): Promise<GitHubHome | undefined> {
+    let home = this.homes.get(repo.commonDir);
+    if (!home) this.homes.set(repo.commonDir, (home = githubHome(repo)));
+    return home;
+  }
+
   async reviewState(changeSetId: string): Promise<ReviewState> {
     return this.get(changeSetId).store.state(this.segments(changeSetId));
   }
@@ -389,5 +463,7 @@ export class ReviewEngine {
     this.evaluators.clear();
     this.sets.clear();
     this.stores.clear();
+    this.blames.clear();
+    this.homes.clear();
   }
 }

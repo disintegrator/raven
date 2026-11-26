@@ -25,10 +25,19 @@ imports, and what is written before the name, tell which package or file can hol
 name from the standard library or a dependency, such as `bufio.NewScanner`, is shown as defined
 outside the repository, with a link to its documentation, not matched to a same-named function in it.
 
+Line history shows the pull request that last changed each unchanged and removed line, beside the
+line; the lane's edge is brighter the newer the change. Each block of removed lines says which pull
+requests added it. A declaration's History button opens the commits that shaped it, newest first,
+down to the one that created it; a sweeping change, such as a rename across a thousand files, is
+folded. Clicking a pull request number opens its commit: the message, who wrote it, the files it
+changed, and the pull request's description, which is fetched from GitHub with the `gh` command and
+cached. The Line history button in the header turns the lane off.
+
 Comments sit under their line. Send them to an agent in the workspace, with file and line context, or
 copy them as Markdown.
 
 Review state is kept in `~/.local/state/paseo-review`, outside the repository and outside Paseo's
 plugin settings. The panel runs in the desktop app and in the browser; phones show a short notice.
-The plugin reads the workspace's repository with git and writes only to attributes files when you add
-or remove a rule.
+The plugin reads the workspace's repository with git, and reads pull requests from GitHub with `gh`,
+cached in `~/.cache/paseo-review`. It writes to the repository only to change attributes files when
+you add or remove a rule.

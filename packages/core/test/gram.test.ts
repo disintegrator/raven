@@ -28,6 +28,20 @@ test('a merged change offers no other base: against main today it is empty', { s
   assert.deepEqual(s.baseOptions.map((o) => o.ref), ['1343e575e4']);
 });
 
+test('gram#8377: removed code names the pull requests that wrote it', { skip }, async () => {
+  const s = await engine.open(target);
+  const b = await engine.blame(s.id, 'server/internal/netingress/attestation.go');
+  const count = new Map<number, number>();
+  for (let n = 79; n <= 94; n++) {
+    const sha = b.runs.find((r) => n >= r.start && n <= r.end)!.sha;
+    count.set(b.commits[sha]!.pr!, (count.get(b.commits[sha]!.pr!) ?? 0) + 1);
+  }
+  assert.deepEqual(Object.fromEntries(count), { 5922: 14, 5923: 2 });
+  const h = await engine.lineHistory(s.id, 'server/cmd/gram/deps.go', 1423, 1599);
+  assert.ok(h.entries.some((e) => e.commit.pr === 7265 && e.sweeping), 'the 1,315-file rename is folded');
+  assert.equal(h.entries.at(-1)?.commit.pr, 3508, 'newPublishers was created in #3508');
+});
+
 // The bug report: clicking NewScanner in bufio.NewScanner (ci/cmd/shard/affected.go, #8975) opened
 // server/internal/risk's NewScanner, the only same-named function in the repository.
 const reportSkip = skip || (hasRef('c8795eb462') ? false : 'commit c8795eb462 (#8975) not in the clone');

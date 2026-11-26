@@ -1,6 +1,9 @@
 // The review app: header, a sideways strip of panes (outline, your place, side trips), sheets.
 // Plain DOM so any web host can mount it. Host specifics come in through ReviewClient and HostTheme.
-import type { BaseOption, ChangedFile, Comment, DecidedBy, FileView, NavLoc, NavOutside, NavResult, ReviewState, Rule, Segment, Totals } from '@paseo-review/protocol';
+import type {
+  BaseOption, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, NavLoc, NavOutside, NavResult, ReviewState, Rule,
+  Segment, Totals,
+} from '@paseo-review/protocol';
 import type { AgentChoice, HostTheme, ReviewClient } from '../client.ts';
 import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
 import { label, Trails, type Pane, type PaneTarget } from '../model/trail.ts';
@@ -28,6 +31,27 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The name written before a dot at the end of some text: `bufio` in "scanner := bufio.". */
 const QUALIFIER = /([A-Za-z_$][\w$]*)\s*\??\.\s*$/;
 type SymbolTarget = Extract<PaneTarget, { kind: 'symbol' }>;
+
+const DAY = 86_400;
+const ageDays = (time: number) => (Date.now() / 1000 - time) / DAY;
+/** Four steps of age for the history lane: two weeks, three months, a year, older. */
+const ageClass = (time: number) => { const d = ageDays(time); return d < 14 ? 'a1' : d < 90 ? 'a2' : d < 365 ? 'a3' : 'a4'; };
+function ago(time: number): string {
+  const d = Math.floor(ageDays(time));
+  if (d < 1) return 'today';
+  if (d < 14) return `${d} day${d === 1 ? '' : 's'} ago`;
+  if (d < 63) return `${Math.round(d / 7)} weeks ago`;
+  if (d < 365) return `${Math.round(d / 30.4)} months ago`;
+  const y = Math.round(d / 365);
+  return `${y} year${y === 1 ? '' : 's'} ago`;
+}
+const dateOf = (time: number) => new Date(time * 1000).toISOString().slice(0, 10);
+/** How a commit is named in the review: its pull request, else its short sha. */
+const prLabel = (c: { pr?: number; sha: string }) => (c.pr ? `#${c.pr}` : c.sha.slice(0, 7));
+/** A subject for a sentence, without a conventional commit prefix: "feat(x): add y" reads "add y". */
+/** Two texts that differ only in line endings and surrounding space. */
+const same = (a: string, b: string) => a.replace(/\r\n/g, '\n').trim() === b.replace(/\r\n/g, '\n').trim();
+const plainSubject = (s: string) => s.replace(/^[a-z]+(\([^)]*\))?!?:\s*/i, '');
 const isTest = (p: string) => /(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|_test\.py)$/.test(p);
 
 export function describe(d: DecidedBy): string {
@@ -56,6 +80,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   const root = h('div.pr-root', { tabindex: '-1', 'data-pmono': '' });
   const setTheme = (t: HostTheme) => { for (const [k, v] of Object.entries(themeVars(t))) root.style.setProperty(k, v); };
   setTheme(initialTheme);
+  root.classList.add('hist');
 
   const S = {
     summary: undefined as Opened | undefined,
@@ -71,6 +96,9 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     views: new Map<string, Promise<FileView>>(),
     tokens: new Map<string, Tok[][]>(),
     expandAll: new Set<string>(),
+    /** Show which commit last changed each existing line, and where removed code came from. */
+    history: true,
+    blames: new Map<string, Promise<FileBlame>>(),
     find: { open: false, q: '', hits: [] as number[], at: -1 },
     shelfOpen: false,
     error: '',
@@ -141,6 +169,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       for (const s of segments) (S.byPath.get(s.path) ?? S.byPath.set(s.path, []).get(s.path)!).push(s);
       S.state = state;
       S.views.clear();
+      S.blames.clear();
       S.tokens.clear();
       const list = order();
       if (!list.some((f) => f.path === S.path)) {
@@ -181,6 +210,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
             h('button' + (S.mode === 'outline' ? '.on' : ''), { onclick: () => setMode('outline'), text: 'Outline', 'aria-pressed': String(S.mode === 'outline') }),
             h('button' + (S.mode === 'files' ? '.on' : ''), { onclick: () => setMode('files'), text: 'Files', 'aria-pressed': String(S.mode === 'files') })),
           h('button.btn', { onclick: () => toggleScope(), title: 'Switch between everything since the base (uncommitted work included) and committed work only' }, S.scope === 'all' ? 'Uncommitted included' : 'Committed only'),
+          h(`button.btn${S.history ? '.on' : ''}`, { onclick: () => toggleHistory(), 'aria-pressed': String(S.history), title: 'Show which commit last changed each existing line, and where removed code came from' }, 'Line history'),
           h('button.btn', { onclick: () => openFind(), title: 'Find in this file (/)' }, 'Find'),
           h('button.btn', { onclick: () => void openRules(), title: 'Rules for generated files (r)' }, 'Rules', h('span.count', { text: String(s.skipped.files), title: 'Files skipped by rules' })),
           h('button.btn', { onclick: () => void openComments() }, 'Comments', h('span.count', { text: String(unsent), title: 'Comments not sent yet' })))),
@@ -366,7 +396,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     }
     const rows: Row[] = S.expandAll.has(v.path) || opts.around ? allRows(v) : diffRows(v);
     const visible = opts.around ? windowAround(rows as LineRow[], opts.around) : rows;
-    const code = h(`div.code${oneSide ? '.one' : ''}`);
+    const blamed = !!f.oldBlob && !f.binary;
+    const code = h(`div.code${oneSide ? '.one' : ''}${blamed ? '.blamed' : ''}`);
     const headed = new Set<string>();
     for (const row of visible) {
       if (row.kind === 'gap') {
@@ -382,6 +413,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       if (opts.home) for (const c of commentsAt(v.path, row)) code.append(noteEl(c));
     }
     block.append(code);
+    if (blamed) void decorate(block, f);
     return block;
   }
 
@@ -398,6 +430,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       h('span.mono.a', { text: `+${s.additions}` }), s.deletions ? h('span.mono.d', { text: `−${s.deletions}` }) : null,
       h('span.sp'),
       state === 'changed' ? h('span.tag.warn', { text: 'changed since you viewed it' }) : null,
+      s.base ? h('button.vw', { title: 'The commits that shaped this before this change', onclick: () => openTrip({ kind: 'history', path: s.path, start: s.base![0], end: s.base![1], name: unitName(s) }, home) }, 'History') : null,
       h(`button.vw${state === 'viewed' ? '.on' : ''}`, { data: { vkey: s.key }, onclick: () => void mark([s.key], state !== 'viewed') }, state === 'viewed' ? 'Viewed' : 'Mark viewed'));
   }
 
@@ -406,6 +439,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const n = side === 'old' ? row.oldLine! : row.newLine!;
     const toks = tokens(v, side)[n - 1] ?? [{ text: row.text }];
     return h(`div.ln.${row.type}${mark !== undefined && row.newLine === mark ? '.mark' : ''}`, { data: { o: row.oldLine ?? '', n: row.newLine ?? '' } },
+      h('span.lane'),
       oneSide ? h('span.gut', { text: row.newLine ?? row.oldLine ?? '' }) : [h('span.gut', { text: row.oldLine ?? '' }), h('span.gut', { text: row.newLine ?? '' })],
       h('span.mk', { text: row.type === 'add' ? '+' : row.type === 'remove' ? '−' : '' }),
       src(toks),
@@ -597,6 +631,13 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     toast(`${m === 'outline' ? 'Outline' : 'Files'} view. Same place: ${base(S.path)}${S.focusKey ? `, ${S.focusKey.slice(S.focusKey.indexOf('#') + 1)}` : ''}.`);
   }
 
+  function toggleHistory() {
+    S.history = !S.history;
+    root.classList.toggle('hist', S.history);
+    renderHead();
+    if (S.history) for (const block of $$('.fb', root)) { const f = fileOf(block.dataset.path ?? ''); if (f) void decorate(block, f); }
+  }
+
   function toggleScope() {
     S.scope = S.scope === 'all' ? 'committed' : 'all';
     void load();
@@ -660,7 +701,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       const { name, qualifier = '' } = p.target;
       for (const e of $$('.id', origin)) if (e.dataset.name === name && (e.dataset.q ?? '') === qualifier) e.classList.add('on');
     }
-    else for (const e of $$('.loc', origin)) { if (e.dataset.loc === `${p.target.path}:${p.target.line}`) e.classList.add('open'); }
+    else if (p.target.kind === 'place') {
+      const at = `${p.target.path}:${p.target.line}`;
+      for (const e of $$('.loc', origin)) if (e.dataset.loc === at) e.classList.add('open');
+    }
   }
 
   function renderTrips() {
@@ -737,7 +781,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     el.style.setProperty('--k', String(p.width));
     const body = h('div.body', null, h('div.empty', { text: 'Looking it up…' }));
     el.append(h('header.pane-h', null,
-      h('span.tag', { text: p.target.kind === 'symbol' ? 'name' : 'place' }),
+      h('span.tag', { text: { symbol: 'name', place: 'place', history: 'history', commit: 'commit' }[p.target.kind] }),
       h('span.ttl2.mono', { title: label(p.target), text: label(p.target) }),
       h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, `from ${fromPane ? label(fromPane.target) : base(S.path)}`),
       h('span.sp'),
@@ -749,7 +793,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   async function fillTrip(p: Pane, body: HTMLElement) {
     try {
-      body.replaceChildren(...(p.target.kind === 'symbol' ? await symbolBody(p.target) : await placeBody(p.target.path, p.target.line)));
+      const t = p.target;
+      body.replaceChildren(...(t.kind === 'symbol' ? await symbolBody(t) : t.kind === 'place' ? await placeBody(t.path, t.line) : t.kind === 'history' ? await historyBody(t) : await commitBody(t)));
       markOrigins();
     } catch (err) {
       body.replaceChildren(h('div.empty', { text: `Could not load this: ${err instanceof Error ? err.message : String(err)}` }));
@@ -839,6 +884,167 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     return h('button.btn.sm', { onclick: () => (here ? (setFocus('home'), flash(path, line)) : goFile(path, { line })) }, here ? 'Show it in my place' : 'Move my place to this file');
   }
 
+  // ------------------------------------------------------------------ history of existing code
+  function blameOf(path: string): Promise<FileBlame> {
+    let b = S.blames.get(path);
+    if (!b) {
+      S.blames.set(path, (b = client.call('history.blame', { changeSetId: id(), path })));
+      b.catch(() => S.blames.delete(path));
+    }
+    return b;
+  }
+
+  /**
+   * Fills the history lane of a rendered file: which commit last changed each existing line, named
+   * where the commit changes, and a note before each block of removed lines naming the PRs that wrote it.
+   */
+  async function decorate(block: HTMLElement, f: ChangedFile) {
+    if (!S.history || block.dataset.decorated) return;
+    block.dataset.decorated = '1';
+    let b: FileBlame;
+    try {
+      b = await blameOf(f.path);
+    } catch {
+      delete block.dataset.decorated;
+      return;
+    }
+    const shaAt = new Map<number, string>();
+    for (const r of b.runs) for (let n = r.start; n <= r.end; n++) shaAt.set(n, r.sha);
+    let labelled = '';
+    let removed: string[] = [];
+    let firstRemoved: HTMLElement | undefined;
+    const described = new Set<string>();
+    const flush = () => {
+      if (firstRemoved && removed.length) firstRemoved.before(originNote(removed, b, described));
+      removed = [];
+      firstRemoved = undefined;
+    };
+    for (const el of Array.from(block.querySelector('.code')?.children ?? []) as HTMLElement[]) {
+      const old = el.classList.contains('ln') ? Number(el.dataset.o || 0) : 0;
+      const sha = old ? shaAt.get(old) : undefined;
+      const lane = sha ? el.querySelector<HTMLElement>('.lane') : null;
+      if (!sha || !lane) {
+        flush();
+        continue;
+      }
+      const c = b.commits[sha]!;
+      lane.className = `lane ${ageClass(c.time)}`;
+      Object.assign(lane.dataset, { sha, label: prLabel(c) });
+      lane.title = `${prLabel(c)}, ${ago(c.time)}: ${c.subject}`;
+      // Named where the commit changes; the edge colour carries it in between, and hover tells.
+      lane.textContent = sha === labelled ? '' : prLabel(c);
+      labelled = sha;
+      if (el.classList.contains('remove')) {
+        firstRemoved ??= el;
+        removed.push(sha);
+      } else flush();
+    }
+    flush();
+  }
+
+  /**
+   * "These removed lines were added in #5922 (14 lines, 3 months ago: add a boundary) and #5923 (2 lines)."
+   * A commit already described in this file is only named again: "This removed line was also added in #5922."
+   */
+  function originNote(shas: string[], b: FileBlame, described: Set<string>): HTMLElement {
+    const counts = new Map<string, number>();
+    for (const s of shas) counts.set(s, (counts.get(s) ?? 0) + 1);
+    const ranked = [...counts].sort((x, y) => y[1] - x[1]);
+    const link = (sha: string) => h('button.link', { onclick: (e: Event) => openTrip({ kind: 'commit', sha, label: prLabel(b.commits[sha]!) }, (e.currentTarget as HTMLElement).closest<HTMLElement>('.pane')) }, prLabel(b.commits[sha]!));
+    const lead = shas.length === 1 ? 'This removed line was' : 'These removed lines were';
+    const known = ranked.every(([sha]) => described.has(sha));
+    for (const [sha] of ranked) described.add(sha);
+    if (known) {
+      const names = ranked.slice(0, 3).flatMap(([sha], i, all) => [i === 0 ? '' : i === all.length - 1 ? ' and ' : ', ', link(sha)]);
+      return h('div.origin', null, `${lead} also added in `, ...names, ranked.length > 3 ? ` and ${ranked.length - 3} more` : '', '.');
+    }
+    const [topSha, topCount] = ranked[0]!;
+    const top = b.commits[topSha]!;
+    const lines = (n: number) => `${n} line${n === 1 ? '' : 's'}`;
+    const parts: Array<Node | string> = [`${lead} added in `, link(topSha)];
+    parts.push(ranked.length > 1 ? ` (${lines(topCount)}, ${ago(top.time)}: ${plainSubject(top.subject)})` : `, ${ago(top.time)}: ${plainSubject(top.subject)}`);
+    const more = ranked.slice(1, 3);
+    more.forEach(([sha, n], i) => parts.push(i === more.length - 1 && ranked.length <= 3 ? ' and ' : ', ', link(sha), ` (${lines(n)})`));
+    if (ranked.length > 3) parts.push(` and ${ranked.length - 3} more commits`);
+    parts.push('.');
+    return h('div.origin', null, ...parts);
+  }
+
+  async function historyBody(t: Extract<PaneTarget, { kind: 'history' }>): Promise<HTMLElement[]> {
+    const r: LineHistory = await client.call('history.lines', { changeSetId: id(), path: t.path, start: t.start, end: t.end });
+    const seg = segsOf(t.path).find((s) => s.base?.[0] === t.start && s.base?.[1] === t.end);
+    const oldest = r.entries.at(-1);
+    const n = r.entries.length;
+    const list = h('section.sec', null, h('h3', null, 'Changes, newest first'));
+    if (seg) list.append(h('div.hist.cur', null, h('div.hist-h', null, h('b', { text: 'This review' }), h('span.sp'), h('span.mono.a', { text: `+${seg.additions}` }), seg.deletions ? h('span.mono.d', { text: `−${seg.deletions}` }) : null)));
+    r.entries.forEach((e, i) => list.append(historyEntry(e, i === n - 1 && !r.truncated)));
+    if (!n) list.append(h('p.muted', { text: 'No earlier changes found for these lines.' }));
+    if (r.truncated) list.append(h('p.muted', { text: 'Older changes are not shown.' }));
+    return [
+      h('div.sy', null,
+        h('div.sy-name', { text: t.name }),
+        h('div.sy-tags', null,
+          h('span.tag', { text: `${n}${r.truncated ? '+' : ''} change${n === 1 ? '' : 's'} before this review` }),
+          oldest ? h('span.tag', { text: `since ${dateOf(oldest.commit.time)}` }) : null),
+        h('p.sub', { text: `Lines ${r.start} to ${r.end} of ${base(r.path)} at the merge base, followed back through edits and renames.` })),
+      list,
+    ];
+  }
+
+  function historyEntry(e: HistoryEntry, oldest: boolean): HTMLElement {
+    const c = e.commit;
+    const cls = (l: string) => (l.startsWith('@@') ? 'hh' : l[0] === '+' ? 'ha' : l[0] === '-' ? 'hd' : 'hc');
+    return h(`div.hist${e.sweeping || e.ignored ? '.folded' : ''}`, null,
+      h('div.hist-h', null,
+        h('button.link.mono', { onclick: (ev: Event) => openTrip({ kind: 'commit', sha: c.sha, label: prLabel(c) }, (ev.currentTarget as HTMLElement).closest<HTMLElement>('.pane')) }, prLabel(c)),
+        h('span.muted.nw', { text: ago(c.time) }),
+        h('span.subj', { title: c.subject, text: c.subject }),
+        h('span.sp'),
+        oldest && e.deletions === 0 ? h('span.tag.good', { text: 'created' }) : null,
+        e.sweeping ? h('span.tag', { title: 'A change across very many files, such as a rename', text: `sweeping, ${fmt(e.files)} files` }) : null,
+        e.ignored ? h('span.tag', { title: 'Listed in .git-blame-ignore-revs', text: 'ignored revision' }) : null,
+        h('span.mono.a', { text: `+${e.additions}` }), e.deletions ? h('span.mono.d', { text: `−${e.deletions}` }) : null),
+      h('details', null, h('summary', { text: 'What it changed here' }), h('div.hdiff', null, e.diff.map((l) => h(`div.${cls(l)}`, { text: l })))));
+  }
+
+  async function commitBody(t: Extract<PaneTarget, { kind: 'commit' }>): Promise<HTMLElement[]> {
+    const c: CommitDetail = await client.call('history.commit', { changeSetId: id(), sha: t.sha });
+    const ext = (href: string, text: string) => h('a.link', { href, target: '_blank', rel: 'noopener noreferrer', text });
+    const out: HTMLElement[] = [h('div.sy', null,
+      h('div.sy-title', { text: c.subject }),
+      h('div.sy-tags', null,
+        c.pr ? h('span.tag', { text: `#${c.pr}` }) : null,
+        h('span.tag', { text: c.sha.slice(0, 10) }),
+        h('span.tag', { text: `${dateOf(c.time)}, ${ago(c.time)}` })),
+      h('p.sub', null, 'Written by ', h('b', { text: c.author.name }), c.author.email ? ` <${c.author.email}>` : ''),
+      c.prUrl || c.url ? h('p.sub', null, c.prUrl ? ext(c.prUrl, `Open #${c.pr} on GitHub`) : null, c.url ? ext(c.url, 'Open the commit on GitHub') : null) : null)];
+    const message = c.body ? h('section.sec', null, h('details', { open: c.body.split('\n').length <= 16 }, h('summary', { text: 'Commit message' }), h('div.msg', { text: c.body }))) : null;
+    // A squash merge often repeats the pull request's description as its message: show it once.
+    if (c.pr) out.push(pullRequestSection(c, (prBody) => { if (message && same(prBody, c.body)) message.remove(); }));
+    if (message) out.push(message);
+    out.push(h('section.sec', null,
+      h('h3', null, 'Files it changed', h('span.n', { text: fmt(c.filesTotal) })),
+      ...c.files.slice(0, 60).map((f) => h('div.cf', null, h('span.fn', { title: f.path, text: f.path }), h('span.sp'), h('span.mono.a', { text: `+${f.additions}` }), f.deletions ? h('span.mono.d', { text: `−${f.deletions}` }) : null)),
+      c.filesTotal > 60 ? h('p.muted', { text: `and ${fmt(c.filesTotal - 60)} more` }) : null));
+    return out;
+  }
+
+  /** The pull request's title and description, fetched from GitHub once the pane is open. */
+  function pullRequestSection(c: CommitDetail, onBody: (body: string) => void): HTMLElement {
+    const title = () => h('h3', null, `Pull request #${c.pr}`);
+    const sec = h('section.sec', null, title(), h('p.muted', { text: 'Fetching its description from GitHub…' }));
+    const failed = (why: string) => sec.replaceChildren(title(), h('p.muted', { text: `Could not fetch it: ${why}.` }));
+    client.call('history.pullRequest', { changeSetId: id(), number: c.pr! }).then(({ pr, unavailable }) => {
+      if (!pr) return failed(unavailable ?? 'GitHub gave no answer');
+      const body = pr.body.replace(/\r\n/g, '\n').trim();
+      sec.replaceChildren(title(),
+        h('p.lead', null, h('b', { text: pr.title }), pr.author ? `, opened by @${pr.author}` : '', pr.mergedAt ? `, merged ${pr.mergedAt.slice(0, 10)}` : ''),
+        body ? h('div.msg', { text: body }) : h('p.muted', { text: 'It has no description.' }));
+      onBody(body);
+    }, (err: unknown) => failed(err instanceof Error ? err.message : String(err)));
+    return sec;
+  }
+
   async function placeBody(path: string, line: number): Promise<HTMLElement[]> {
     const f = fileOf(path);
     const out: HTMLElement[] = [h('div.sy', null, h('div.where', null, h('span', { text: `${path}:${line}` }), f ? h('span.tag', { text: f.disposition === 'shown' ? 'part of this change' : `skipped: ${describe(f.decidedBy)}` }) : h('span.tag', { text: 'unchanged file' })))];
@@ -856,7 +1062,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function plainCode(path: string, start: number, lines: string[], markLine?: number) {
     const toks = highlightLines(languageOfPath(path), lines.join('\n'));
     return h('div.code.one', { data: { path } }, lines.map((text, i) =>
-      h(`div.ln.context${markLine === start + i ? '.mark' : ''}`, null, h('span.gut', { text: String(start + i) }), h('span.mk'), src(toks[i] ?? [{ text }]))));
+      h(`div.ln.context${markLine === start + i ? '.mark' : ''}`, null, h('span.lane'), h('span.gut', { text: String(start + i) }), h('span.mk'), src(toks[i] ?? [{ text }]))));
   }
   const languageOfPath = (path: string) => fileOf(path)?.language ?? ({ go: 'go', ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mts: 'typescript' } as Record<string, string>)[path.slice(path.lastIndexOf('.') + 1)];
 
@@ -955,6 +1161,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const t = e.target as HTMLElement;
     const cb = t.closest<HTMLElement>('.cbtn');
     if (cb) return void startComment(cb.closest<HTMLElement>('.ln')!);
+    const lane = t.closest<HTMLElement>('.lane[data-sha]');
+    if (lane) return void openTrip({ kind: 'commit', sha: lane.dataset.sha!, label: lane.dataset.label ?? '' }, lane.closest<HTMLElement>('.pane'));
     const ident = t.closest<HTMLElement>('.id');
     if (ident) {
       const pane = ident.closest<HTMLElement>('.pane');
