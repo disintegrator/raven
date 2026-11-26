@@ -73,6 +73,18 @@ const MAP_PAD = 20;
 /** A pane's place on the plane. Its height covers every lane it spans; the pane itself is one lane tall. */
 interface Box { x: number; y: number; w: number; h: number; lane: number; span: number }
 const covers = (b: Box, lane: number) => lane >= b.lane && lane < b.lane + b.span;
+/**
+ * A changed file opened on the canvas: the root of its own tree of side trips. The file in S.path is
+ * the current one, "your place"; its focused unit and find state live in S, the others' are kept here.
+ */
+interface RootPane {
+  path: string;
+  el: HTMLElement;
+  focusKey: string;
+  find: { open: boolean; q: string; hits: number[]; at: number };
+  /** Width in half-views, as for side trips. */
+  width: number;
+}
 const SVG = 'http://www.w3.org/2000/svg';
 function readOutlinePref(): boolean {
   try {
@@ -152,6 +164,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     laneHeight: 0,
     /** The lane in view: the line of inquiry the trail bar shows. */
     lane: 0,
+    /** How many lanes all trees take together. */
+    lanes: 1,
+    /** The files open on the canvas, oldest first. Each is the root of a tree; S.path names the current one. */
+    roots: [] as RootPane[],
     find: { open: false, q: '', hits: [] as number[], at: -1 },
     shelfOpen: false,
     error: '',
@@ -167,14 +183,39 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     h('div.rail', { onclick: () => toggleOutline(true) },
       h('button.rail-btn', { title: 'Show the outline (o)', 'aria-label': 'Show the outline' }, '»'),
       h('span.rail-lab', { text: 'Outline' })));
-  const home = h('section.pane.p-home', { data: { pane: 'home' }, 'aria-label': 'Your place in the review' },
-    h('header.pane-h'), h('main.body.main'), h('div.shade', { onclick: () => zoomTo('home') }, h('div.shade-lab')));
   const ghost = h('section.pane.ghost', { 'aria-hidden': 'true' }, h('div'));
   const links = document.createElementNS(SVG, 'svg');
   links.setAttribute('class', 'links');
-  // Each pane sits in a wrapper as tall as the lanes it spans, and sticks to the top of the view inside it.
-  const plane = h('div.plane', null, h('div.span', null, home), ghost);
+  const plane = h('div.plane', null, ghost);
   plane.prepend(links);
+  /** Which file's tree a side trip belongs to: pane id to root path. */
+  const treeOf = new Map<string, string>();
+  const keyOf = (path: string) => `file:${path}`;
+  const rootOf = (path: string) => S.roots.find((r) => r.path === path);
+  /**
+   * Opens a file on the canvas as the root of a new tree. Each pane sits in a wrapper as tall as the
+   * lanes it spans, and sticks to the top of the view inside it.
+   */
+  function makeRoot(path: string): RootPane {
+    const r: RootPane = {
+      path, focusKey: '', width: 1, find: { open: false, q: '', hits: [], at: -1 },
+      el: h('section.pane.p-home', { data: { pane: 'home', root: path }, 'aria-label': 'A file of the change, the root of a tree of side trips' }),
+    };
+    r.el.append(h('header.pane-h'), h('main.body.main'),
+      // On the map: a card to click, with a button that closes this file's tree.
+      h('div.shade', { onclick: () => zoomTo('home') },
+        h('div.shade-lab'),
+        h('button.shade-x', {
+          title: 'Close this file and its side trips', 'aria-label': 'Close this file and its side trips',
+          onmouseenter: () => doomTree(r.path, true), onmouseleave: () => doomTree(r.path, false),
+          onclick: (e: Event) => { e.stopPropagation(); closeTree(r.path); },
+        }, '×')));
+    plane.append(h('div.span', null, r.el));
+    S.roots.push(r);
+    return r;
+  }
+  /** The current file's pane: "your place". It changes when another tree becomes the current one. */
+  let home = makeRoot('').el;
   const sizer = h('div.sizer', null, plane);
   strip.append(h('div.space', null, out, sizer));
   root.append(head, h('div.wrap', null, strip));
@@ -190,7 +231,11 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   const viewedOf = (key: string) => S.state.viewed[key] ?? 'unviewed';
   const fileDone = (path: string) => segsOf(path).length > 0 && segsOf(path).every((s) => viewedOf(s.key) === 'viewed');
   const fileChanged = (path: string) => segsOf(path).some((s) => viewedOf(s.key) === 'changed');
-  const homeKey = () => `file:${S.path}`;
+  const homeKey = () => keyOf(S.path);
+  /** The tree a pane belongs to; 'home' is the current file's root. */
+  const treeKey = (pid: string) => keyOf(pid === 'home' ? S.path : treeOf.get(pid) ?? S.path);
+  /** A pane's key among the boxes of the canvas: roots are keyed by their file. */
+  const boxKey = (pid: string) => (pid === 'home' ? `root:${S.path}` : pid);
 
   function groups() {
     const byDir = new Map<string, ChangedFile[]>();
@@ -243,6 +288,21 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         S.path = pos?.path && list.some((f) => f.path === pos.path) ? pos.path : list[0]?.path ?? '';
         S.focusKey = pos?.key ?? '';
       }
+      // Trees stay across a reload, except those of files that left the change. The current file takes
+      // over a root that lost its file (or the first, empty one) before a new root is made for it.
+      const paths = new Set(list.map((f) => f.path));
+      const lost = S.roots.filter((r) => !paths.has(r.path) && r.path !== S.path);
+      for (const r of lost) S.trails.closeAll(keyOf(r.path));
+      let cur = rootOf(S.path);
+      if (!cur) {
+        cur = lost.shift() ?? makeRoot(S.path);
+        cur.path = S.path;
+      }
+      for (const r of lost) {
+        r.el.parentElement?.remove();
+        S.roots.splice(S.roots.indexOf(r), 1);
+      }
+      home = cur.el;
       S.error = '';
     } catch (err) {
       S.error = err instanceof Error ? err.message : String(err);
@@ -327,26 +387,32 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (s && !S.error) toast(`Reviewing against ${s.baseRef}: ${fmt(s.total.files)} files, +${fmt(s.total.additions)} −${fmt(s.total.deletions)}.`);
   }
 
-  /** The trail bar: the line of inquiry in view, from your place to the line's end. */
+  /** The trail bar: the line of inquiry in view, from its file to the line's end, and what else is open. */
   function renderJourney() {
     const bar = $('.journey', head);
     if (!bar) return;
-    const list = S.trails.get(homeKey());
-    bar.hidden = !list.length;
-    if (!list.length) return void bar.replaceChildren();
-    // The lane in view, left to right: every pane that spans it, from your place to the line's end.
-    const line = list.filter((p) => { const b = S.boxes.get(p.id); return !!b && covers(b, S.lane); }).sort((p, q) => S.boxes.get(p.id)!.x - S.boxes.get(q.id)!.x);
-    const lines = S.trails.lines(homeKey());
-    const chip = (pid: string, text: string, cls = '') => h(`button.chip${cls}`, { data: { chip: pid }, title: text, onclick: () => (S.map ? zoomTo(pid) : setFocus(pid)), text });
+    const trips = S.roots.reduce((n, r) => n + S.trails.get(keyOf(r.path)).length, 0);
+    bar.hidden = !trips && S.roots.length < 2;
+    if (bar.hidden) return void bar.replaceChildren();
+    // The lane in view belongs to one tree. Left to right: its file, then every pane that spans the lane.
+    const owner = S.roots.find((r) => { const b = S.boxes.get(`root:${r.path}`); return !!b && covers(b, S.lane); }) ?? rootOf(S.path)!;
+    const line = S.trails.get(keyOf(owner.path)).filter((p) => { const b = S.boxes.get(p.id); return !!b && covers(b, S.lane); }).sort((p, q) => S.boxes.get(p.id)!.x - S.boxes.get(q.id)!.x);
+    const lines = S.roots.reduce((n, r) => n + S.trails.lines(keyOf(r.path)), 0);
+    const go = (pid: string) => {
+      switchRoot(owner.path);
+      if (S.map) zoomTo(pid);
+      else setFocus(pid);
+    };
+    const chip = (pid: string, key: string, text: string, cls = '') => h(`button.chip${cls}`, { data: { chip: key }, title: text, onclick: () => go(pid), text });
     bar.replaceChildren(
       h('span.lab', { text: 'This line' }),
-      chip('home', base(S.path), '.home'),
-      ...line.flatMap((p) => [h('span.sep', { text: '›' }), chip(p.id, label(p.target))]),
+      chip('home', `root:${owner.path}`, base(owner.path), '.home'),
+      ...line.flatMap((p) => [h('span.sep', { text: '›' }), chip(p.id, p.id, label(p.target))]),
       h('span.sp'),
-      h('span.lab.tally', { text: `${lines} line${lines === 1 ? '' : 's'} of inquiry` }),
+      h('span.lab.tally', { text: `${lines} line${lines === 1 ? '' : 's'} of inquiry${S.roots.length > 1 ? ` in ${S.roots.length} files` : ''}` }),
       h(`button.btn.sm${S.map ? '.on' : ''}`, { onclick: () => toggleMap(), title: 'Every line of inquiry at once (m)', 'aria-pressed': String(S.map) }, 'Map'),
       h('button.btn.sm', { onclick: goHome, title: 'Esc' }, 'Back to my place'),
-      h('button.btn.sm', { onclick: closeAll }, 'Close side trips'));
+      h('button.btn.sm', { onclick: closeAll, title: 'Close the side trips of this file. Close other files from the map.' }, 'Close side trips'));
     edges();
   }
 
@@ -354,6 +420,9 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function renderOutline() {
     const body = $('.left', out)!;
     const y = body.scrollTop;
+    // Rebuilding the list removes the button that was clicked, and keyboard focus with it. The keys
+    // belong to the panel while focus is inside it, so hand the focus to the panel itself.
+    const held = body.contains(body.ownerDocument.activeElement);
     const items: Array<HTMLElement | null> = [];
     if (S.summary) {
       items.push(h('div.lhead', null,
@@ -378,6 +447,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     }
     body.replaceChildren(...items.filter((x): x is HTMLElement => !!x));
     body.scrollTop = y;
+    if (held) root.focus({ preventScroll: true });
   }
 
   function fileRow(f: ChangedFile) {
@@ -417,40 +487,54 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   // ------------------------------------------------------------------ your place
-  function renderHomeHead() {
-    $('.pane-h', home)!.replaceChildren(
-      h('span.tag.good', { text: 'your place' }),
-      h('span.ttl2.mono', { title: S.path, text: S.path ? base(S.path) : '' }),
+  /** A root's header. Only the current file's root is "your place". */
+  function renderRootHead(r: RootPane) {
+    r.el.dataset.root = r.path;
+    $('.pane-h', r.el)!.replaceChildren(
+      h('span.tag'),
+      h('span.ttl2.mono', { title: r.path, text: r.path ? base(r.path) : '' }),
       forksBadge(),
       h('span.sp'),
-      h('button.btn.sm.wbtn', { onclick: () => cycleWidth(null), title: 'Width of this pane (w)' }, sizeName(homeWidth)));
-    $('.shade-lab', home)!.textContent = S.path ? base(S.path) : 'your place';
+      h('button.btn.sm.wbtn', { onclick: () => cycleWidth(null), title: 'Width of this pane (w)' }, sizeName(r.width)));
+    $('.shade-lab', r.el)!.textContent = r.path ? base(r.path) : 'your place';
+    paintRootTags();
     paintForks();
   }
-  let homeWidth = 1;
+  /** Says which root is your place. Changes the tags in place: a header being clicked must not be rebuilt. */
+  function paintRootTags() {
+    for (const r of S.roots) {
+      const tag = $('.pane-h .tag', r.el);
+      if (!tag) continue;
+      tag.textContent = r.path === S.path ? 'your place' : 'file';
+      tag.classList.toggle('good', r.path === S.path);
+    }
+  }
 
-  async function renderHome(scrollToFocus = true) {
-    renderHomeHead();
-    const main = $('.main', home)!;
-    const f = fileOf(S.path);
+  /** Renders a root's file: the current one by default. */
+  async function renderHome(scrollToFocus = true, r: RootPane | undefined = rootOf(S.path)) {
+    if (!r) return;
+    renderRootHead(r);
+    const main = $('.main', r.el)!;
+    const f = fileOf(r.path);
     if (!f) {
       main.replaceChildren(h('div.empty', { text: S.error || (S.summary ? 'No changes to review.' : 'Loading…') }));
       return;
     }
     const v = await view(f.path);
-    if (f.path !== S.path) return; // moved on while loading
+    if (f.path !== r.path) return; // the root moved on to another file while loading
+    const current = r.path === S.path;
     const list = order();
     const i = list.findIndex((x) => x.path === f.path);
     fill(main,
       h('div.crumb', { text: `File ${i + 1} of ${list.length}${S.mode === 'outline' ? ', in outline order' : ', in path order'}` }),
-      S.find.open ? findBar() : null,
+      current && S.find.open ? findBar() : null,
       fileBlock(v, f, { home: true }),
       h('div.crow', null,
         h('button.btn', { onclick: () => next(-1) }, 'Previous'),
         h('button.btn.pri', { onclick: () => void markFile(true) }, 'Mark viewed and continue'),
         h('button.btn', { onclick: () => next(1) }, 'Next'),
         h('span.muted', { style: { alignSelf: 'center' }, text: 'j and k move, v marks, h and l walk the trail' })));
-    if (scrollToFocus && S.focusKey) scrollToSegment(S.focusKey, false);
+    if (current && scrollToFocus && S.focusKey) scrollToSegment(S.focusKey, false);
   }
 
   function fileBlock(v: FileView, f: ChangedFile, opts: { home: boolean; around?: number }): HTMLElement {
@@ -651,21 +735,63 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     }, 400);
   }
 
+  /**
+   * Makes another open file the current one: your place follows the tree you work in. The file's
+   * focused unit and find state come back with it. Returns false when the file is not open.
+   */
+  function switchRoot(path: string): boolean {
+    const to = rootOf(path);
+    if (!to || path === S.path) return false;
+    const from = rootOf(S.path);
+    if (from) Object.assign(from, { focusKey: S.focusKey, find: S.find });
+    S.path = path;
+    S.focusKey = to.focusKey;
+    S.find = to.find;
+    S.focus = 'home';
+    home = to.el;
+    paintRootTags();
+    renderOutline();
+    renderTrips();
+    savePosition();
+    return true;
+  }
+
+  /**
+   * Goes to a file. One already open on the canvas is returned to, with its tree as it was. Otherwise
+   * the file starts a new tree below the others, so an exploration under way stays where it is. A root
+   * nothing was opened from has no exploration to keep: it is reused, so walking the files leaves no trail.
+   */
   function goFile(path: string, opts: { key?: string; line?: number } = {}) {
     toggleMap(false);
     const changed = path !== S.path;
-    S.path = path;
-    S.focusKey = opts.key ?? (changed ? '' : S.focusKey);
-    S.find = { open: S.find.open, q: '', hits: [], at: -1 };
+    const reopened = changed && switchRoot(path);
+    if (changed && !reopened) {
+      const cur = rootOf(S.path);
+      if (cur && !S.trails.get(homeKey()).length) cur.path = path;
+      else {
+        if (cur) Object.assign(cur, { focusKey: S.focusKey, find: S.find });
+        home = makeRoot(path).el;
+      }
+      S.path = path;
+      S.focusKey = '';
+      S.find = { open: S.find.open, q: '', hits: [], at: -1 };
+    }
+    if (opts.key !== undefined) S.focusKey = opts.key;
+    S.focus = 'home';
     renderOutline();
-    renderJourney();
     renderTrips();
-    void renderHome(!!opts.key).then(() => {
-      if (!opts.key) $('.main', home)!.scrollTop = 0;
+    // A file returned to keeps what it showed and where it was scrolled.
+    const shown = reopened ? Promise.resolve() : renderHome(!!opts.key);
+    void shown.then(() => {
+      if (!opts.key && !reopened) $('.main', home)!.scrollTop = 0;
+      if (opts.key && reopened) scrollToSegment(opts.key, false);
       if (opts.line) flash(path, opts.line);
     });
+    paintRootTags();
     setFocus('home', { quiet: true });
-    strip.scrollTo({ left: 0, top: 0 });
+    const box = S.boxes.get(boxKey('home'));
+    if (box) setLane(box.lane);
+    reveal('home', 'rest');
     const row = $(`.fr[data-file="${CSS.escape(path)}"]`, out);
     row?.scrollIntoView({ block: 'nearest' });
     savePosition();
@@ -752,51 +878,55 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     strip.style.setProperty('--vh', `${vh}px`);
     Object.assign(strip.dataset, { cols: String(cols), side: anchored ? 'anchored' : 'floating', out: open ? 'open' : 'closed' });
 
-    const list = S.trails.get(homeKey());
-    const placed = S.trails.place(homeKey());
     const step = vh + LANE_GAP;
     const tall = (span: number) => span * vh + (span - 1) * LANE_GAP;
-    const lanes = placed.get('home')!.span;
-    const homeBox: Box = { x: GUT, y: 0, w: widthOf(homeWidth), h: tall(lanes), lane: 0, span: lanes };
-    const boxes = new Map<string, Box>([['home', homeBox]]);
-    // Opening order puts a pane after the pane it was opened from, so its origin is always placed first.
-    for (const p of list) {
-      const origin = boxes.get(p.from) ?? homeBox;
-      const at = placed.get(p.id) ?? { lane: 0, span: 1 };
-      boxes.set(p.id, { x: origin.x + origin.w + GUT, y: at.lane * step, w: widthOf(p.width), h: tall(at.span), lane: at.lane, span: at.span });
-    }
-    S.boxes = boxes;
-    S.laneHeight = vh;
-    S.lane = Math.min(S.lane, lanes - 1);
-    // With no side trip yet, the hint stands where the first one will open.
-    const hint: Box = { x: homeBox.x + homeBox.w + GUT, y: 0, w: widthOf(1), h: vh, lane: 0, span: 1 };
-    const all = list.length ? [...boxes.values()] : [homeBox, hint];
-    const right = Math.max(...all.map((b) => b.x + b.w));
-    const height = tall(lanes);
-    const width = Math.max(avail, right);
-
+    // One tree after another down the canvas. In a tree, opening order puts a pane after the pane it was
+    // opened from, so its origin is always placed first.
+    const boxes = new Map<string, Box>();
     const put = (el: HTMLElement | null | undefined, b: Box) => {
       if (el) Object.assign(el.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
     };
-    for (const [pid, b] of boxes) put(paneEl(pid)?.parentElement, b);
+    const paths: SVGElement[] = [];
+    let lanes = 0;
+    for (const r of S.roots) {
+      const placed = S.trails.place(keyOf(r.path));
+      const span = placed.get('home')!.span;
+      const rootBox: Box = { x: GUT, y: lanes * step, w: widthOf(r.width), h: tall(span), lane: lanes, span };
+      boxes.set(`root:${r.path}`, rootBox);
+      put(r.el.parentElement, rootBox);
+      // A line from each pane to the pane it was opened from, across the gutter on the pane's own lane.
+      // A fork's line also runs down the gutter from the trip before it, so forks hang from one spine.
+      const before = new Map<string, Box>();
+      for (const p of S.trails.get(keyOf(r.path))) {
+        const a = (p.from === 'home' ? rootBox : boxes.get(p.from)) ?? rootBox;
+        const at = placed.get(p.id) ?? { lane: 0, span: 1 };
+        const b: Box = { x: a.x + a.w + GUT, y: (lanes + at.lane) * step, w: widthOf(p.width), h: tall(at.span), lane: lanes + at.lane, span: at.span };
+        boxes.set(p.id, b);
+        put(paneEls.get(p.id)?.parentElement, b);
+        const prev = before.get(p.from);
+        before.set(p.from, b);
+        const path = document.createElementNS(SVG, 'path');
+        path.setAttribute('d', `M${a.x + a.w} ${b.y + LINK_Y}H${b.x}${prev ? `M${a.x + a.w + GUT / 2} ${prev.y + LINK_Y}V${b.y + LINK_Y}` : ''}`);
+        path.dataset.to = p.id;
+        paths.push(path);
+      }
+      lanes += span;
+    }
+    S.boxes = boxes;
+    S.laneHeight = vh;
+    S.lanes = lanes;
+    S.lane = Math.min(S.lane, lanes - 1);
+    // With no side trip from your place yet, the hint stands where the first one will open.
+    const homeBox = boxes.get(boxKey('home')) ?? { x: GUT, y: 0, w: widthOf(1), h: vh, lane: 0, span: 1 };
+    const hint: Box = { x: homeBox.x + homeBox.w + GUT, y: homeBox.y, w: widthOf(1), h: vh, lane: homeBox.lane, span: 1 };
     put(ghost, hint);
-
-    // A line from each pane to the pane it was opened from, across the gutter on the pane's own lane.
-    // A fork's line also runs down the gutter from the trip before it, so forks hang from one spine.
+    const all = ghost.hidden ? [...boxes.values()] : [...boxes.values(), hint];
+    const right = Math.max(...all.map((b) => b.x + b.w));
+    const height = tall(lanes);
+    const width = Math.max(avail, right);
     links.setAttribute('width', String(width));
     links.setAttribute('height', String(height));
-    const before = new Map<string, Box>();
-    links.replaceChildren(...list.map((p) => {
-      const a = boxes.get(p.from) ?? homeBox;
-      const b = boxes.get(p.id)!;
-      const [sx, ex, y] = [a.x + a.w, b.x, b.y + LINK_Y];
-      const prev = before.get(p.from);
-      before.set(p.from, b);
-      const path = document.createElementNS(SVG, 'path');
-      path.setAttribute('d', `M${sx} ${y}H${ex}${prev ? `M${sx + GUT / 2} ${prev.y + LINK_Y}V${y}` : ''}`);
-      path.dataset.to = p.id;
-      return path;
-    }));
+    links.replaceChildren(...paths);
 
     // The map shows the whole tree, centred, never larger than MAP_MAX so it always reads as zoomed out.
     const fit = right + GUT;
@@ -820,13 +950,16 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     return h('button.forks.link', { hidden: true, title: 'Lines of inquiry that start at this pane. Opens the map (m)', onclick: () => toggleMap(true) });
   }
   function paintForks() {
-    for (const pid of ['home', ...S.trails.get(homeKey()).map((p) => p.id)]) {
-      const el = paneEl(pid);
+    const paint = (el: HTMLElement | undefined, key: string, pid: string) => {
       const badge = el ? $('.forks', el) : null;
-      if (!badge) continue;
-      const n = S.trails.children(homeKey(), pid).length;
+      if (!badge) return;
+      const n = S.trails.children(key, pid).length;
       badge.hidden = n < 2;
       badge.textContent = `${n} lines from here`;
+    };
+    for (const r of S.roots) {
+      paint(r.el, keyOf(r.path), 'home');
+      for (const p of S.trails.get(keyOf(r.path))) paint(paneEls.get(p.id), keyOf(r.path), p.id);
     }
   }
 
@@ -865,7 +998,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       if (!b) continue;
       const seen = Math.min(b.x + b.w, x + vw) - Math.max(b.x, x);
       c.classList.toggle('vis', S.map || seen > Math.min(b.w, vw) * 0.5);
-      c.classList.toggle('cur', c.dataset.chip === S.focus);
+      c.classList.toggle('cur', c.dataset.chip === boxKey(S.focus));
     }
   }
 
@@ -892,7 +1025,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    * ('rest' moves it regardless). The outline is pinned and the map shows everything: both do nothing.
    */
   function reveal(pid: string, how: 'smooth' | 'jump' | 'rest' = 'smooth') {
-    const b = S.boxes.get(pid);
+    const b = S.boxes.get(boxKey(pid));
     if (!b || S.map) return;
     const lane = covers(b, S.lane) ? S.lane : b.lane;
     let x = strip.scrollLeft;
@@ -932,7 +1065,15 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   function renderTrips() {
-    const list = S.trails.get(homeKey());
+    // Side trips of every open file, each knowing its tree.
+    treeOf.clear();
+    const list: Pane[] = [];
+    for (const r of S.roots) {
+      for (const p of S.trails.get(keyOf(r.path))) {
+        treeOf.set(p.id, r.path);
+        list.push(p);
+      }
+    }
     const ids = new Set(list.map((p) => p.id));
     for (const [pid, el] of paneEls) {
       if (ids.has(pid) && el.isConnected) continue;
@@ -945,7 +1086,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       paneEls.set(p.id, el);
       plane.append(h('div.span', null, el));
     }
-    ghost.hidden = list.length > 0;
+    ghost.hidden = S.trails.get(homeKey()).length > 0;
     ghost.firstElementChild!.replaceChildren(
       h('b', { text: 'Side trips open here. ' }),
       'Click any name in the code. Its definition and references open in a pane to the right, and each lookup from there carries the line on. Click a name in an earlier pane to start a new line of inquiry on its own lane below. Press m for a map of every line.');
@@ -969,10 +1110,15 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   /** Closes a pane and everything opened from it: that line of inquiry, from there on. */
   function closeTrip(pid: string) {
-    const nextFocus = S.trails.close(homeKey(), pid);
+    const file = treeOf.get(pid) ?? S.path;
+    const origin = S.trails.close(keyOf(file), pid);
     renderTrips();
-    setFocus(nextFocus);
+    // Focus stays where it is when its pane is still there (a branch closed elsewhere, from the map).
+    // When the focused pane went, focus goes to the pane the closed one was opened from.
+    const stays = S.focus === 'home' || S.focus === 'out' || S.trails.get(homeKey()).some((p) => p.id === S.focus);
+    setFocus(stays ? S.focus : origin, { quiet: stays });
   }
+  /** Closes the side trips of the current file. Other files' trees stay; the map closes those. */
   function closeAll() {
     S.trails.closeAll(homeKey());
     toggleMap(false);
@@ -981,8 +1127,42 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
   function goHome() {
     setFocus('home', { quiet: true });
-    setLane(0);
-    scrollCanvas(0, 0, true);
+    const lane = S.boxes.get(boxKey('home'))?.lane ?? 0;
+    setLane(lane);
+    scrollCanvas(0, lane * (S.laneHeight + LANE_GAP), true);
+  }
+
+  /** On the map: marks a file's whole tree while its close button is hovered. A lone file stays. */
+  function doomTree(path: string, on: boolean) {
+    if (S.roots.length > 1) rootOf(path)?.el.parentElement?.classList.toggle('doomed', on);
+    for (const p of S.trails.get(keyOf(path))) paneEls.get(p.id)?.parentElement?.classList.toggle('doomed', on);
+  }
+  /**
+   * On the map: closes a file's tree, and the file with it when other files are open. Your place then
+   * moves to the tree before it. The last file stays: it is your place.
+   */
+  function closeTree(path: string) {
+    const n = S.trails.get(keyOf(path)).length;
+    S.trails.closeAll(keyOf(path));
+    const i = S.roots.findIndex((r) => r.path === path);
+    if (S.roots.length > 1 && i >= 0) {
+      const [gone] = S.roots.splice(i, 1);
+      gone!.el.parentElement?.remove();
+      if (path === S.path) {
+        const to = S.roots[Math.max(0, i - 1)]!;
+        S.path = to.path;
+        S.focusKey = to.focusKey;
+        S.find = to.find;
+        home = to.el;
+        savePosition();
+        renderOutline();
+      }
+      toast(`Closed ${base(path)}${n ? ` and its ${n} side trip${n === 1 ? '' : 's'}` : ''}.`);
+    } else toast(n ? `Closed ${n} side trip${n === 1 ? '' : 's'}. ${base(path)} stays: it is your place.` : `${base(path)} stays: it is your place.`);
+    S.focus = 'home';
+    paintRootTags();
+    renderTrips();
+    setFocus('home', { quiet: true });
   }
 
   /** The map: the whole canvas scaled to fit. Clicking a pane there returns to it at full size. */
@@ -1002,11 +1182,11 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   /** On the map: marks the panes that closing this one would close, while its close button is hovered. */
   function doom(pid: string, on: boolean) {
-    for (const p of S.trails.subtree(homeKey(), pid)) paneEl(p.id)?.parentElement?.classList.toggle('doomed', on);
+    for (const p of S.trails.subtree(treeKey(pid), pid)) paneEls.get(p.id)?.parentElement?.classList.toggle('doomed', on);
   }
   /** On the map: closes a pane and everything opened from it, and says how much went. */
   function closeBranch(pid: string) {
-    const n = S.trails.subtree(homeKey(), pid).length;
+    const n = S.trails.subtree(treeKey(pid), pid).length;
     closeTrip(pid);
     toast(n === 1 ? 'Closed 1 pane.' : `Closed ${n} panes: that line of inquiry, from there on.`);
   }
@@ -1016,9 +1196,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       const w = S.trails.widen(homeKey(), p.id);
       $('.pane-h .wbtn', paneEl(p.id)!)!.textContent = sizeName(w);
     } else {
-      const i = SIZES.findIndex(([v]) => Math.abs(v - homeWidth) < 0.01);
-      homeWidth = SIZES[(i + 1) % SIZES.length]![0];
-      renderHomeHead();
+      const r = rootOf(S.path)!;
+      const i = SIZES.findIndex(([v]) => Math.abs(v - r.width) < 0.01);
+      r.width = SIZES[(i + 1) % SIZES.length]![0];
+      renderRootHead(r);
     }
     layout();
     reveal(p?.id ?? 'home', 'rest');
@@ -1044,26 +1225,29 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    */
   function moveLane(d: number) {
     const lane = S.lane + d;
-    const cur = S.boxes.get(S.focus) ?? S.boxes.get('home')!;
+    const cur = S.boxes.get(boxKey(S.focus)) ?? S.boxes.get(boxKey('home'))!;
     let best: string | undefined;
-    for (const [pid, b] of S.boxes) {
+    for (const [key, b] of S.boxes) {
       if (!covers(b, lane)) continue;
-      if (!best || Math.abs(b.x - cur.x) < Math.abs(S.boxes.get(best)!.x - cur.x)) best = pid;
+      if (!best || Math.abs(b.x - cur.x) < Math.abs(S.boxes.get(best)!.x - cur.x)) best = key;
     }
     if (!best) return;
+    // The lane may belong to another file's tree: your place moves there with the focus.
+    const root = best.startsWith('root:') ? best.slice(5) : undefined;
+    switchRoot(root ?? treeOf.get(best) ?? S.path);
     setLane(lane);
-    setFocus(best);
+    setFocus(root === undefined ? best : 'home');
   }
 
   function tripPane(p: Pane): HTMLElement {
-    const list = S.trails.get(homeKey());
-    const fromPane = list.find((x) => x.id === p.from);
+    const file = treeOf.get(p.id) ?? S.path;
+    const fromPane = S.trails.get(keyOf(file)).find((x) => x.id === p.from);
     const el = h('section.pane.trip', { data: { pane: p.id }, 'aria-label': `Side trip: ${label(p.target)}` });
     const body = h('div.body', null, h('div.empty', { text: 'Looking it up…' }));
     el.append(h('header.pane-h', null,
       h('span.tag', { text: { symbol: 'name', place: 'place', history: 'history', commit: 'commit' }[p.target.kind] }),
       h('span.ttl2.mono', { title: label(p.target), text: label(p.target) }),
-      h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, `from ${fromPane ? label(fromPane.target) : base(S.path)}`),
+      h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, `from ${fromPane ? label(fromPane.target) : base(file)}`),
       forksBadge(),
       h('span.sp'),
       h('button.btn.sm.wbtn', { onclick: () => cycleWidth(p), title: 'Width of this pane (w)' }, sizeName(p.width)),
@@ -1444,7 +1628,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     renderHead();
     renderOutline();
     renderTrips();
-    void renderHome();
+    for (const r of S.roots) void renderHome(true, r);
   }
 
   const onClick = (e: MouseEvent) => {
@@ -1484,7 +1668,12 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   const onDown = (e: MouseEvent) => {
     const t = e.target as HTMLElement;
     const pane = t.closest<HTMLElement>('.pane');
-    if (pane?.dataset.pane && pane.dataset.pane !== S.focus) setFocus(pane.dataset.pane, { quiet: true });
+    // The tree you touch becomes the current one, before anything in it acts. A close button on the
+    // map is no touch: closing a tree elsewhere leaves your place where it is.
+    const touched = pane && pane !== out && !t.closest('.shade-x');
+    const file = touched ? pane.dataset.root ?? treeOf.get(pane.dataset.pane ?? '') : undefined;
+    const switched = file !== undefined && switchRoot(file);
+    if (touched && pane.dataset.pane && (switched || pane.dataset.pane !== S.focus)) setFocus(pane.dataset.pane, { quiet: true });
     if (!t.matches('input,textarea,select')) root.focus({ preventScroll: true });
   };
   root.addEventListener('click', onClick);
@@ -1517,12 +1706,12 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const y = strip.scrollTop;
     const step = S.laneHeight + LANE_GAP;
     const boxes = [...S.boxes.values()];
-    const lane = Math.max(0, Math.min((S.boxes.get('home')?.span ?? 1) - 1, Math.round(y / step)));
+    const lane = Math.max(0, Math.min(S.lanes - 1, Math.round(y / step)));
     // Every pane that spans the lane is on it. The view rests with a pane's right edge at its own edge.
     const lefts = [...new Set(boxes.filter((b) => covers(b, lane)).map(restOf))].sort((a, b) => a - b);
     setLane(lane);
     const travel = x - rest.x;
-    const width = (S.boxes.get(S.focus) ?? S.boxes.get('home'))?.w || strip.clientWidth / 2;
+    const width = S.boxes.get(boxKey(S.focus))?.w || strip.clientWidth / 2;
     let tx = lefts.reduce((best, e) => (Math.abs(e - x) < Math.abs(best - x) ? e : best), lefts[0] ?? 0);
     if (Math.abs(travel) > 8 && Math.abs(travel) < width / 2) {
       tx = travel > 0 ? (lefts.find((e) => e >= x - 1) ?? lefts.at(-1) ?? 0) : ([...lefts].reverse().find((e) => e <= x + 1) ?? 0);

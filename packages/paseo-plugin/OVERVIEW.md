@@ -18,7 +18,8 @@ global attributes file (yours, everywhere), or edit them from the panel. Shared 
 merge base, so a change cannot hide its own files.
 
 Click any name in the code to open a pane to the right with its definition and references, split into
-lines this change touched and lines it left alone. Panes lie on a canvas as a tree. A lookup from a
+lines this change touched and lines it left alone. Panes lie on a canvas as trees, one for each file
+you open from the outline: opening another file starts a new tree and leaves the others in place. A lookup from a
 pane carries its line of inquiry on to the right; a second lookup from the same pane starts a new line
 on its own lane below. A pane stays in view on every line that grew from it, so the pane on the left
 is always the one you came from. Press `m` for a map of every line: click a pane there to return to

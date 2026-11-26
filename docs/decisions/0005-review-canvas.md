@@ -12,6 +12,11 @@ view: each branch is a line of inquiry, so the surface should be a tree on a can
 
 A structured canvas. The tree decides where every pane goes; nothing is arranged by hand.
 
+- **Files are roots.** Every file opened from the outline is the root of its own tree, and all trees
+  stay on the canvas, one below the other. A file already open is returned to, as it was. A root
+  nothing was opened from has no exploration to keep, so the next file takes it over: walking the
+  files with `j` and `k` leaves no trail of roots. Your place is the root of the tree you work in;
+  the outline and the saved position follow it.
 - **The tree.** A pane remembers the pane it was opened from. The first trip from a pane continues
   its line of inquiry. Each later trip from the same pane is a fork: a new line.
 - **Lanes.** Each line of inquiry has its own lane, a row as tall as the view. A fork takes the next
@@ -30,7 +35,9 @@ A structured canvas. The tree decides where every pane goes; nothing is arranged
 - **The map.** `m`, or the Map button, scales the whole plane to fit the view (never above 60%).
   Panes are live miniatures with labels that keep a readable size, and each wrapper shows as a band:
   how far down the lines that grew from its pane reach. A click on a pane returns to it at full size.
-  A pane's close button marks what would go while hovered, then closes that whole sub-branch.
+  A pane's close button marks what would go while hovered, then closes that whole sub-branch. A
+  root's close button closes its whole tree, and the file with it unless it is the last one open.
+  Closing something elsewhere on the map does not move your place.
 - **Moving.** `h` goes back to the pane this one was opened from; `l` goes on along the lane in
   view; `J` and `K` go to the lane below or above, where a pane that spans both keeps the focus.
   Escape returns to your place.
@@ -65,10 +72,15 @@ rules and the map.
    A peek alone could not do it: the origin was diagonal to the fork.
 2. Lanes a full view tall: "looking great". Kept.
 3. `x` closing the whole subtree: yes. Asked for: closing a sub-branch from the map. Added.
+4. A file clicked in the outline replaced the canvas with that file's own tree, which read as the
+   exploration being thrown away (it was kept, but out of sight). Expected: a new tree root. Files
+   are now roots on one canvas, as above.
 
 ## Still to judge
 
 1. Is the map the way to move between lines, or are `J` and `K` enough?
+4. Trees stack with the same gap as lanes. Should a new file's tree stand further apart?
+5. "Close side trips" closes the current file's trips only; other trees close from the map. Enough?
 2. The same name reached from two lines is still one pane (the first one). Should each line get its own?
 3. A scroll started from script is left alone until it arrives (`goal` in `app.ts`): a glide ended
    early by a new pane is reported by the browser as a finished scroll, which once snapped the view to

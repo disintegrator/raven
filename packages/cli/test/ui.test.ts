@@ -154,9 +154,10 @@ test('existing lines name the pull request that last changed them, removed code 
   await page.waitForFunction(() => [...document.querySelectorAll('.pane.trip .sec .muted')].some((e) => e.textContent?.startsWith('Could not fetch it')));
   const chips = await page.$$eval('.journey .chip', (els) => els.map((e) => e.textContent));
   assert.deepEqual(chips, ['attestation.go', '#5922']);
-  assert.equal(await page.textContent('.journey .tally'), '2 lines of inquiry');
-  const tops = await page.$$eval('.plane .span > .pane.trip', (els) => els.map((e) => (e.parentElement as HTMLElement).offsetTop));
-  assert.ok(tops[1]! > tops[0]!, 'the commit is on a lane below the history');
+  // certificate.go was explored earlier, so attestation.go opened as a second tree beside it.
+  assert.equal(await page.textContent('.journey .tally'), '3 lines of inquiry in 2 files');
+  const top = (title: string) => page.locator('.plane .pane.trip', { has: page.locator(`.ttl2:text-is("${title}")`) }).evaluate((e) => (e.parentElement as HTMLElement).offsetTop);
+  assert.ok(await top('#5922') > await top('NewAttestationVerifier history'), 'the commit is on a lane below the history');
   await page.keyboard.press('Escape');
 });
 
@@ -334,6 +335,77 @@ test('side trips form a tree on the canvas: forks take lanes, origins stay in si
     await trip('apply').locator('.shade').click();
     await p.keyboard.press('x');
     assert.deepEqual(await names(), []);
+  } finally {
+    await p.close();
+  }
+});
+
+test('a file clicked in the outline starts its own tree and leaves the exploration under way alone', { skip }, async () => {
+  const p = await browser!.newPage({ viewport: { width: 1512, height: 900 } });
+  const file = (name: string) => p.click(`.p-out .fr[data-file="${T}${name}"]`);
+  const place = () => p.getAttribute('.p-out .fr.cur', 'data-file');
+  /** The files open on the canvas, top to bottom, with the lane each starts on. */
+  const roots = () => p.$$eval('.plane .p-home', (els) => els.map((e) => {
+    const view = document.querySelector('.strip')!.clientHeight + 24;
+    return `${e.querySelector('.tag')!.textContent}: ${e.querySelector('.ttl2')!.textContent} on lane ${Math.round((e.parentElement as HTMLElement).offsetTop / view)}`;
+  }));
+  const trips = () => p.$$eval('.plane .pane.trip .ttl2', (els) => els.map((e) => e.textContent));
+  const scrollTop = () => p.$eval('.strip', (s) => Math.round(s.scrollTop));
+  try {
+    await p.goto(server!.url);
+    await p.waitForSelector('.p-home .seg-h');
+    await file('certificate.go');
+    await p.waitForSelector(`.p-home .fb[data-path="${T}certificate.go"]`);
+    assert.deepEqual(await roots(), ['your place: certificate.go on lane 0'], 'a root nothing was opened from is reused');
+    await p.click('.p-home .id[data-name="decide"]');
+    await p.waitForSelector('.pane.trip .sy-name');
+
+    // Another file: a second tree below. The first, and its side trip, stay.
+    await file('gateway.go');
+    await p.waitForSelector(`.p-home .fb[data-path="${T}gateway.go"]`);
+    assert.deepEqual(await roots(), ['file: certificate.go on lane 0', 'your place: gateway.go on lane 1']);
+    assert.deepEqual(await trips(), ['decide']);
+    assert.equal(await place(), `${T}gateway.go`);
+    await p.waitForFunction(() => document.querySelector('.strip')!.scrollTop > 0);
+    assert.equal(await p.textContent('.journey .tally'), '1 line of inquiry in 2 files');
+    // The keys still belong to the panel after a click in the outline.
+    await p.keyboard.press('m');
+    assert.equal(await p.$eval('.pr-root', (e) => e.classList.contains('map')), true);
+    await p.keyboard.press('m');
+
+    // Back to the first file: its tree is as it was, and no third root appears.
+    await file('certificate.go');
+    assert.deepEqual(await roots(), ['your place: certificate.go on lane 0', 'file: gateway.go on lane 1']);
+    await p.waitForFunction(() => document.querySelector('.strip')!.scrollTop === 0);
+    assert.ok(await p.isVisible('.p-home .fb[data-path$="certificate.go"] .seg-h'), 'it still shows its file');
+
+    // From gateway.go, where nothing was opened, another file takes its root over.
+    await file('gateway.go');
+    await file('statestore.go');
+    await p.waitForSelector(`.p-home .fb[data-path="${T}statestore.go"]`);
+    assert.deepEqual(await roots(), ['file: certificate.go on lane 0', 'your place: statestore.go on lane 1']);
+
+    // Working in a tree makes its file your place.
+    await p.keyboard.press('Escape');
+    const before = await scrollTop();
+    await p.keyboard.press('K');
+    await p.waitForFunction((y) => document.querySelector('.strip')!.scrollTop < y, before);
+    assert.equal(await place(), `${T}certificate.go`);
+
+    // The map closes a whole file's tree. Closing one elsewhere leaves your place where it is.
+    await file('statestore.go');
+    await p.keyboard.press('m');
+    const closeOf = (name: string) => p.locator(`.plane .p-home[data-root$="${name}"] .shade-x`);
+    await closeOf('certificate.go').hover();
+    assert.deepEqual(await p.$$eval('.span.doomed .ttl2', (els) => els.map((e) => e.textContent)), ['certificate.go', 'decide']);
+    await closeOf('certificate.go').click();
+    assert.match(await p.textContent('.toast') ?? '', /^Closed certificate\.go and its 1 side trip\.$/);
+    assert.deepEqual(await roots(), ['your place: statestore.go on lane 0']);
+    assert.deepEqual(await trips(), []);
+    // The last file stays: it is your place.
+    await closeOf('statestore.go').click();
+    assert.deepEqual(await roots(), ['your place: statestore.go on lane 0']);
+    assert.match(await p.textContent('.toast') ?? '', /stays: it is your place\.$/);
   } finally {
     await p.close();
   }
