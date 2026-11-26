@@ -3,8 +3,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { handlers, ReviewEngine, type EngineOptions } from '@paseo-review/core';
-import { methods, type MethodName } from '@paseo-review/protocol';
+import { handlers, ReviewEngine, type EngineOptions } from '@raven/core';
+import { methods, type MethodName } from '@raven/protocol';
 
 export interface ServeOptions {
   dir: string;
@@ -38,7 +38,7 @@ export async function serve(opts: ServeOptions): Promise<{ url: string; close():
   });
   const js = bundle.outputFiles[0]!.text.replace(/<\/script/gi, '<\\/script');
   const config = JSON.stringify({ dir: opts.dir }).replace(/</g, '\\u003c');
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Review</title>
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Raven</title>
 <style>html,body{margin:0;height:100%;background:#181B1A}#app{position:fixed;inset:0}</style></head>
 <body><div id="app"></div><script>window.__REVIEW__=${config}</script><script>${js}</script></body></html>`;
 

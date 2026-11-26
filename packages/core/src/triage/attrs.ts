@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
-import type { Rule } from '@paseo-review/protocol';
+import type { Rule } from '@raven/protocol';
 import { git, gitText } from '../git/exec.ts';
 import { gitPath, type Repo } from '../git/repo.ts';
 
@@ -23,7 +23,7 @@ export type AttrStates = Partial<Record<AttrName, AttrState>>;
 export type FileScope = 'mine' | 'shared' | 'global';
 export const SCOPE_ORDER: FileScope[] = ['mine', 'shared', 'global'];
 
-const MATCH_ATTR = 'paseo-review-match';
+const MATCH_ATTR = 'raven-match';
 
 export interface RuleLine {
   scope: FileScope;
@@ -101,7 +101,7 @@ export class AttrEvaluator {
 
   private ensureScratch() {
     this.scratch ??= (async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'paseo-review-attrs-'));
+      const dir = await mkdtemp(join(tmpdir(), 'raven-attrs-'));
       await git(['init', '--bare', '--quiet', `--object-format=${this.repo.objectFormat}`, dir], { cwd: tmpdir() });
       await mkdir(join(dir, 'objects', 'info'), { recursive: true });
       await mkdir(join(dir, 'info'), { recursive: true });

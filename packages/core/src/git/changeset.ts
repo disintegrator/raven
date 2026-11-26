@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { FileStatus, LineRange } from '@paseo-review/protocol';
+import type { FileStatus, LineRange } from '@raven/protocol';
 import { git, gitText } from './exec.ts';
 import { parsePatch } from './patch.ts';
 import { gitPath, type Repo } from './repo.ts';
@@ -103,7 +103,7 @@ export async function diffFiles(repo: Repo, from: string, to: string): Promise<F
  * as `git stash create` would.
  */
 export async function snapshotWorktree(repo: Repo): Promise<string> {
-  const index = join(tmpdir(), `paseo-review-index-${process.pid}-${randomUUID()}`);
+  const index = join(tmpdir(), `raven-index-${process.pid}-${randomUUID()}`);
   try {
     await copyFile(await gitPath(repo, 'index'), index).catch(() => {});
     const env = { GIT_INDEX_FILE: index };

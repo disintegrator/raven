@@ -1,5 +1,5 @@
 {
-  "name": "@paseo-review/ui",
+  "name": "@raven/ui",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "./dom": "./src/dom/index.ts"
   },
   "dependencies": {
-    "@paseo-review/protocol": "*",
+    "@raven/protocol": "*",
     "@lezer/common": "^1.5.7",
     "@lezer/go": "^1.0.1",
     "@lezer/highlight": "^1.2.5",

@@ -1,5 +1,5 @@
 // Golden test against the pressure-test change, speakeasy-api/gram#8377 (squash-merged as 9b16c1d3b9).
-// Opt-in: runs when a clone of gram exists at PASEO_REVIEW_GRAM (default /tmp/paseo-review-scratch/gram).
+// Opt-in: runs when a clone of gram exists at RAVEN_TEST_GRAM (default /tmp/raven-scratch/gram).
 // Use a throwaway clone, never a working checkout: one test writes to its .git/info/attributes.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { ReviewEngine } from '../src/index.ts';
 
-const GRAM = process.env.PASEO_REVIEW_GRAM ?? '/tmp/paseo-review-scratch/gram';
+const GRAM = process.env.RAVEN_TEST_GRAM ?? '/tmp/raven-scratch/gram';
 const skip = existsSync(join(GRAM, '.git')) ? false : `no gram clone at ${GRAM}`;
 const target = { dir: GRAM, base: '1343e575e4', head: '9b16c1d3b9' };
 const engine = new ReviewEngine();

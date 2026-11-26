@@ -1,5 +1,7 @@
 {
-  "name": "paseo-review",
+  "name": "raven",
+  "description": "Guided code review for large changes, with code navigation. A headless engine with hosts: a Paseo plugin and a command line.",
+  "repository": { "type": "git", "url": "git+ssh://git@github.com/disintegrator/raven.git" },
   "private": true,
   "type": "module",
   "workspaces": [
@@ -11,7 +13,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.dom.json && tsc -p packages/cli/tsconfig.web.json && tsc -p packages/paseo-plugin/tsconfig.server.json && tsc -p packages/paseo-plugin/tsconfig.json",
     "test": "node --test --test-concurrency=1 'packages/*/test/**/*.test.ts'",
-    "review": "node packages/cli/src/bin.ts"
+    "raven": "node packages/cli/src/bin.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

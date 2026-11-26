@@ -1,10 +1,11 @@
 // Sends review comments to a Paseo agent. Each single-line comment also travels as Paseo's native review
 // attachment (what Paseo's own diff sends), so the agent sees exact file and line context; ranges and
 // removed-code comments are covered by the Markdown message body.
-import type { ChangeSetSummary, Comment, FileView } from '@paseo-review/protocol';
+import type { ChangeSetSummary, Comment, FileView } from '@raven/protocol';
 
 type ReviewLine = { oldLineNumber: number | null; newLineNumber: number | null; type: 'context' | 'add' | 'remove'; content: string };
 
+// "application/paseo-review" is Paseo's name for its own review attachment, not this tool's old name.
 export interface ReviewAttachment {
   type: 'review';
   mimeType: 'application/paseo-review';

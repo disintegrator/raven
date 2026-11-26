@@ -3,7 +3,7 @@
 // fixed commit never change, so callers can cache them for as long as they like.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CommitBrief, CommitDetail, FileBlame, HistoryEntry, LineHistory } from '@paseo-review/protocol';
+import type { CommitBrief, CommitDetail, FileBlame, HistoryEntry, LineHistory } from '@raven/protocol';
 import { diffNumstat } from '../git/changeset.ts';
 import { gitText } from '../git/exec.ts';
 import type { Repo } from '../git/repo.ts';

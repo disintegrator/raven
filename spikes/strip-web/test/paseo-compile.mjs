@@ -54,7 +54,7 @@ for (const probe of ["css-import", "css-text"]) {
 }
 
 // 3. Evaluate the compiled bundle in Chrome like packages/app/src/plugins/evaluate.ts does.
-const gram = "/tmp/paseo-review-scratch/gram/server/internal/tailnetgateway";
+const gram = "/tmp/raven-scratch/gram/server/internal/tailnetgateway";
 const files = {
   "certificate.go": await readFile(path.join(gram, "certificate.go"), "utf8"),
   "gateway.go": await readFile(path.join(gram, "gateway.go"), "utf8"),

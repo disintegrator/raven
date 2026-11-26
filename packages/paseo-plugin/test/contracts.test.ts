@@ -9,5 +9,6 @@ test('every RPC name is one Paseo accepts, and no two collide', () => {
   const names = [...METHOD_NAMES.map((m) => contracts[m].name), ...Object.values(rpc).map((c) => c.name)];
   for (const name of names) assert.match(name, PASEO_RPC_NAME, name);
   assert.equal(new Set(names).size, names.length);
-  assert.equal(contracts['review.setPosition'].name, 'review.review.set-position');
+  assert.equal(contracts['review.setPosition'].name, 'raven.review.set-position');
+  assert.equal(contracts['nav.precise'].name, 'raven.nav.precise');
 });

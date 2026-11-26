@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { FileView } from '@paseo-review/protocol';
+import type { FileView } from '@raven/protocol';
 import { allRows, diffRows, expandGap, Trails, type LineRow } from '../src/index.ts';
 
 const lines = (n: number, prefix = 'line') => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`).join('\n') + '\n';

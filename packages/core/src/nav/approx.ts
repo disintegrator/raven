@@ -3,7 +3,7 @@
 // A plan (plan.ts), read from the file the name was clicked in, narrows where definitions can be.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { NavLoc, NavResult } from '@paseo-review/protocol';
+import type { NavLoc, NavResult } from '@raven/protocol';
 import { gitText } from '../git/exec.ts';
 import type { Repo } from '../git/repo.ts';
 import { lineCountOf, outline, partition } from '../syntax/outline.ts';

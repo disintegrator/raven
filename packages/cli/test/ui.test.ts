@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 // UI smoke test: the real review app, served by `serve`, driven in headless Chrome against gram#8377.
-// Opt-in: needs a throwaway gram clone (PASEO_REVIEW_GRAM, default /tmp/paseo-review-scratch/gram) and
-// Chrome. Screenshots go to PASEO_REVIEW_SHOTS when set.
+// Opt-in: needs a throwaway gram clone (RAVEN_TEST_GRAM, default /tmp/raven-scratch/gram) and
+// Chrome. Screenshots go to RAVEN_TEST_SHOTS when set.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,13 +9,13 @@ import { join } from 'node:path';
 import { after, afterEach, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
-const GRAM = process.env.PASEO_REVIEW_GRAM ?? '/tmp/paseo-review-scratch/gram';
-const CHROME = process.env.PASEO_REVIEW_CHROME ?? '/usr/bin/google-chrome';
-const SHOTS = process.env.PASEO_REVIEW_SHOTS;
+const GRAM = process.env.RAVEN_TEST_GRAM ?? '/tmp/raven-scratch/gram';
+const CHROME = process.env.RAVEN_TEST_CHROME ?? '/usr/bin/google-chrome';
+const SHOTS = process.env.RAVEN_TEST_SHOTS;
 const skip = !existsSync(join(GRAM, '.git')) ? `no gram clone at ${GRAM}` : !existsSync(CHROME) ? `no Chrome at ${CHROME}` : false;
 const T = 'server/internal/tailnetgateway/';
 
-process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), 'paseo-review-ui-state-'));
+process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), 'raven-ui-state-'));
 let server: { url: string; close(): Promise<void> } | undefined;
 let browser: Browser | undefined;
 let page: Page;
@@ -37,7 +37,7 @@ before(async () => {
   const gh = async () => { throw new Error('GitHub is not reached from tests'); };
   // No language servers either: these tests are about the review itself, and gopls on gram takes
   // half a minute and 11 GiB. Lookups through a server are tested in lookups.test.ts.
-  const { defaultSettings } = await import('@paseo-review/core');
+  const { defaultSettings } = await import('@raven/core');
   const settings = defaultSettings(join(process.env.XDG_STATE_HOME!, 'config.toml'));
   settings.lsp.enabled = false;
   server = await serve({ dir: GRAM, base: '1343e575e4', title: 'feat: host private network ingresses on a tsnet tailnet gateway', port: 0, host: '127.0.0.1', engine: { gh, settings } });
@@ -313,10 +313,10 @@ test('side trips form a tree on the canvas: forks take lanes, origins stay in si
       });
     });
     assert.ok(fits, 'the whole tree fits the view');
-    assert.ok(Number(await p.$eval('.pr-root', (e) => getComputedStyle(e).getPropertyValue('--scale'))) < 0.7);
+    assert.ok(Number(await p.$eval('.raven-root', (e) => getComputedStyle(e).getPropertyValue('--scale'))) < 0.7);
     if (SHOTS) await p.screenshot({ path: join(SHOTS, '07-map.png') });
     await trip('certificate.go:471').locator('.shade').click();
-    assert.equal(await p.$eval('.pr-root', (e) => e.classList.contains('map')), false);
+    assert.equal(await p.$eval('.raven-root', (e) => e.classList.contains('map')), false);
     assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certificate.go:471']);
 
     // J goes to the line below; h back to the pane both lines came from, without leaving that line.
@@ -334,7 +334,7 @@ test('side trips form a tree on the canvas: forks take lanes, origins stay in si
     await trip('decide').locator('.shade-x').click();
     assert.deepEqual(await names(), ['apply']);
     assert.match(await p.textContent('.toast') ?? '', /^Closed 3 panes/);
-    assert.equal(await p.$eval('.pr-root', (e) => e.classList.contains('map')), true, 'the map stays open');
+    assert.equal(await p.$eval('.raven-root', (e) => e.classList.contains('map')), true, 'the map stays open');
     assert.equal(await p.textContent('.journey .tally'), '1 line of inquiry');
     // And x, at full size, closes the focused pane.
     await trip('apply').locator('.shade').click();
@@ -375,7 +375,7 @@ test('a file clicked in the outline starts its own tree and leaves the explorati
     assert.equal(await p.textContent('.journey .tally'), '1 line of inquiry in 2 files');
     // The keys still belong to the panel after a click in the outline.
     await p.keyboard.press('m');
-    assert.equal(await p.$eval('.pr-root', (e) => e.classList.contains('map')), true);
+    assert.equal(await p.$eval('.raven-root', (e) => e.classList.contains('map')), true);
     await p.keyboard.press('m');
 
     // Back to the first file: its tree is as it was, and no third root appears.

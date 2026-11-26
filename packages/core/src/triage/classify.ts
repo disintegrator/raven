@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import type { FileClass } from '@paseo-review/protocol';
+import type { FileClass } from '@raven/protocol';
 
 /** Lockfiles: always generated, skipped unless a rule shows them. */
 export const LOCKFILES = new Set([

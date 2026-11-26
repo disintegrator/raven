@@ -5,7 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const S = '/tmp/claude-1000/pierre-spike';
-const require = createRequire('/home/devbox/github.com/disintegrator/paseo-review/package.json');
+const require = createRequire(new URL('../../package.json', import.meta.url));
 const { build } = require('esbuild');
 const { chromium } = require('playwright-core');
 
@@ -23,7 +23,7 @@ const alias = {
 writeFileSync(`${S}/slim/page.mjs`, `import { FileDiff } from '@pierre/diffs';\nwindow.FileDiff = FileDiff;\n`);
 const bundle = (await build({ entryPoints: [`${S}/slim/page.mjs`], bundle: true, format: 'iife', platform: 'browser', minify: true, write: false, plugins: [alias], logLevel: 'error', absWorkingDir: S })).outputFiles[0].text;
 
-const git = (rev, path) => execFileSync('git', ['-C', '/tmp/paseo-review-scratch/gram', 'show', `${rev}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 });
+const git = (rev, path) => execFileSync('git', ['-C', '/tmp/raven-scratch/gram', 'show', `${rev}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 });
 const path = 'server/internal/netingress/attestation.go';
 const oldText = git('1343e575e4', path);
 const newText = git('9b16c1d3b9', path);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import type { Segment } from '@paseo-review/protocol';
+import type { Segment } from '@raven/protocol';
 import { buildSegments, fingerprint, ReviewEngine } from '../src/index.ts';
 import { fixture } from './fixture.ts';
 

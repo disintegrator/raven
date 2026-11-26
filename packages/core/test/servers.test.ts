@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { PreciseAnswer } from '@paseo-review/protocol';
+import type { PreciseAnswer } from '@raven/protocol';
 import { defaultSettings, serverFor, type Settings } from '../src/config/config.ts';
 import { ReviewEngine } from '../src/engine.ts';
 import { which } from '../src/lsp/resolve.ts';

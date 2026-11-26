@@ -1,12 +1,12 @@
 // Review state: what a reviewer has viewed, said and chosen, for one review of one repository.
-// An append-only JSON Lines log under $XDG_STATE_HOME/paseo-review, outside the worktree (nothing to
+// An append-only JSON Lines log under $XDG_STATE_HOME/raven, outside the worktree (nothing to
 // commit by accident) and outside any host's plugin settings (removing a plugin must not lose a review).
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import type { Comment, CommentAnchor, ReviewPosition, ReviewState, Segment, ViewedState } from '@paseo-review/protocol';
+import type { Comment, CommentAnchor, ReviewPosition, ReviewState, Segment, ViewedState } from '@raven/protocol';
 
 type Event =
   | { t: 'viewed'; at: string; key: string; fingerprint: string }
@@ -19,7 +19,7 @@ type Event =
   | { t: 'base'; at: string; ref: string | null; over?: string };
 
 export function stateRoot(): string {
-  return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'paseo-review');
+  return join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'raven');
 }
 
 /** A readable, collision-safe folder name for a repository: "gram-1a2b3c4d". */

@@ -1,4 +1,4 @@
-import type { ChangeSetSummary, Comment } from '@paseo-review/protocol';
+import type { ChangeSetSummary, Comment } from '@raven/protocol';
 
 /**
  * Renders comments as Markdown an agent (or a person) can act on: grouped by file, in line order, each

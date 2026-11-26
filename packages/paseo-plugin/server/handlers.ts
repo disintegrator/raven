@@ -1,5 +1,5 @@
 import type { PluginHandlerContext, PluginServerContext } from '@getpaseo/plugin/server';
-import { handlers, type ReviewEngine } from '@paseo-review/core';
+import { handlers, type ReviewEngine } from '@raven/core';
 import { contracts, METHOD_NAMES, rpc } from '../shared/contracts.ts';
 import { reviewAttachment } from './sink.ts';
 import { reviewTarget } from './workspace.ts';

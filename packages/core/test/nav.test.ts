@@ -5,13 +5,13 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import type { NavResult } from '@paseo-review/protocol';
+import type { NavResult } from '@raven/protocol';
 import { ReviewEngine } from '../src/index.ts';
 import { goImportTarget, tsImportTarget } from '../src/nav/project.ts';
 import { goImportFor, goImports, goLocalDecl, goOrigin, siteAt, tsImports, tsLocalDecl } from '../src/nav/site.ts';
 import { fixture } from './fixture.ts';
 
-const stateRoot = mkdtempSync(join(tmpdir(), 'paseo-review-state-'));
+const stateRoot = mkdtempSync(join(tmpdir(), 'raven-state-'));
 const engine = new ReviewEngine({ stateRoot });
 after(() => engine.dispose());
 

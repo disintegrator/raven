@@ -1,5 +1,5 @@
 {
-  "name": "@paseo-review/paseo-plugin",
+  "name": "@raven/paseo-plugin",
   "private": true,
   "version": "0.0.0",
   "files": [
@@ -27,8 +27,8 @@
   },
   "description": "Guided code review with code navigation, as a Paseo workspace panel.",
   "dependencies": {
-    "@paseo-review/core": "*",
-    "@paseo-review/protocol": "*",
-    "@paseo-review/ui": "*"
+    "@raven/core": "*",
+    "@raven/protocol": "*",
+    "@raven/ui": "*"
   }
 }

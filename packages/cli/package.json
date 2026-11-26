@@ -1,15 +1,15 @@
 {
-  "name": "@paseo-review/cli",
+  "name": "@raven/cli",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "description": "Drives the review engine from a terminal. The test harness and the proof that the core needs no host.",
   "bin": {
-    "paseo-review": "./src/bin.ts"
+    "raven": "./src/bin.ts"
   },
   "dependencies": {
-    "@paseo-review/core": "*",
-    "@paseo-review/protocol": "*",
-    "@paseo-review/ui": "*"
+    "@raven/core": "*",
+    "@raven/protocol": "*",
+    "@raven/ui": "*"
   }
 }

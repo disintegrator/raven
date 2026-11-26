@@ -143,9 +143,7 @@ env = { GOGC = "50" }
 ## Checking
 
 ```sh
-paseo-review config                  # the file, mistakes in it, the rows in effect
-paseo-review servers --start         # the servers a change needs; starts them and waits
-paseo-review nav <path>:<line> <name>   # one lookup: the text search, then the server
+raven config                  # the file, mistakes in it, the rows in effect
+raven servers --start         # the servers a change needs; starts them and waits
+raven nav <path>:<line> <name>   # one lookup: the text search, then the server
 ```
-
-The command is still called `paseo-review`; only the settings carry the name `raven` so far.

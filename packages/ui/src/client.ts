@@ -1,6 +1,6 @@
 // What the review app needs from its host. Every host (the Paseo plugin, the standalone `serve` page)
 // implements this one interface; the app never sees a transport.
-import type { MethodInput, MethodName, MethodOutput } from '@paseo-review/protocol';
+import type { MethodInput, MethodName, MethodOutput } from '@raven/protocol';
 
 export interface AgentChoice {
   id: string;

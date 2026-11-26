@@ -9,8 +9,8 @@
 // Usage: node spikes/m0b-replay/replay.ts <repo> <base> <head-ref> [--json out.json]
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { ReviewEngine } from '@paseo-review/core';
-import type { Segment } from '@paseo-review/protocol';
+import { ReviewEngine } from '@raven/core';
+import type { Segment } from '@raven/protocol';
 
 const [repo, base, head] = process.argv.slice(2);
 const jsonOut = process.argv.includes('--json') ? process.argv[process.argv.indexOf('--json') + 1] : undefined;

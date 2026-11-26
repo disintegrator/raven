@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-const home = mkdtempSync(join(tmpdir(), 'paseo-review-home-'));
+const home = mkdtempSync(join(tmpdir(), 'raven-home-'));
 export const globalConfig = join(home, 'gitconfig');
 writeFileSync(globalConfig, '');
 process.env.GIT_CONFIG_GLOBAL = globalConfig;
@@ -23,7 +23,7 @@ export interface Fixture {
 }
 
 export function fixture(): Fixture {
-  const dir = mkdtempSync(join(tmpdir(), 'paseo-review-repo-'));
+  const dir = mkdtempSync(join(tmpdir(), 'raven-repo-'));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '--quiet', '--initial-branch=main');
   const write = (files: Record<string, string | null>) => {

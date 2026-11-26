@@ -1,4 +1,4 @@
-import type { LineRange } from '@paseo-review/protocol';
+import type { LineRange } from '@raven/protocol';
 
 export interface FilePatch {
   /** From the `diff --git a/x b/y` header; used to check alignment with --raw output. */

@@ -1,7 +1,7 @@
 import { useRpc, type PluginWorkspacePanelProps } from '@getpaseo/plugin/client';
 import { Markdown } from '@getpaseo/plugin/client/ui';
-import type { MethodName } from '@paseo-review/protocol';
-import type { HostTheme, ReviewClient } from '@paseo-review/ui';
+import type { MethodName } from '@raven/protocol';
+import type { HostTheme, ReviewClient } from '@raven/ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Text, View } from 'react-native';
 import { contracts, METHOD_NAMES, rpc, type Caller } from '../shared/contracts.ts';

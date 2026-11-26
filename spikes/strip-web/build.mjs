@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const GRAM = process.env.GRAM_DIR ?? "/tmp/paseo-review-scratch/gram";
+const GRAM = process.env.GRAM_DIR ?? "/tmp/raven-scratch/gram";
 const dist = path.join(here, "dist");
 
 /** `import text from "gram:<path>"` -> the file's contents, as a string. */
@@ -46,7 +46,7 @@ const html = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>paseo-review strip spike</title>
+<title>raven strip spike</title>
 </head>
 <body>
 <script>${js.replace(/<\/script/gi, "<\\/script")}</script>

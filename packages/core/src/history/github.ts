@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { PullRequestInfo } from '@paseo-review/protocol';
+import type { PullRequestInfo } from '@raven/protocol';
 import { gitText } from '../git/exec.ts';
 import type { Repo } from '../git/repo.ts';
 import type { GitHubHome } from './git.ts';
@@ -15,7 +15,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 export function cacheRoot(): string {
-  return join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'paseo-review');
+  return join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'raven');
 }
 
 /** The GitHub repository a remote URL names, in its https, ssh and scp-like forms. */

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import type {
   BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer, LspStatus,
   NavResult, PreciseAnswer, PullRequestInfo, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
-} from '@paseo-review/protocol';
+} from '@raven/protocol';
 import { loadSettings, type Settings } from './config/config.ts';
 import { tildePath } from './config/paths.ts';
 import { feedbackMarkdown } from './feedback/markdown.ts';
@@ -36,9 +36,9 @@ const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const HEADER_BYTES = 16 * 1024;
 
 export interface EngineOptions {
-  /** Where review state is kept. Defaults to $XDG_STATE_HOME/paseo-review. */
+  /** Where review state is kept. Defaults to $XDG_STATE_HOME/raven. */
   stateRoot?: string;
-  /** Where fetched pull requests are cached. Defaults to $XDG_CACHE_HOME/paseo-review. */
+  /** Where fetched pull requests are cached. Defaults to $XDG_CACHE_HOME/raven. */
   cacheRoot?: string;
   /** Runs the gh command; tests replace it. */
   gh?: GhRun;

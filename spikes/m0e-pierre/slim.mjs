@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 
 const S = '/tmp/claude-1000/pierre-spike';
 const require = createRequire(`${S}/package.json`);
-const { build } = require('/home/devbox/github.com/disintegrator/paseo-review/node_modules/esbuild');
+const { build } = createRequire(new URL('../../package.json', import.meta.url))('esbuild');
 
 const LANGS = ['go', 'typescript', 'tsx', 'javascript', 'jsx', 'sql', 'yaml', 'json', 'markdown', 'shellscript', 'toml', 'proto', 'css', 'html', 'docker', 'makefile'];
 mkdirSync(`${S}/slim`, { recursive: true });

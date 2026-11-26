@@ -1,6 +1,6 @@
 // The rows of a unified diff, rebuilt from both texts and the exact changed lines. Unchanged lines appear
 // in the same order on both sides, so a two-pointer walk is enough; no patch text is needed.
-import type { FileView, Segment } from '@paseo-review/protocol';
+import type { FileView, Segment } from '@raven/protocol';
 
 export type LineRow = {
   kind: 'line';

@@ -1,6 +1,6 @@
-// Browser entry for `paseo-review serve`: a ReviewClient over fetch.
-import { DARK_THEME, LIGHT_THEME, type ReviewClient } from '@paseo-review/ui';
-import { mountReview } from '@paseo-review/ui/dom';
+// Browser entry for `raven serve`: a ReviewClient over fetch.
+import { DARK_THEME, LIGHT_THEME, type ReviewClient } from '@raven/ui';
+import { mountReview } from '@raven/ui/dom';
 
 const config = (window as unknown as { __REVIEW__: { dir: string } }).__REVIEW__;
 

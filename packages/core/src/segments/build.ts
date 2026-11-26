@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { LineRange, Segment } from '@paseo-review/protocol';
+import type { LineRange, Segment } from '@raven/protocol';
 import { lineCountOf, outline, partition, type Part } from '../syntax/outline.ts';
 
 export interface SegmentInput {

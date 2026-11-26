@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { relative, sep } from 'node:path';
-import type { DecidedBy, Disposition, RulesDelta } from '@paseo-review/protocol';
+import type { DecidedBy, Disposition, RulesDelta } from '@raven/protocol';
 import { SCOPE_ORDER, stateText, type AttrEvaluator, type AttrName, type AttrState, type AttrStates, type FileScope, type RuleLine } from './attrs.ts';
 import { LOCKFILES } from './classify.ts';
 import { findMarker } from './markers.ts';

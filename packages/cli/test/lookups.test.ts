@@ -1,19 +1,19 @@
 /// <reference lib="dom" />
 // Lookups in the real review app, in headless Chrome, with a scripted language server: the text-search
 // answer shows at once, the server's answer takes its place, and the header and its sheet say how the
-// servers stand. Needs Chrome (PASEO_REVIEW_CHROME, default /usr/bin/google-chrome).
+// servers stand. Needs Chrome (RAVEN_TEST_CHROME, default /usr/bin/google-chrome).
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { defaultSettings, type Settings } from '@paseo-review/core';
+import { defaultSettings, type Settings } from '@raven/core';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { fixture, type Fixture } from '../../core/test/fixture.ts';
 
-const CHROME = process.env.PASEO_REVIEW_CHROME ?? '/usr/bin/google-chrome';
-const SHOTS = process.env.PASEO_REVIEW_SHOTS;
+const CHROME = process.env.RAVEN_TEST_CHROME ?? '/usr/bin/google-chrome';
+const SHOTS = process.env.RAVEN_TEST_SHOTS;
 const skip = !existsSync(CHROME) ? `no Chrome at ${CHROME}` : false;
 const FAKE = fileURLToPath(new URL('../../core/test/fake-lsp.mjs', import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), 'raven-lookups-'));

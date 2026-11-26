@@ -1,6 +1,6 @@
 // The one table from protocol method to engine call. Every host routes through it, so adding a method
 // means one schema in the protocol and one line here, never per-host plumbing.
-import type { MethodInput, MethodName, MethodOutput } from '@paseo-review/protocol';
+import type { MethodInput, MethodName, MethodOutput } from '@raven/protocol';
 import type { ReviewEngine } from './engine.ts';
 
 export type Handlers = { [M in MethodName]: (input: MethodInput<M>) => Promise<MethodOutput<M>> };

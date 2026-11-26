@@ -4,7 +4,7 @@
 import type { SyntaxNode } from '@lezer/common';
 import { parser as goParser } from '@lezer/go';
 import { parser as jsParser } from '@lezer/javascript';
-import type { SegmentKind } from '@paseo-review/protocol';
+import type { SegmentKind } from '@raven/protocol';
 
 export interface Decl {
   name: string;

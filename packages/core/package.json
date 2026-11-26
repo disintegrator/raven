@@ -1,5 +1,5 @@
 {
-  "name": "@paseo-review/core",
+  "name": "@raven/core",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "@lezer/common": "^1.5.7",
     "@lezer/go": "^1.0.1",
     "@lezer/javascript": "^1.5.7",
-    "@paseo-review/protocol": "*",
+    "@raven/protocol": "*",
     "smol-toml": "^1.9.1"
   }
 }

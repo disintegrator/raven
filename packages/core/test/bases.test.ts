@@ -5,11 +5,11 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import type { ChangeSetSummary } from '@paseo-review/protocol';
+import type { ChangeSetSummary } from '@raven/protocol';
 import { ReviewEngine } from '../src/index.ts';
 import { fixture } from './fixture.ts';
 
-const stateRoot = mkdtempSync(join(tmpdir(), 'paseo-review-state-'));
+const stateRoot = mkdtempSync(join(tmpdir(), 'raven-state-'));
 const engines: ReviewEngine[] = [];
 const engine = () => {
   const e = new ReviewEngine({ stateRoot });

@@ -1,7 +1,7 @@
 // Which bases a change could be reviewed against. A change that does not sit directly on the default
 // branch (a pull request into another branch, a branch built on another branch) gets both offered:
 // against its own base the review shows only its own work; against the default branch, everything.
-import type { BaseOption, Totals } from '@paseo-review/protocol';
+import type { BaseOption, Totals } from '@raven/protocol';
 import { DIFF_FLAGS } from './changeset.ts';
 import { gitText } from './exec.ts';
 import type { Repo } from './repo.ts';

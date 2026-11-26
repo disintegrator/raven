@@ -1,6 +1,6 @@
 {
-  "id": "paseo-review",
-  "name": "Review",
+  "id": "raven",
+  "name": "Raven",
   "requirements": {
     "paseo": ">=0.17.3"
   }

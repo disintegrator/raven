@@ -2,7 +2,7 @@
 // review shows both the same way. What the server adds: the right definition among same-named ones,
 // implementations, what the name is (hover), and the source of names defined outside the repository.
 import { readFile, stat } from 'node:fs/promises';
-import type { NavLoc, NavResult } from '@paseo-review/protocol';
+import type { NavLoc, NavResult } from '@raven/protocol';
 import { outsidePlace, pathOf, type Answers, type Place } from '../lsp/ask.ts';
 import { repoRelative } from '../lsp/resolve.ts';
 import { languageOf } from '../triage/classify.ts';

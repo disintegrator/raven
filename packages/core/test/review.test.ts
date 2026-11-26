@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { ReviewEngine } from '../src/index.ts';
 import { fixture } from './fixture.ts';
 
-const stateRoot = mkdtempSync(join(tmpdir(), 'paseo-review-state-'));
+const stateRoot = mkdtempSync(join(tmpdir(), 'raven-state-'));
 const engines: ReviewEngine[] = [];
 const engine = () => {
   const e = new ReviewEngine({ stateRoot });

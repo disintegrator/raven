@@ -1,4 +1,4 @@
-Review adds a panel for reviewing what an agent changed in a workspace: its branch against the pull
+Raven adds a Review panel for reviewing what an agent changed in a workspace: its branch against the pull
 request's base (or the default branch), uncommitted work included.
 
 When the branch does not sit directly on the default branch, the panel offers both bases, each with
@@ -57,9 +57,9 @@ cached. The Line history button in the header turns the lane off.
 Comments sit under their line. Send them to an agent in the workspace, with file and line context, or
 copy them as Markdown.
 
-Review state is kept in `~/.local/state/paseo-review`, outside the repository and outside Paseo's
+Review state is kept in `~/.local/state/raven`, outside the repository and outside Paseo's
 plugin settings. The panel runs in the desktop app and in the browser; phones show a short notice.
 The plugin reads the workspace's repository with git, and reads pull requests from GitHub with `gh`,
-cached in `~/.cache/paseo-review`. It writes to the repository only to change attributes files when
+cached in `~/.cache/raven`. It writes to the repository only to change attributes files when
 you add or remove a rule. It starts the language servers named in your settings, in the workspace's
 folder, and stops them when the plugin stops.

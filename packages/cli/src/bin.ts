@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// paseo-review: drives the review engine from a terminal. Every command takes --json for scripts and tests.
+// raven: drives the review engine from a terminal. Every command takes --json for scripts and tests.
 import { parseArgs } from 'node:util';
-import { formatBytes, loadSettings, ReviewEngine, tildePath } from '@paseo-review/core';
-import type { ChangedFile, ChangeSetSummary, DecidedBy, LspStatus, NavLoc, NavResult, PreciseAnswer, Segment } from '@paseo-review/protocol';
+import { formatBytes, loadSettings, ReviewEngine, tildePath } from '@raven/core';
+import type { ChangedFile, ChangeSetSummary, DecidedBy, LspStatus, NavLoc, NavResult, PreciseAnswer, Segment } from '@raven/protocol';
 
-const HELP = `Usage: paseo-review <command> [options]
+const HELP = `Usage: raven <command> [options]
 
 Commands
   summary                    What changed, what is shown, and what is skipped and why
@@ -176,13 +176,13 @@ async function main() {
         const [action, ...args] = rest;
         if (action === 'add') {
           const [pattern, value] = args;
-          if (!pattern || (value !== 'show' && value !== 'skip')) throw new Error('Usage: paseo-review rules add <pattern> <show|skip> [--global]');
+          if (!pattern || (value !== 'show' && value !== 'skip')) throw new Error('Usage: raven rules add <pattern> <show|skip> [--global]');
           const out = await engine.addRule(values.dir!, scope, pattern, value);
           return values.json ? print(out) : console.log(`Added "${pattern} review=${value}" to ${out.file}:${out.line}`);
         }
         if (action === 'remove') {
           const line = Number(args[0]);
-          if (!Number.isInteger(line) || line < 1) throw new Error('Usage: paseo-review rules remove <line> [--global]');
+          if (!Number.isInteger(line) || line < 1) throw new Error('Usage: raven rules remove <line> [--global]');
           const out = await engine.removeRule(values.dir!, scope, line);
           return values.json ? print(out) : console.log(`Removed line ${line} from ${out.file}`);
         }
@@ -201,7 +201,7 @@ async function main() {
       case 'nav': {
         const [where, name] = rest;
         const m = /^(.+?):(\d+)(?::(\d+))?$/.exec(where ?? '');
-        if (!m || !name) throw new Error('Usage: paseo-review nav <path>:<line>[:<col>] <name>');
+        if (!m || !name) throw new Error('Usage: raven nav <path>:<line>[:<col>] <name>');
         const from = { path: m[1]!, line: Number(m[2]), ...(m[3] ? { col: Number(m[3]) } : {}) };
         const s = await engine.open(target);
         const approximate = await engine.lookup(s.id, name, from);
@@ -269,6 +269,6 @@ async function main() {
 }
 
 main().catch((err: unknown) => {
-  process.stderr.write(`paseo-review: ${err instanceof Error ? err.message : String(err)}\n`);
+  process.stderr.write(`raven: ${err instanceof Error ? err.message : String(err)}\n`);
   process.exitCode = 1;
 });

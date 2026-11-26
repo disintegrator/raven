@@ -7,7 +7,7 @@
 // a local of the enclosing function or a name of this package (this directory).
 // TypeScript and JavaScript: `ns.name` and imported names belong to the module imported from;
 // `value.name` is a property or method; any other `name` is declared in this file, or is a global.
-import type { NavLoc, NavOutside } from '@paseo-review/protocol';
+import type { NavLoc, NavOutside } from '@raven/protocol';
 import { languageOf } from '../triage/classify.ts';
 import { goImportTarget, tsImportTarget, type ImportTarget, type ProjectIndex } from './project.ts';
 import {

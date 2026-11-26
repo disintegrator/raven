@@ -45,8 +45,8 @@ function repoWithHistory() {
 
 function engineWith(gh?: GhRun) {
   const e = new ReviewEngine({
-    stateRoot: mkdtempSync(join(tmpdir(), 'paseo-review-state-')),
-    cacheRoot: mkdtempSync(join(tmpdir(), 'paseo-review-cache-')),
+    stateRoot: mkdtempSync(join(tmpdir(), 'raven-state-')),
+    cacheRoot: mkdtempSync(join(tmpdir(), 'raven-cache-')),
     sweepingFiles: 5,
     ...(gh ? { gh } : {}),
   });
@@ -131,8 +131,8 @@ test('a repository without a GitHub origin says so instead of calling gh', async
 
 test('the pull request cache lives under the cache root, one file per pull request', async () => {
   const { repo } = repoWithHistory();
-  const cache = mkdtempSync(join(tmpdir(), 'paseo-review-cache-'));
-  const engine = new ReviewEngine({ stateRoot: mkdtempSync(join(tmpdir(), 'paseo-review-state-')), cacheRoot: cache, gh: async () => JSON.stringify({ number: 10, title: 't', body: '', url: 'u', state: 'MERGED' }) });
+  const cache = mkdtempSync(join(tmpdir(), 'raven-cache-'));
+  const engine = new ReviewEngine({ stateRoot: mkdtempSync(join(tmpdir(), 'raven-state-')), cacheRoot: cache, gh: async () => JSON.stringify({ number: 10, title: 't', body: '', url: 'u', state: 'MERGED' }) });
   engines.push(engine);
   const s = await engine.open({ dir: repo.dir, base: 'main', head: 'feature' });
   await engine.pullRequest(s.id, 10);

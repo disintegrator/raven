@@ -101,6 +101,3 @@ The 12 GiB default of 0003 left gopls on gram one gigabyte from being stopped, h
 - Build tags and other platforms' files are whatever the server makes of them by default.
 - Servers are not installed for the person.
 - Nothing here was run on Windows. The memory budget is not enforced there (it reads `ps`).
-- Only the settings carry the name `raven` so far. Packages, the command, the plugin id and the
-  state and cache folders are still `paseo-review`; renaming them moves saved reviews and is its
-  own step.

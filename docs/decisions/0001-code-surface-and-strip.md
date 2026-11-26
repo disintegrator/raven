@@ -142,7 +142,7 @@ The lazy `require("./strip")` survives compilation (`evaluatesLazily: true`), so
 - **Hover cards** appear after 300 ms.
 - **A comment** is a block widget under line 188.
 - **Lazy editors** are an option.
-- **Real code.** The code shown is the real `gateway.go`, `certificate.go` and `statestore.go` from `/tmp/paseo-review-scratch/gram` at commit 9b16c1d3b9, embedded at build time.
+- **Real code.** The code shown is the real `gateway.go`, `certificate.go` and `statestore.go` from `/tmp/raven-scratch/gram` at commit 9b16c1d3b9, embedded at build time.
 
 Bundle sizes come from `dist/size.json`:
 

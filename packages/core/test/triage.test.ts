@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import type { ChangeSetSummary, DecidedBy } from '@paseo-review/protocol';
+import type { ChangeSetSummary, DecidedBy } from '@raven/protocol';
 import { ReviewEngine } from '../src/index.ts';
 import { fixture, setGlobalAttributes, type Fixture } from './fixture.ts';
 

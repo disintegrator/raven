@@ -3,7 +3,7 @@
 import type {
   BaseOption, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
   PreciseAnswer, ReviewState, Rule, Segment, Totals,
-} from '@paseo-review/protocol';
+} from '@raven/protocol';
 import type { AgentChoice, HostTheme, ReviewClient } from '../client.ts';
 import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
 import { label, Trails, type Pane, type PaneTarget } from '../model/trail.ts';
@@ -80,7 +80,7 @@ const prLabel = (c: { pr?: number; sha: string }) => (c.pr ? `#${c.pr}` : c.sha.
 const ANCHOR_AT = 900;
 const OUTLINE_W = 280;
 const RAIL_W = 40;
-const OUTLINE_PREF = 'paseo-review.outline';
+const OUTLINE_PREF = 'raven.outline';
 // The canvas. Every pane has a gutter on its left, where the line from the pane it was opened from
 // arrives. Lanes, one for each line of inquiry, are a view tall with a gap between them. A pane spans
 // every lane that grows from it and stays in view on each, so the pane left of any pane is the one it
@@ -145,15 +145,15 @@ export function describe(d: DecidedBy): string {
 }
 
 function ensureStyle(doc: Document) {
-  if (doc.getElementById('paseo-review-style')) return;
-  doc.head.append(Object.assign(doc.createElement('style'), { id: 'paseo-review-style', textContent: STYLE }));
+  if (doc.getElementById('raven-style')) return;
+  doc.head.append(Object.assign(doc.createElement('style'), { id: 'raven-style', textContent: STYLE }));
 }
 
 export function mountReview(container: HTMLElement, client: ReviewClient, initialTheme: HostTheme): ReviewApp {
   ensureStyle(container.ownerDocument);
   // data-pmono: Paseo applies its interface font to every element under #root except [data-pmono]
   // subtrees, with a selector that outranks any class. Opting out lets the app set both fonts itself.
-  const root = h('div.pr-root', { tabindex: '-1', 'data-pmono': '' });
+  const root = h('div.raven-root', { tabindex: '-1', 'data-pmono': '' });
   const setTheme = (t: HostTheme) => { for (const [k, v] of Object.entries(themeVars(t))) root.style.setProperty(k, v); };
   setTheme(initialTheme);
   root.classList.add('hist');
