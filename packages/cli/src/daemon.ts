@@ -179,8 +179,9 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           say(socket, { event: 'answer', ...answer });
         }), who);
       };
-      const summaryOf = async (entry: Entry) => {
-        const summary = await entry.session.opened;
+      /** What the change holds, for the command to say: read again when the review was open already. */
+      const summaryOf = async (entry: Entry, existing: boolean) => {
+        const summary = await (existing ? entry.session.current() : entry.session.opened);
         return summary ? { summary: { files: summary.total.files, additions: summary.total.additions, deletions: summary.total.deletions, base: summary.baseRef, head: summary.worktree ? 'the working tree' : summary.head } } : {};
       };
       if (message.op === 'wait') {
@@ -189,7 +190,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
         if (!entry) return say(socket, { event: 'error', message: 'That review is not open any more: the background process has ended or closed it since. Ask for it again.' });
         entry.session.lastActive = Date.now();
         return void (async () => {
-          const about = await summaryOf(entry);
+          const about = await summaryOf(entry, true);
           if (socket.destroyed) return;
           waitOn(entry, message.who);
           say(socket, { event: 'session', ...info(entry), existing: true, ...(entry.session.target.pullRequest ? { pullRequest: entry.session.target.pullRequest } : {}), ...about, notes: [] });
@@ -198,8 +199,10 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
       if (message.op !== 'review') return say(socket, { event: 'error', message: 'That is not something the background process does.' });
       void (async () => {
         const repo = await openRepo(message.dir);
+        // The working tree is what a review is of unless a commit is named: naming it says nothing new.
+        const head = message.head === 'WORKTREE' ? undefined : message.head;
         // One page for a checkout and what is asked of it: asking again comes back to the same page.
-        const key = [repo.root, message.head ?? '', message.base ?? ''].join('\0');
+        const key = [repo.root, head ?? '', message.base ?? ''].join('\0');
         let entry = sessions.get(key);
         const existing = !!entry;
         if (!entry) {
@@ -210,7 +213,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           });
           const id = randomBytes(9).toString('base64url');
           const session = new ReviewSession({
-            target: { ...target, ...(message.head ? { head: message.head } : {}), title: message.title ?? target.title },
+            target: { ...target, ...(head ? { head } : {}), title: message.title ?? target.title },
             engine, base: `/r/${id}`, answers: 'many', who: WHO,
           });
           entry = { id, key, session };
@@ -219,7 +222,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           log(`review ${id} opened for ${repo.root}`);
         }
         if (message.tailscale ?? settings.web.tailscale) await publish();
-        const about = await summaryOf(entry);
+        const about = await summaryOf(entry, existing);
         const notes = [
           ...(front.moved ? [`The usual port ${settings.web.port} is taken, so this address lasts only until the background process ends.`] : []),
           ...((message.tailscale ?? settings.web.tailscale) && unpublished ? [unpublished] : []),

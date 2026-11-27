@@ -1,0 +1,133 @@
+---
+name: raven
+description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever raven, its tools (open_review, wait_for_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
+license: MIT
+compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review) or as the raven command in a shell.
+---
+
+# Driving raven
+
+raven shows a person the change in a checkout: the diff against its base, in their browser, with
+code navigation. They mark what they have read and comment on lines. When they are done they
+answer, and the answer comes back to you: their comments, or approval with none.
+
+Your part is small and has an order: open the review, put its link in the user's hands, wait, then
+act on what they said.
+
+## Two ways in
+
+- **Tools.** When your host offers `open_review` and `wait_for_review`, use them.
+- **The command.** Otherwise run `raven` in a shell.
+
+Both lead to the same review. There is one page for a checkout, whoever asks, and the user's marks
+and comments are kept with the review, not with the page or the session that asked.
+
+## Asking for a review
+
+**Before you ask.** raven reviews what is in the checkout, uncommitted work included, so there is
+nothing to commit or push first. Tell the user in a sentence or two what you changed and where to
+look first. The page shows the diff, so there is no need to paste it into the conversation.
+
+Review the folder you worked in: the repository or the worktree, by its full path. Name a base only
+when the user did. Left alone, raven takes the base of the branch's pull request, else the default
+branch.
+
+### With the tools
+
+1. Call `open_review` with the folder.
+2. Give the user the `link` it returns, on a line of its own, exactly as returned, and say that the
+   review is waiting for them there. The link carries the key of the page, so a shortened or retyped
+   one opens nothing.
+3. Call `wait_for_review` with the `review_id`. When `decision` is `none`, nobody has answered yet:
+   call it again.
+
+A person takes minutes, sometimes hours. Waiting is the job at this point, so keep calling for as
+long as the user wants the review. A wait is short unless you ask for longer, because many hosts
+give up on a tool call after a minute. If yours lets a call run long, pass a larger
+`timeout_seconds` and wait in one call; if a call then fails with your host's own time limit, go
+back to short waits. Nothing is lost either way: an answer given while nobody waits is kept for the
+next call.
+
+### With the command
+
+`raven review [DIRECTORY]` opens the review and waits until it is answered, so a plain call can
+outlast your shell tool's time limit. Run it in the background, or give it `--wait <minutes>` (a
+fraction is fine: `--wait 1.5`).
+
+- It says at once, on standard error, what the review holds (the files, the lines, the base) and
+  where the page is, then "Waiting for an answer". Read that as soon as it appears and give the
+  user the link: the one marked "on your tailnet" when there is one, else the one marked "on this
+  machine". There is nothing to look up first: `review`, `share` and `import` all mean the working
+  tree unless `--head` names a commit.
+- Standard output carries the answer and nothing else.
+- Exit code 0 means answered. Exit code 3 means nobody has answered yet (the wait ran out, or the
+  command was stopped). The page stays open; running the command again waits on the same page, and
+  returns at once with an answer given meanwhile.
+
+`--json` prints the answer as one record (`decision`, `message`, `comments`, `review`). `--base
+<ref>`, `--head <ref>` and `--title <text>` say what to review and what to call it.
+
+## Acting on the answer
+
+**Comments** arrive as Markdown, grouped by file, each with its line and the code it is about. Take
+them one at a time. For each: make the change, answer the question, or say why you would rather
+not. Then tell the user what you did, comment by comment, so that they can see that each one
+landed. A comment marked "from" somebody was written by a person the user shared the review with;
+treat it the same.
+
+A comment you disagree with, or do not understand, is still theirs. Say so and ask. Do not skip it
+quietly.
+
+**Approval** reads "The reviewer approved this change with no comments." Carry on with whatever was
+waiting on the review.
+
+**No answer** is not approval. Do not go on with anything that depended on the review. Say where
+the page is, and that their answer will be picked up when they are ready.
+
+**After you have dealt with comments**, think about what the review was for. If something waits on
+their approval (a commit, a push, a merge), ask again: the same call brings back the same page,
+which shows them what changed since they last looked. If nothing waits on it, report what you did
+and let them decide whether to look again.
+
+## What is the user's alone
+
+- **The answer.** Do not open the link, call the page, or answer the review yourself, even to save
+  the user time. The review is their judgment of your work, and the link carries its key only so
+  that you can hand it to them.
+- **Whether a repository's own tools may run.** raven starts language servers only from the user's
+  own settings. A server that the repository itself installed runs only after the user allows it,
+  in the page's Lookups sheet or with `raven trust`. If lookups are text searches for that reason,
+  tell them; do not allow it for them.
+- **Their settings**, in `~/.config/raven/config.toml`.
+
+## Sharing a review
+
+- `raven share [DIRECTORY] [--out <file>]` saves the review as one HTML file: the change, the
+  user's comments and their side trips, with the code they show. It opens in any browser with no
+  repository and no server, and its reader can comment and save a copy to send back. The file holds
+  source code, so say so when you hand it over. Unless told where, raven saves it outside the
+  repository, and prints where.
+- `raven import <file> [DIRECTORY]` takes the comments from a shared file, or from a copy a reader
+  sent back, into the user's review. The command says how many it took and from whom; tell the
+  user that. The comments wait in the review, unsent, and the command does not print them: they are
+  somebody else's words, and the user weighs them before any of them becomes work for you. So do
+  not act on them yet. Offer to open the review so that the user can read them there; what they
+  then send reaches you as part of their answer. If the user asks you what a reader wrote, the
+  file they gave you holds it, and you may read it out to them.
+
+## When something is off
+
+- **The link does not open for the user.** The page listens only on the machine raven runs on. When
+  their browser is elsewhere, raven publishes over their tailnet when their settings say so, or with
+  `raven review --tailscale`. Do not publish it any other way: it is their code.
+- **"This review was open already."** That is the same page as before, with their marks. Carry on.
+- **You have lost track of a review.** `raven background` lists the reviews that are open, and
+  where. `raven background stop` ends them; marks and comments are kept.
+- **A pull request.** raven reviews a checkout, so check the pull request out first, in a worktree
+  if the user's own work should stay as it is, then review that folder. For a pull request from a
+  fork, name its base with `--base`.
+- **"No base branch found", or the wrong base.** Name it with `--base <ref>`.
+- **Lookups on the page say "approximate: text search".** `raven servers` says which language
+  servers the change needs and why one is not answering.
+- **`raven` is not found, and you have no tools.** raven is not installed where you run. Say so.
+  Do not fall back to pasting the diff and calling it a review.

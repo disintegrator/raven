@@ -102,6 +102,15 @@ export class ReviewSession {
     return summary;
   }
 
+  /**
+   * The change as it stands now. A checkout moves on between one question and the next (comments are
+   * dealt with, then the review is asked for again), so whoever asks again is told of the change as
+   * it is, not as it was when the page was first opened.
+   */
+  current(): Promise<ChangeSetSummary | undefined> {
+    return this.opened.then(() => this.open(undefined)).catch(() => undefined);
+  }
+
   /** Is a command waiting for this review's answer right now? */
   get waiting(): boolean {
     return this.waiters.size > 0;

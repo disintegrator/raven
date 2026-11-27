@@ -28,8 +28,9 @@ file when it has one. The build lists those packages from what Bun reports havin
 dependency is covered once it is used, and it stops with an error if one ships no license file.
 
 Each binary carries the browser scripts already built (the review page and the viewer inside a
-shared file), so it needs no Bun, no Node and no source files. `raven --version` prints its
-release; run from source it prints `dev`.
+shared file) and the skill that `raven mcp` hands to agents (`skills/raven/SKILL.md`), so it needs
+no Bun, no Node and no source files. `raven --version` prints its release; run from source it
+prints `dev`.
 
 `bun run build --target linux-arm64` builds one platform; `--version` sets the release it reports.
 

@@ -6,8 +6,9 @@ Status: built on `main`, 2026-11-27. Guide: `docs/mcp.md`.
 
 An agent asks for a review by running `raven review` and reading what it prints (0007). That takes
 a shell, a way to keep a command running in the background, and care to show the link in time: the
-skill in `skills/raven-review` is mostly instructions for that. Hosts that speak the Model Context
-Protocol give agents tools instead. What does raven offer them?
+skill that came with the command (`skills/raven-review`, since replaced: 0012) was mostly
+instructions for that. Hosts that speak the Model Context Protocol give agents tools instead. What
+does raven offer them?
 
 ## Decision
 

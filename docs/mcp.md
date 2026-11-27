@@ -46,6 +46,31 @@ in your hands before anybody waits on it. A review goes like this:
 `base`, `head` and `title`, as `raven review` does. Asked again for the same checkout, it returns
 the same page, with your marks and comments as you left them.
 
+## The skill
+
+The tools say what they do. The skill says how to drive raven with them, and with the command where
+there are no tools: hand over the link before waiting, what "nobody has answered yet" does and does
+not mean, how to act on comments, what is yours alone to decide, how to share a review and take a
+reader's comments in, and what to do when something is off.
+
+It is one Markdown file in the [Agent Skills](https://agentskills.io) format, `skills/raven/SKILL.md`
+in this repository, and it reaches an agent in two ways:
+
+- **Over MCP.** `raven mcp` offers it through the
+  [MCP Skills extension](https://github.com/modelcontextprotocol/ext-skills): a host that takes
+  skills from servers lists it as `raven` and reads it when it is wanted. The file is built into the
+  command, so a binary needs nothing beside it, and what a host is given is the file of the release
+  it runs, word for word.
+- **Installed.** For a host that does not take skills over MCP:
+
+  ```sh
+  npx skills add disintegrator/raven        # from GitHub
+  npx skills add <checkout>                 # from a checkout
+  ```
+
+The skill serves an agent that has only the command as well, so it is worth installing where
+`raven mcp` is not used at all.
+
 ## How long a call waits
 
 `wait_for_review` waits 50 seconds unless told otherwise. That is short on purpose: the SDK's own

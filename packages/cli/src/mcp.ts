@@ -9,14 +9,19 @@
 // `raven review` gives for that checkout, and an answer given while nobody waits is kept for the
 // next call.
 //
+// Beside the tools it offers a skill: the words that teach an agent to drive raven (skill.ts), for
+// hosts that take skills over MCP. A host that does not is given the same file another way.
+//
 // Standard output is the protocol's own channel: nothing here, and nothing this starts, writes to it.
 import { resolve as resolvePath } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
+import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 import { connect, ensure, hear, say, type Event, type Request } from './background.ts';
 import { version } from './build-info.ts';
 import { openInBrowser } from './open.ts';
+import { SKILL_NAME, skillText } from './skill.ts';
 
 export interface McpOptions {
   /** The environment the background process is found and started in. */
@@ -47,7 +52,24 @@ const INSTRUCTIONS = [
   '1. Call open_review for the checkout. Give the user the link it returns.',
   '2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.',
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
+  // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
+  `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
 ].join('\n');
+
+let catalog: Promise<SkillCatalog> | undefined;
+/**
+ * The skills this server hands to hosts through the MCP Skills extension: one, raven's own, as one
+ * file. It is the text built into the command, so it cannot change while the process runs; one
+ * catalog serves every connection. Strict: a skill that breaks the format's rules is a failure
+ * here, where a test sees it, not a warning in a host's log.
+ */
+export function skills(): Promise<SkillCatalog> {
+  return (catalog ??= SkillsExtension.load(memorySkillFiles({ [`${SKILL_NAME}/SKILL.md`]: skillText }), {
+    strict: true,
+    // The same words for everybody, and the same for as long as this process runs.
+    cacheHint: { ttlMs: 3_600_000, cacheScope: 'public' },
+  }));
+}
 
 type Page = Extract<Event, { event: 'session' }>;
 type Answer = Extract<Event, { event: 'answer' }>;
@@ -163,13 +185,14 @@ const Answered = z.object({
   link: z.string().optional().describe('Where the review is, for as long as it is open.'),
 });
 
-/** The server: raven's tools, answered through the background process. One is made for each connection. */
-export function createServer(options: McpOptions = {}): McpServer {
+/** The server: raven's tools, answered through the background process, and its skill. One is made for each connection. */
+export async function createServer(options: McpOptions = {}): Promise<McpServer> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const waitSeconds = Math.min(options.waitSeconds ?? DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS);
   const tickMs = options.tickMs ?? 15_000;
   const server = new McpServer({ name: 'raven', title: 'Raven', version }, { instructions: INSTRUCTIONS });
+  (await skills()).attach(server);
 
   server.registerTool('open_review', {
     title: 'Open a review',

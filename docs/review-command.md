@@ -164,10 +164,13 @@ made executable):
 exec bun <checkout>/packages/cli/src/bin.ts "$@"
 ```
 
-For Claude Code, `skills/raven-review` in this repository is a skill that runs the command, shows
-you the link, waits, and acts on your answer. It runs only when you type `/raven-review`. Link it
-where your skills are:
+An agent drives raven better when it has been told how: when to hand you the link, what an answer
+that has not come yet means, what is yours alone to decide. That is the skill in `skills/raven`.
+`raven mcp` hands it to hosts that take skills over MCP; for the others, install it:
 
 ```sh
-ln -s <checkout>/skills/raven-review ~/.claude/skills/raven-review
+npx skills add disintegrator/raven        # from GitHub
+npx skills add <checkout>                 # from a checkout
 ```
+
+`docs/mcp.md` says more under "The skill".

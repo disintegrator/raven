@@ -3,15 +3,20 @@
 // background process of their own; the last one starts the command and speaks to it over its
 // standard input and output, as a host does.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createServer, DEFAULT_WAIT_SECONDS } from '../src/mcp.ts';
 import { call, raven, repository, stopWorlds, until, world, type World } from './world.ts';
 
 const BIN = fileURLToPath(new URL('../src/bin.ts', import.meta.url));
+/** The skill as it is kept in the repository, where `npx skills add` finds it. */
+const SKILL_DIR = fileURLToPath(new URL('../../../skills/raven', import.meta.url));
+const skillInRepo = () => readFileSync(`${SKILL_DIR}/SKILL.md`, 'utf8');
 const clients: Client[] = [];
 after(async () => {
   await Promise.all(clients.map((c) => c.close().catch(() => {})));
@@ -33,7 +38,7 @@ async function host(w: World, cwd: string, tickMs = 15_000, modern = false): Pro
     assert.equal(client.getNegotiatedProtocolVersion(), MODERN);
   } else {
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    await createServer({ env: w.env, cwd, tickMs }).connect(serverSide);
+    await (await createServer({ env: w.env, cwd, tickMs })).connect(serverSide);
     await client.connect(clientSide);
   }
   clients.push(client);
@@ -70,7 +75,7 @@ test('the server says what it is for, and offers two tools that say how they go 
   const w = await world('', false);
   const client = await host(w, repository().dir);
   assert.equal(client.getServerVersion()?.name, 'raven');
-  assert.match(client.getInstructions() ?? '', /^raven shows a person a review of the changes in a checkout, in their browser.*\n1\. Call open_review.*\n2\. Call wait_for_review.*\n.*Never open the link or answer the review yourself\.$/s);
+  assert.match(client.getInstructions() ?? '', /^raven shows a person a review of the changes in a checkout, in their browser.*\n1\. Call open_review.*\n2\. Call wait_for_review.*\n.*Never open the link or answer the review yourself\.\nThe skill "raven" that this server offers \(the resource skill:\/\/raven\/SKILL\.md\) says the rest:/s);
 
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
@@ -85,6 +90,51 @@ test('the server says what it is for, and offers two tools that say how they go 
   for (const tool of tools) assert.ok(tool.title && tool.outputSchema, `${tool.name} has a title and says what it returns`);
   // The default is under the minute after which a host that is not told otherwise gives up on a call.
   assert.ok(DEFAULT_WAIT_SECONDS < 60);
+});
+
+test('the skill in the repository is one file in the Agent Skills format, in the folder that carries its name', () => {
+  // What `npx skills add` and every host that lists skills go by.
+  assert.deepEqual(readdirSync(SKILL_DIR), ['SKILL.md'], 'one file: what is built into the command is the whole skill');
+  const text = skillInRepo();
+  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  assert.ok(frontmatter, 'it begins with frontmatter');
+  const field = (name: string) => new RegExp(`^${name}: (.*)$`, 'm').exec(frontmatter[1]!)?.[1] ?? '';
+  assert.equal(field('name'), 'raven');
+  assert.match(field('name'), /^[a-z0-9]+(-[a-z0-9]+)*$/);
+  assert.ok(field('description').length > 0 && field('description').length <= 1024, `a description of ${field('description').length} characters`);
+  assert.ok(field('compatibility').length <= 500);
+  assert.ok(text.split('\n').length < 500, 'short enough to be read whole');
+  // It teaches both ways in, by the names an agent will meet.
+  for (const name of ['open_review', 'wait_for_review', 'raven review', 'raven share', 'raven import']) assert.ok(text.includes(`\`${name}`), `it speaks of ${name}`);
+});
+
+for (const modern of [false, true]) test(`the server hands a host its skill over MCP, word for word as it is in the repository (${modern ? 'the 2026-07-28 revision' : 'the 2025 revisions'})`, async () => {
+  const w = await world('', false);
+  const client = await host(w, repository().dir, 15_000, modern);
+  const skills = new SkillsClient(client);
+  assert.equal(skills.supported, true, 'the server says it offers skills');
+  // Listed first: a host shows the name and the description, and fetches nothing else until the skill is wanted.
+  const { skills: listed } = await skills.list();
+  assert.deepEqual(listed.map((s) => s.uri), ['skill://raven/SKILL.md']);
+  const skill = listed[0]!;
+  assert.equal(skill.frontmatter.name, 'raven');
+  assert.match(String(skill.frontmatter.description), /^Ask the user to look over a code change in raven, a review page that opens in their browser/);
+  assert.equal(skill.frontmatter.license, 'MIT');
+  assert.ok(Array.isArray(skill.resources) && skill.resources.length === 1 && skill.resources[0]!.uri === skill.uri, 'the skill is its one file');
+  assert.deepEqual((await skills.get(skill.uri)).skill, skill);
+  // Read when wanted, and checked by the host's side against what was listed: the size, the digest, the frontmatter.
+  const file = await skills.read(skill);
+  assert.deepEqual([file.verified, file.mimeType, file.text], [true, 'text/markdown', skillInRepo()]);
+  assert.match(file.body ?? '', /^\n?# Driving raven\n/);
+  // It is an ordinary resource too, for a host that reads resources and knows nothing of skills.
+  const read = await client.readResource({ uri: skill.uri });
+  assert.equal((read.contents[0] as { text?: string }).text, skillInRepo());
+  // What the server says of itself points at the skill, and the skill names the tools this server has.
+  assert.match(client.getInstructions() ?? '', /The skill "raven" that this server offers \(the resource skill:\/\/raven\/SKILL\.md\) says the rest/);
+  // And it is among the resources the server lists, by its name and description, for a host that lists those.
+  const { resources } = await client.listResources();
+  assert.deepEqual(resources.map((r) => [r.uri, r.name, r.mimeType, r.description]), [[skill.uri, 'raven', 'text/markdown', skill.frontmatter.description]]);
+  for (const tool of (await client.listTools()).tools) assert.ok(file.text!.includes(`\`${tool.name}\``), `the skill speaks of ${tool.name}`);
 });
 
 test('open_review gives the page of a checkout, and the same page when asked again', async () => {
@@ -111,10 +161,18 @@ test('open_review gives the page of a checkout, and the same page when asked aga
 
   const again = await open(client, { directory: repo.dir, base: 'base' });
   assert.deepEqual([again.opened.review_id, again.opened.link, again.opened.already_open], [opened.review_id, opened.link, true]);
+  // Saying "the working tree" is saying nothing new: it is the same page, not a second one for the same checkout.
+  const named = await open(client, { directory: repo.dir, base: 'base', head: 'WORKTREE' });
+  assert.deepEqual([named.opened.review_id, named.opened.already_open], [opened.review_id, true]);
   assert.match(textOf(again.result), /^The review of "Count twice" is open: 1 file, \+2 -0 against base\. It was open already: this is the same page as before\.\n/);
   // It is the page the command gives for that checkout too: one page for a checkout, whoever asks.
   const status = JSON.parse(raven(w, 'background', 'status', '--json').stdout) as { sessions: Array<{ id: string }> };
   assert.deepEqual(status.sessions.map((s) => s.id), [opened.review_id]);
+
+  // The checkout moves on between one ask and the next: asked again, the review is described as it stands now.
+  repo.write({ 'a.go': 'package app\n\nfunc One() int { return 1 }\n\nfunc Two() int { return One() + One() }\n\nfunc Three() int { return 3 }\n' });
+  const later = await open(client, { directory: repo.dir, base: 'base' });
+  assert.deepEqual([later.opened.review_id, later.opened.already_open, later.opened.files, later.opened.additions], [opened.review_id, true, 1, 4]);
 
   // With no folder named, it is the one the server was started in.
   const here = await open(await host(w, repo.dir));
@@ -233,6 +291,9 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
     else assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
+    // The skill comes over the same wire.
+    const offered = new SkillsClient(client);
+    assert.equal((await offered.read((await offered.list()).skills[0]!)).text, skillInRepo());
     // --wait is the wait of a call that does not say: two minutes here.
     assert.match(tools[1]!.description ?? '', /It waits up to timeout_seconds \(default 120\)\./);
     // The folder the command was started in is the checkout it means.

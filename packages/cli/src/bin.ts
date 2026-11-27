@@ -35,7 +35,8 @@ Commands
                              Saved where you are, or in Downloads when you are inside the repository
   import <file> [DIRECTORY]  Take the comments a reader wrote in a shared file into your review
   mcp [--wait <minutes>]     Serve raven to an agent's host over the Model Context Protocol, on standard
-                             input and output: tools that open a review and wait for its answer
+                             input and output: tools that open a review and wait for its answer, and
+                             the skill that says how to drive raven (skills/raven in the repository)
   serve [--port 4173]        Open the review in a browser and keep it open, with nobody waiting on it
   nav <path>:<line>[:<col>] <name>
                              Look a name up where it is written: by text search at once, then by the
@@ -51,7 +52,9 @@ Options
   --dir <path>     Repository directory (default: current directory)
   --base <ref>     Review against this branch or commit (default: origin's default branch). When the change
                    builds on another branch, summary lists the other bases it could be reviewed against
-  --head <ref>     The change to review, or WORKTREE for uncommitted work (default: HEAD)
+  --head <ref>     The change to review, or WORKTREE for uncommitted work. Default: the working tree
+                   for review, share and import, which are about what a person looks at; HEAD for
+                   summary, files, segments, nav and servers
   --json           Print JSON instead of text
   --timeout <s>    How long nav and servers --start wait for a language server (default: 300)
   --version, -v    Print the release this is
