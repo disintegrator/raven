@@ -17,7 +17,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { fixture, type Fixture } from '../../core/test/fixture.ts';
 import { serve, type Served } from '../src/serve.ts';
 import { shareFile, viewerScript } from '../src/share.ts';
-import { raven, world } from './world.ts';
+import { call, comment, raven, review, world } from './world.ts';
 
 const CHROME = process.env.RAVEN_TEST_CHROME ?? '/usr/bin/google-chrome';
 const SHOTS = process.env.RAVEN_TEST_SHOTS;
@@ -364,6 +364,26 @@ test('raven share saves the file and raven import takes a returned copy in', asy
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /This file is not a shared review: it holds no snapshot\./);
   assert.match(raven(w, 'import').stderr, /Usage: raven import <file> \[DIRECTORY\]/);
+});
+
+test('the page of a review that the background process serves is given the file, behind the same door as the rest', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const run = review(w, repo, '--title', 'Count the squares');
+  const at = await run.link;
+  const id = await comment(at, 'Why two calls?');
+  const made = await call(at, '/api/share', { changeSetId: id });
+  assert.equal(made.status, 200);
+  assert.equal(made.json.name, 'count-the-squares.raven.html');
+  const snapshot = readSnapshot(String(made.json.html));
+  assert.deepEqual([snapshot.title, snapshot.made.by, snapshot.review.comments.map((c) => c.body)], ['Count the squares', 'Ada Author', ['Why two calls?']]);
+  // Sharing answers nothing and sends nothing: the comment is still to be sent, and the command still waits.
+  assert.equal(snapshot.review.comments[0]!.sent, false);
+  assert.equal(run.child.exitCode, null);
+  // Without the page's key there is no file.
+  assert.equal((await call({ ...at, token: 'not-the-key' }, '/api/share', { changeSetId: id })).status, 401);
+  run.child.kill('SIGINT');
+  await run.done;
 });
 
 test('no page carries the schemas: a shared file is the review app, the snapshot and nothing else', async () => {
