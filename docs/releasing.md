@@ -115,11 +115,11 @@ needs npm 11.15.0 or later; the npm that comes with the pinned Node has it.
 Set it up once:
 
 1. Make the package exist, since a trusted publisher can only be added to one that does. Logged in
-   to npm, run `bun run build:paseo-plugin --version v0.0.0`, then `npm stage publish` in
-   `dist/paseo-plugin`. (npm asks for a dist-tag for a prerelease, such as the default
-   `0.0.0-dev`.) npm publishes a visible placeholder, `0.0.0-stage`, for a new package; reject the
-   staged build itself (`npm stage reject <stage-id>`), so the first real version comes from the
-   workflow.
+   to npm, stage a blank `0.0.0` by hand: a folder with only a `package.json` (the name, version
+   `0.0.0`, `"publishConfig": { "access": "public" }`) and a README saying it is a placeholder.
+   Run `npm stage publish` there, then **approve** it (`npm stage approve <stage-id>`). Do not
+   reject it: rejecting the only staged version of a new package deletes the package, and its
+   trusted publisher with it.
 2. On npmjs.com, in the package's **Settings**, under **Trusted publishing**, add GitHub Actions:
    organization or user `disintegrator`, repository `raven`, workflow `release.yml`, environment
    `npm`. Leave **Allowed actions** at `npm stage publish` alone: do not allow `npm publish` or
@@ -127,6 +127,10 @@ Set it up once:
    through it has to happen within two days, or the configuration expires.
 3. Under **Publishing access**, choose "Require two-factor authentication and disallow tokens".
 4. Create the `npm` environment in the repository's settings and restrict it to `main`.
+
+When staging fails with `ENEEDAUTH`, npm could not trade the job's OIDC token for a credential;
+the `oidc` lines of the step's verbose log say why. Usually the package does not exist, or the
+trusted publisher does not match the workflow file, environment or repository.
 
 `repository.url` in the package (`git+https://github.com/disintegrator/raven.git`) has to match
 this repository exactly, or npm refuses the credential.

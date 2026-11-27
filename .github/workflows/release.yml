@@ -218,6 +218,7 @@ jobs:
         env:
           TAG: ${{ needs.version.outputs.tag }}
         run: test "v$(node -p 'require("./paseo-plugin/package.json").version')" = "$TAG"
+      # npm logs a failed OIDC exchange only at verbose; otherwise it shows as ENEEDAUTH.
       - name: Stage
         working-directory: paseo-plugin
-        run: npm stage publish
+        run: npm stage publish --loglevel verbose
