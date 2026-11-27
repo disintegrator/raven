@@ -91,3 +91,21 @@ test('a name is one pane wherever it was clicked in its package', () => {
   assert.equal(t.open('h', { kind: 'symbol', name: 'decide', path: 'tg/c.go', line: 471 }, a.id).pane.id, a.id);
   assert.notEqual(t.open('h', { kind: 'symbol', name: 'decide', path: 'other/x.go', line: 3 }, a.id).pane.id, a.id);
 });
+
+test('side trips are put back as they were saved, and new ones are numbered after them', async () => {
+  const { Trails } = await import('../src/model/trail.ts');
+  const t = new Trails();
+  t.restore('file:a.go', [
+    { id: 'p4', target: { kind: 'symbol', name: 'A', path: 'a.go', line: 3 }, from: 'home', width: 1 },
+    { id: 'p7', target: { kind: 'place', path: 'b.go', line: 9 }, from: 'p4', width: 2 },
+    // A pane whose origin is not among those before it hangs from the file, so the tree is always whole.
+    { id: 'p9', target: { kind: 'commit', sha: 'abc' }, from: 'gone', width: 1 },
+    { id: 'p4', target: { kind: 'commit', sha: 'twice' }, from: 'home', width: 1 },
+  ]);
+  assert.deepEqual(t.get('file:a.go').map((p) => [p.id, p.from, p.width]), [['p4', 'home', 1], ['p7', 'p4', 2], ['p9', 'home', 1]]);
+  assert.deepEqual([...t.place('file:a.go')].map(([id, at]) => [id, at.depth, at.lane]), [['home', 0, 0], ['p4', 1, 0], ['p7', 2, 0], ['p9', 1, 1]]);
+  const { pane } = t.open('file:a.go', { kind: 'symbol', name: 'B', path: 'a.go', line: 5 }, 'p7');
+  assert.equal(pane.id, 'p10');
+  t.restore('file:b.go', []);
+  assert.deepEqual(t.get('file:b.go'), []);
+});

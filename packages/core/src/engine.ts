@@ -5,8 +5,8 @@ import { stat } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
-  BaseOption, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer, LspStatus,
-  NavResult, PreciseAnswer, PullRequestInfo, ReviewPosition, ReviewState, Rule, RuleValue, Segment, Totals,
+  BaseOption, Canvas, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer,
+  LspStatus, NavResult, PreciseAnswer, PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Snapshot, Totals,
 } from '@raven/protocol';
 import { isTrusted, loadSettings, type Settings } from './config/config.ts';
 import { tildePath } from './config/paths.ts';
@@ -24,6 +24,7 @@ import type { Session } from './lsp/session.ts';
 import { TrustStore } from './lsp/trust.ts';
 import { approxLookup, type LookupContext } from './nav/approx.ts';
 import { assemblePrecise } from './nav/precise.ts';
+import { makeSnapshot } from './snapshot.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
 import { projectIndex, type ProjectIndex } from './nav/project.ts';
 import { ReviewStore, stateRoot } from './review/store.ts';
@@ -111,6 +112,7 @@ export class ReviewEngine {
   private readonly stores = new Map<string, ReviewStore>();
   private readonly blames = new Map<string, Promise<FileBlame>>();
   private readonly homes = new Map<string, Promise<GitHubHome | undefined>>();
+  private readonly names = new Map<string, Promise<string | undefined>>();
   private readonly pulls: PullRequests;
   private readonly options: EngineOptions;
   private readonly trust: TrustStore;
@@ -222,6 +224,8 @@ export class ReviewEngine {
     });
     const id = createHash('sha256').update([repo.commonDir, base, headTree, store.file, [...overrides].join()].join('\0')).digest('hex').slice(0, 16);
     const summary: ChangeSetSummary = {
+      // The same wherever the change is looked at: what it starts from and what it ends as.
+      key: createHash('sha256').update(`${base}\0${headTree}`).digest('hex').slice(0, 16),
       id, repoRoot: repo.root, baseRef, baseSha, mergeBase: base, head, headSha: worktree ? '' : headCommit, headTree, worktree,
       total: totals(files),
       shown: totals(files.filter((f) => f.disposition === 'shown')),
@@ -646,7 +650,49 @@ export class ReviewEngine {
   }
 
   async reviewState(changeSetId: string): Promise<ReviewState> {
-    return this.get(changeSetId).store.state(this.segments(changeSetId));
+    const set = this.get(changeSetId);
+    const me = await this.me(set.repo);
+    return { ...(await set.store.state(this.segments(changeSetId))), ...(me ? { me } : {}) };
+  }
+
+  /** The name the reviewer's comments are signed with: the one git signs their commits with here. */
+  private me(repo: Repo): Promise<string | undefined> {
+    let name = this.names.get(repo.commonDir);
+    if (!name) {
+      name = gitText(['config', 'user.name'], { cwd: repo.root, okCodes: [1] }).then((out) => out.trim() || undefined, () => undefined);
+      this.names.set(repo.commonDir, name);
+    }
+    return name;
+  }
+
+  /** Where the reviewer is and went, kept with the review. */
+  async canvas(changeSetId: string): Promise<Canvas> {
+    return this.get(changeSetId).store.canvas();
+  }
+
+  async setCanvas(changeSetId: string, canvas: Canvas): Promise<void> {
+    await this.get(changeSetId).store.writeCanvas(canvas);
+  }
+
+  /** The whole review as one document to hand to somebody (snapshot.ts). */
+  snapshot(changeSetId: string, about: { title?: string; pullRequest?: number } = {}): Promise<Snapshot> {
+    return makeSnapshot(this, changeSetId, about);
+  }
+
+  /**
+   * Takes the comments of a shared review into this one: what a reader wrote in it, and sent back.
+   * The author's own comments are in this review already. Returns how many were new, and whether the
+   * snapshot is of this very change (when it is not, the comments still sit at their file and line).
+   */
+  async takeIn(changeSetId: string, snapshot: Snapshot): Promise<{ added: number; known: number; sameChange: boolean }> {
+    const set = this.get(changeSetId);
+    const added = await set.store.takeIn(snapshot.review.comments, snapshot.id);
+    return { added, known: snapshot.review.comments.length - added, sameChange: snapshot.change.key === set.summary.key };
+  }
+
+  /** The name of whoever reviews here, for a snapshot to say whose review it is. */
+  reviewer(changeSetId: string): Promise<string | undefined> {
+    return this.me(this.get(changeSetId).repo);
   }
 
   async mark(changeSetId: string, keys: string[], viewed: boolean): Promise<ReviewState> {
@@ -676,10 +722,6 @@ export class ReviewEngine {
     return this.open(set.target);
   }
 
-  async setPosition(changeSetId: string, position: ReviewPosition): Promise<void> {
-    await this.get(changeSetId).store.setPosition(position);
-  }
-
   /** Adds or edits a comment. The quoted code is taken from the change, so it reads even after edits. */
   async upsertComment(changeSetId: string, input: { id?: string; anchor: CommentAnchor; body: string }): Promise<Comment> {
     const text = this.text(changeSetId, input.anchor.path, input.anchor.side);
@@ -687,7 +729,9 @@ export class ReviewEngine {
     const quote = lines.slice(input.anchor.line - 1, input.anchor.endLine ?? input.anchor.line).join('\n');
     const key = input.anchor.key ?? this.segmentAt(changeSetId, input.anchor)?.key;
     const anchor = { ...input.anchor, ...(key ? { key } : {}) };
-    return this.get(changeSetId).store.upsertComment({ ...(input.id ? { id: input.id } : {}), anchor, body: input.body, quote });
+    const set = this.get(changeSetId);
+    const author = await this.me(set.repo);
+    return set.store.upsertComment({ ...(input.id ? { id: input.id } : {}), anchor, body: input.body, quote, ...(author ? { author } : {}) });
   }
 
   async removeComment(changeSetId: string, id: string): Promise<void> {
@@ -703,7 +747,7 @@ export class ReviewEngine {
   async feedback(changeSetId: string): Promise<{ markdown: string; comments: Comment[] }> {
     const state = await this.reviewState(changeSetId);
     const comments = state.comments.filter((c) => !c.sent);
-    return { markdown: feedbackMarkdown(this.summary(changeSetId), comments), comments };
+    return { markdown: feedbackMarkdown(this.summary(changeSetId), comments, state.me), comments };
   }
 
   async markSent(changeSetId: string, ids: string[], sink: string): Promise<void> {

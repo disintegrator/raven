@@ -3,14 +3,11 @@
 // starts a new line. Opening a place already on the tree goes there instead of opening it twice. Each
 // home (a guide step or a file) keeps its own tree.
 
-export type PaneTarget =
-  /** A name clicked in code: where, on which side of the diff, at which column, and what was before the dot. */
-  | { kind: 'symbol'; name: string; path: string; line: number; side?: 'old' | 'new'; col?: number; qualifier?: string }
-  | { kind: 'place'; path: string; line: number; label?: string }
-  /** The commits that shaped a declaration: lines start to end of a file at the merge base. */
-  | { kind: 'history'; path: string; start: number; end: number; name: string }
-  /** One commit: its message, author, pull request and files. */
-  | { kind: 'commit'; sha: string; label?: string };
+import type { PaneTarget } from '@raven/protocol';
+
+// What a pane shows is part of the canvas record, which is saved and shared: it is defined with the
+// other records (protocol/records.ts).
+export type { PaneTarget } from '@raven/protocol';
 
 export interface Pane {
   id: string;
@@ -84,6 +81,23 @@ export class Trails {
     list.push(pane);
     this.trails.set(home, list);
     return { pane, existing: false };
+  }
+
+  /**
+   * Puts back the panes of one home as they were saved, with the ids they had. A pane whose origin is
+   * not among those before it hangs from home, so what is put back is always a tree.
+   */
+  restore(home: string, panes: Pane[]): void {
+    const list: Pane[] = [];
+    for (const p of panes) {
+      if (list.some((x) => x.id === p.id)) continue;
+      list.push({ ...p, from: list.some((x) => x.id === p.from) ? p.from : 'home' });
+      // New panes are numbered after the ones put back.
+      const n = Number(/^p(\d+)$/.exec(p.id)?.[1] ?? 0);
+      if (n > this.seq) this.seq = n;
+    }
+    if (list.length) this.trails.set(home, list);
+    else this.trails.delete(home);
   }
 
   /** The panes opened from a pane, oldest first. The first continues its line; the rest are forks. */

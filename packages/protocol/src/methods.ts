@@ -3,8 +3,9 @@
 import { z } from 'zod';
 import {
   ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,
-  PullRequestInfo, ReviewPosition, ReviewState, Rule, RuleValue, Segment,
+  PullRequestInfo, ReviewState, Rule, RuleValue, Segment,
 } from './model.ts';
+import { Canvas, Snapshot } from './records.ts';
 
 const ChangeSetRef = z.object({ changeSetId: z.string() });
 
@@ -38,7 +39,17 @@ export const methods = {
     input: z.object({ changeSetId: z.string(), base: z.string().min(1).nullable() }),
     output: ChangeSetSummary,
   },
-  'review.setPosition': { input: z.object({ changeSetId: z.string(), position: ReviewPosition }), output: z.object({}) },
+  /** Where the reviewer is and went: the files open, the side trips, the lines of inquiry. Kept with the review. */
+  'canvas.get': { input: ChangeSetRef, output: Canvas },
+  'canvas.set': { input: z.object({ changeSetId: z.string(), canvas: Canvas }), output: z.object({}) },
+  /**
+   * The whole review as one document to hand to somebody: the change, the review, the canvas, and what
+   * the review showed (both sides of every shown file, and each pane on the canvas).
+   */
+  'snapshot.make': {
+    input: z.object({ changeSetId: z.string(), title: z.string().optional(), pullRequest: z.number().int().optional() }),
+    output: Snapshot,
+  },
   'comment.upsert': {
     input: z.object({ changeSetId: z.string(), id: z.string().optional(), anchor: CommentAnchor, body: z.string().min(1) }),
     output: Comment,

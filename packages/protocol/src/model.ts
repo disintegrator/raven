@@ -113,6 +113,11 @@ export const BaseOption = z.object({
 export type BaseOption = z.infer<typeof BaseOption>;
 
 export const ChangeSetSummary = z.object({
+  /**
+   * Names the change, the same on every machine: a hash of the merge base and the head tree. (`id`
+   * names it in one engine, for calls; it also depends on where the repository and the review are.)
+   */
+  key: z.string(),
   id: z.string(),
   repoRoot: z.string(),
   baseRef: z.string(),
@@ -205,17 +210,12 @@ export const Comment = z.object({
   quote: z.string(),
   at: z.string(),
   sent: z.boolean(),
+  /** Who wrote it, when that is known: the name git signs their commits with, or the name a reader of a shared review gave. */
+  author: z.string().optional(),
+  /** For a comment that came back with a shared review: that snapshot's id. */
+  origin: z.string().optional(),
 });
 export type Comment = z.infer<typeof Comment>;
-
-/** Where the reviewer was, so a reload or another client resumes there. */
-export const ReviewPosition = z.object({
-  mode: z.enum(['guided', 'classic']),
-  step: z.string().optional(),
-  path: z.string().optional(),
-  key: z.string().optional(),
-});
-export type ReviewPosition = z.infer<typeof ReviewPosition>;
 
 export const ReviewState = z.object({
   /** Keyed by segment key. */
@@ -223,7 +223,8 @@ export const ReviewState = z.object({
   comments: z.array(Comment),
   /** This-review-only choices: path to show or skip. */
   overrides: z.record(z.string(), z.enum(['show', 'skip'])),
-  position: ReviewPosition.optional(),
+  /** The name new comments are signed with here, when there is one. A comment by anybody else is shown with its author. */
+  me: z.string().optional(),
 });
 export type ReviewState = z.infer<typeof ReviewState>;
 

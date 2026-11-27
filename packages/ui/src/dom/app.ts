@@ -1,7 +1,7 @@
 // The review app: header, a sideways strip of panes (outline, your place, side trips), sheets.
 // Plain DOM so any web host can mount it. Host specifics come in through ReviewClient and HostTheme.
 import type {
-  BaseOption, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
+  BaseOption, Canvas, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
   PreciseAnswer, ReviewState, Rule, Segment, Totals,
 } from '@raven/protocol';
 import type { AgentChoice, AnswerState, HostTheme, ReviewClient } from '../client.ts';
@@ -331,12 +331,22 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       S.data.views.clear();
       S.data.blames.clear();
       S.data.tokens.clear();
+      // The first time, the canvas is put back as it was kept with the review: the files that were
+      // open, the side trips from each, and where the reviewer was.
+      if (!canvasLoaded && !canvasRefused) {
+        try {
+          restoreCanvas(await client.call('canvas.get', { changeSetId: id() }), new Set(order().map((f) => f.path)));
+          canvasLoaded = true;
+        } catch {
+          // What is kept could not be read (it may be from a newer raven). This page then keeps its
+          // canvas to itself: it must not save over a record it could not read.
+          canvasRefused = true;
+        }
+      }
       const list = order();
       if (!list.some((f) => f.path === S.canvas.path)) {
-        const pos = state.position;
-        if (pos?.mode === 'classic') S.canvas.mode = 'files';
-        S.canvas.path = pos?.path && list.some((f) => f.path === pos.path) ? pos.path : list[0]?.path ?? '';
-        S.canvas.focusKey = pos?.key ?? '';
+        S.canvas.path = list[0]?.path ?? '';
+        S.canvas.focusKey = '';
       }
       // Trees stay across a reload, except those of files that left the change. The current file takes
       // over a root that lost its file (or the first, empty one) before a new root is made for it.
@@ -607,6 +617,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   /** The review has been answered. Its host goes away, so the page says what happened and stops. */
   function ended(title: string, text: string) {
     S.view.done = true;
+    clearInterval(canvasWatch);
     clearTimeout(serversTimer);
     clearTimeout(answersTimer);
     clearTimeout(toastTimer);
@@ -993,14 +1004,73 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (advance) next(1);
   }
 
+  // ------------------------------------------------------------------ the canvas, kept with the review
+  /** False until the kept canvas has been read: an empty page must not be saved over what was kept. */
+  let canvasLoaded = false;
+  let canvasRefused = false;
+  /** The canvas as it was last saved, to tell when it has changed. */
+  let canvasSaved = '';
+
+  /** The canvas as a record (raven.canvas): what is saved with the review, and what a shared review carries. */
+  function canvasDocument(): Canvas {
+    const roots = S.canvas.roots.filter((r) => r.path);
+    return {
+      format: 'raven.canvas', version: 1, mode: S.canvas.mode,
+      ...(S.canvas.path ? { place: S.canvas.path } : {}),
+      focus: S.canvas.focus === 'out' ? 'home' : S.canvas.focus,
+      roots: roots.map((r) => {
+        const unit = r.path === S.canvas.path ? S.canvas.focusKey : r.focusKey;
+        return { path: r.path, width: r.width, ...(unit ? { unit } : {}) };
+      }),
+      panes: roots.flatMap((r) => S.canvas.trails.get(keyOf(r.path)).map((p) => ({ id: p.id, root: r.path, target: p.target, from: p.from, width: p.width, ...(p.section ? { section: p.section } : {}) }))),
+    };
+  }
+
+  /** Saves the canvas when it differs from what was saved last. */
+  async function saveCanvas(): Promise<void> {
+    if (!canvasLoaded || !S.data.summary || S.view.done || S.view.error) return;
+    const doc = canvasDocument();
+    const text = JSON.stringify(doc);
+    if (text === canvasSaved) return;
+    canvasSaved = text;
+    await client.call('canvas.set', { changeSetId: id(), canvas: doc }).catch(() => {
+      canvasSaved = '';
+    });
+  }
+
+  /** Puts the canvas back from its record. Files that are no longer shown in the change are left out, with their side trips. */
+  function restoreCanvas(doc: Canvas, shown: Set<string>) {
+    const roots = doc.roots.filter((r) => shown.has(r.path));
+    if (!roots.length) {
+      S.canvas.mode = doc.mode;
+      return;
+    }
+    S.canvas.mode = doc.mode;
+    for (const [i, kept] of roots.entries()) {
+      // The page starts with one empty root: the first file takes it.
+      const first = S.canvas.roots[0];
+      const r = i === 0 && S.canvas.roots.length === 1 && first && !first.path ? first : makeRoot(kept.path);
+      r.path = kept.path;
+      r.width = kept.width;
+      r.focusKey = kept.unit ?? '';
+      S.canvas.trails.restore(keyOf(kept.path), doc.panes.filter((p) => p.root === kept.path).map((p) => ({ id: p.id, target: p.target, from: p.from, width: p.width, ...(p.section ? { section: p.section } : {}) })));
+    }
+    const place = rootOf(doc.place ?? '') ?? S.canvas.roots[0]!;
+    S.canvas.path = place.path;
+    S.canvas.focusKey = place.focusKey;
+    home = place.el;
+    S.canvas.focus = doc.focus !== 'home' && S.canvas.trails.get(keyOf(place.path)).some((p) => p.id === doc.focus) ? doc.focus : 'home';
+    canvasSaved = JSON.stringify(canvasDocument());
+  }
+
   // ------------------------------------------------------------------ moving around
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The canvas changed in a way worth saving soon. (It is also looked at every little while, for what is not announced.) */
   function savePosition() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      if (S.data.summary) void client.call('review.setPosition', { changeSetId: id(), position: { mode: S.canvas.mode === 'files' ? 'classic' : 'guided', path: S.canvas.path, ...(S.canvas.focusKey ? { key: S.canvas.focusKey } : {}) } }).catch(() => {});
-    }, 400);
+    saveTimer = setTimeout(() => void saveCanvas(), 400);
   }
+  const canvasWatch = setInterval(() => void saveCanvas(), 1500);
 
   /**
    * Makes another open file the current one: your place follows the tree you work in. The file's
@@ -2115,6 +2185,9 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     destroy() {
       ro.disconnect();
       clearTimeout(saveTimer);
+      clearInterval(canvasWatch);
+      // What changed in the last moment is not lost.
+      void saveCanvas();
       clearTimeout(snapTimer);
       clearTimeout(toastTimer);
       root.remove();

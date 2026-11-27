@@ -25,6 +25,16 @@ const shot = async (name: string) => {
   mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 };
+/**
+ * Empties the canvas kept with the review. A page puts the canvas back when it opens, so a test that
+ * opens a page of its own would start among the side trips of the tests before it.
+ */
+async function clearCanvas() {
+  const key = new URL(server!.url).searchParams.get('t')!;
+  const post = async (path: string, body: unknown) => (await fetch(new URL(path, server!.url), { method: 'POST', headers: { 'content-type': 'application/json', 'x-raven-token': key }, body: JSON.stringify(body) })).json() as Promise<{ id: string }>;
+  const { id } = await post('/api/open', { scope: 'all' });
+  await post('/api/rpc/canvas.set', { changeSetId: id, canvas: { format: 'raven.canvas', version: 1, mode: 'outline', focus: 'home', roots: [], panes: [] } });
+}
 const openFile = async (path: string) => {
   await page.click(`.fr[data-file="${path}"]`);
   await page.waitForSelector(`.p-home .fb[data-path="${path}"]`);
@@ -176,6 +186,7 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
     return { left: Math.round(r.left - s.left), right: Math.round(r.right - s.left), width: Math.round(r.width) };
   });
   try {
+    await clearCanvas();
     await p.goto(server!.url);
     await p.waitForSelector('.p-home .seg-h');
     assert.deepEqual(await strip(), { side: 'anchored', out: 'open', cols: '1' });
@@ -193,9 +204,15 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
     await p.keyboard.press('o');
     assert.deepEqual(await strip(), { side: 'anchored', out: 'closed', cols: '2' });
     assert.equal((await box('.p-out')).width, 40);
+    await p.waitForTimeout(1800); // the canvas is saved a moment after it changes
     await p.reload();
     await p.waitForSelector('.p-home .seg-h');
     assert.equal((await strip()).out, 'closed', 'remembered');
+    // The side trip is back too: the canvas is kept with the review, not with the page.
+    await p.waitForSelector('.pane.trip .sy-name');
+    assert.equal(await p.locator('.pane.trip').count(), 1);
+    await p.click('.pane.trip .x');
+    await p.waitForFunction(() => !document.querySelector('.pane.trip'));
     // The hint is a pane wide: widening your place pushes it into the scroll area instead of squeezing it.
     await p.click('.p-home .pane-h .wbtn');
     assert.ok((await box('.ghost')).width >= 500, 'the hint keeps a pane width');
@@ -207,6 +224,7 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
   // A narrow panel: the outline floats over the panes, moves none of them, and closes once a file is picked.
   const n = await browser!.newPage({ viewport: { width: 800, height: 800 } });
   try {
+    await clearCanvas();
     await n.goto(server!.url);
     await n.waitForSelector('.p-home .seg-h');
     const homeLeft = () => n.$eval('.p-home', (e) => Math.round(e.getBoundingClientRect().left));
@@ -252,6 +270,7 @@ test('side trips form a tree on the canvas: forks take lanes, origins stay in si
     }
   };
   try {
+    await clearCanvas();
     await p.goto(server!.url);
     await p.waitForSelector('.p-home .seg-h');
     await p.click(`.fr[data-file="${T}certificate.go"]`);
@@ -357,6 +376,7 @@ test('a file clicked in the outline starts its own tree and leaves the explorati
   const trips = () => p.$$eval('.plane .pane.trip .ttl2', (els) => els.map((e) => e.textContent));
   const scrollTop = () => p.$eval('.strip', (s) => Math.round(s.scrollTop));
   try {
+    await clearCanvas();
     await p.goto(server!.url);
     await p.waitForSelector('.p-home .seg-h');
     await file('certificate.go');
@@ -418,6 +438,7 @@ test('a file clicked in the outline starts its own tree and leaves the explorati
 
 test('light theme renders', { skip }, async () => {
   const light = await browser!.newPage({ viewport: { width: 1280, height: 800 } });
+  await clearCanvas();
   await light.goto(`${server!.url}&theme=light`);
   await light.waitForSelector('.p-home .seg-h');
   if (SHOTS) await light.screenshot({ path: join(SHOTS, '05-light.png') });

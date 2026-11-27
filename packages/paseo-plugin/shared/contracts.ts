@@ -12,7 +12,7 @@ export const METHOD_NAMES = Object.keys(methods) as MethodName[];
 /** A protocol method as the client calls it, with its types erased. */
 export type Caller = (input: unknown) => Promise<unknown>;
 
-/** Paseo accepts only /^[a-z][a-z0-9._-]*$/ as an RPC name, so review.setPosition becomes raven.review.set-position. */
+/** Paseo accepts only /^[a-z][a-z0-9._-]*$/ as an RPC name, so review.setBase becomes raven.review.set-base. */
 export const rpcName = (method: string) => `raven.${method.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
 
 /** One Paseo RPC per protocol method, keeping each method's own types. */
