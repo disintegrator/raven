@@ -1,7 +1,7 @@
 # Building and releasing
 
 The repository is run with [Bun](https://bun.com). `mise.toml` pins Bun and the tools CI uses
-(zizmor, oxlint, communique); `mise install` in the checkout gets them.
+(Node, zizmor, oxlint, communique); `mise install` in the checkout gets them.
 
 | Command | Does |
 |---|---|
@@ -10,6 +10,7 @@ The repository is run with [Bun](https://bun.com). `mise.toml` pins Bun and the 
 | `bun run typecheck` | TypeScript, for the engine, the pages and the Paseo plugin |
 | `bun run test` | Every test, browser ones included (Chrome at `/usr/bin/google-chrome`, or `RAVEN_TEST_CHROME`) |
 | `bun run build` | The release binaries, in `dist/` |
+| `bun run build:paseo-plugin` | The Paseo plugin's npm package, in `dist/paseo-plugin/` |
 | `bun run raven <command>` | The command line, from source |
 
 ## Binaries
@@ -37,6 +38,21 @@ prints `dev`.
 Windows is not supported, and no binary is built for it (decision 0010). Run there, raven says so
 and stops.
 
+## The Paseo plugin package
+
+`scripts/build-paseo-plugin.ts` builds the plugin as one npm package, `@disintegrator/raven-paseo`.
+Paseo installs an npm plugin with `npm install --omit=dev --ignore-scripts` and compiles it from its
+`index.client.ts` and `index.server.ts`, so the package can have no dependencies on raven's private
+workspace packages. Bun bundles each side, with the engine, protocol and UI and every third-party
+package they use, into `client/index.js` and `server/index.js`, each with a linked source map that
+holds its sources. What Paseo supplies to every plugin (its SDK, React, React Native, TanStack Query
+and zod) stays external, as it does in Paseo's own build. The two entries only re-export the
+bundles. `LICENSE` and `THIRD-PARTY-NOTICES.md` go in too, made the same way as the binaries'.
+
+To check a build the way Paseo will load it, compile it with Paseo's own compiler,
+`compileDirectoryPlugin(dir, paseoVersion)` from `@getpaseo/server`'s
+`dist/server/server/plugins/compiler-build.js`.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and on each push to `main`. zizmor audits the
@@ -44,7 +60,8 @@ workflows first; the other jobs wait for it:
 
 - **Lint**: oxlint and the type check.
 - **Test**: the whole suite.
-- **Build**: every binary, and the Linux one is run once.
+- **Build**: every binary, and the Linux one is run once; then the plugin package, and that it has
+  its bundles, source maps and licenses.
 - **CI passed**: one check for branch protection, green only when all the others are.
 
 Each of lint, test and build ends by failing when the working tree is not clean
@@ -60,10 +77,16 @@ Run the **Release** workflow from the Actions tab on `main`, choosing patch, min
 1. audits the workflows with zizmor;
 2. works out the next version from the newest `vX.Y.Z` tag (the first release is `v0.0.1`,
    `v0.1.0` or `v1.0.0`) — `scripts/next-version.sh`;
-3. builds the three binaries and checks that the Linux one reports that version;
+3. builds the three binaries and checks that the Linux one reports that version, and builds the
+   Paseo plugin package at that version;
 4. tags the commit, has [communique](https://github.com/jdx/communique) write the release notes from
    the commits and pull requests since the last tag (`communique.toml` sets its model and context),
-   and publishes the GitHub release with the notes and the binaries.
+   and publishes the GitHub release with the notes and the binaries;
+5. stages the plugin package on npm (`npm stage publish`).
+
+A staged version is not installable yet. Approve it on npmjs.com, in the package's **Staged
+Packages** tab, or with `npm stage list` and `npm stage approve <stage-id>`. Either way npm asks for
+your 2FA. If staging fails, re-run that job alone: the GitHub release is already out.
 
 If writing the notes or publishing fails, the tag is deleted again, so running it once more gives
 the same version.
@@ -81,3 +104,30 @@ repos/disintegrator/raven/actions/oidc/customization/sub` shows the prefix), wit
 `job_workflow_ref` set to `disintegrator/raven/.github/workflows/release.yml@refs/heads/main`.
 Also restrict the environment to `main` in the repository's settings, so no other branch or
 workflow can get a token.
+
+### npm
+
+The npm job runs in the `npm` environment and has no npm token: it uses npm's [trusted
+publishing](https://docs.npmjs.com/trusted-publishers). npm trades the job's OIDC token for a
+one-time credential, and because the repository is public, adds provenance on its own. Staging
+needs npm 11.15.0 or later; the npm that comes with the pinned Node has it.
+
+Set it up once:
+
+1. Make the package exist, since a trusted publisher can only be added to one that does. Logged in
+   to npm, run `bun run build:paseo-plugin --version v0.0.0`, then `npm stage publish` in
+   `dist/paseo-plugin`. (npm asks for a dist-tag for a prerelease, such as the default
+   `0.0.0-dev`.) npm publishes a visible placeholder, `0.0.0-stage`, for a new package; reject the
+   staged build itself (`npm stage reject <stage-id>`), so the first real version comes from the
+   workflow.
+2. On npmjs.com, in the package's **Settings**, under **Trusted publishing**, add GitHub Actions:
+   organization or user `disintegrator`, repository `raven`, workflow `release.yml`, environment
+   `npm`. Leave **Allowed actions** at `npm stage publish` alone: do not allow `npm publish` or
+   `npm dist-tag`, so every version from CI waits for a person to approve it. The first publish
+   through it has to happen within two days, or the configuration expires.
+3. Under **Publishing access**, choose "Require two-factor authentication and disallow tokens".
+4. Create the `npm` environment in the repository's settings and restrict it to `main`.
+
+`repository.url` in the package (`git+https://github.com/disintegrator/raven.git`) has to match
+this repository exactly, or npm refuses the credential.
+

@@ -16,6 +16,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.dom.json && tsc -p packages/cli/tsconfig.web.json && tsc -p packages/paseo-plugin/tsconfig.server.json && tsc -p packages/paseo-plugin/tsconfig.json",
     "test": "bun test --timeout 300000",
     "build": "bun scripts/build.ts",
+    "build:paseo-plugin": "bun scripts/build-paseo-plugin.ts",
     "raven": "bun packages/cli/src/bin.ts"
   },
   "devDependencies": {

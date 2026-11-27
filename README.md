@@ -78,6 +78,39 @@ It prints the link to the review's page and waits for your answer there.
 [`docs/review-command.md`](docs/review-command.md) has the rest, and
 [`docs/sharing.md`](docs/sharing.md) is about handing a review to somebody else.
 
+## Paseo plugin
+
+The plugin adds a Review panel to each workspace in [Paseo](https://paseo.sh) 0.17.3 or later.
+Install it from npm:
+
+```sh
+paseo plugin install npm:@disintegrator/raven-paseo
+```
+
+Paseo asks you to trust the plugin. It runs unsandboxed, like every Paseo plugin: it reads the
+workspace's repository with git, and starts the language servers named in your settings. Open the
+panel from the Command Center (Ctrl+K) in a workspace. `paseo plugin update raven` takes a newer
+release.
+
+The package is the plugin already built, with everything it uses bundled in and a source map beside
+each bundle. Every version is published from this repository's release workflow, with
+[provenance](https://docs.npmjs.com/generating-provenance-statements).
+
+`paseo plugin logs raven` shows what the plugin printed, if the panel does not load. The language
+servers must be on the `PATH` of Paseo's daemon, not just your shell's. Your marks and comments are
+kept in `~/.local/state/raven`, so removing the plugin does not lose them, and `raven review` sees
+the same review.
+
+To run the plugin from a checkout instead, for working on it, install the packages with
+[Bun](https://bun.sh) and install the folder:
+
+```sh
+bun install
+paseo plugin install ./packages/paseo-plugin
+```
+
+After a change, `paseo plugin reload raven` picks it up.
+
 ## MCP server
 
 `raven mcp` serves raven to an agent's harness over the
