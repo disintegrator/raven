@@ -88,6 +88,9 @@ With `--json` the output is one record:
 
 ## For an agent
 
+An agent whose host speaks the Model Context Protocol can ask through tools instead: `raven mcp`
+(`docs/mcp.md`). What follows is for an agent that runs the command.
+
 - A person may take a long time. Run the command where it can outlast a tool call's time limit (in
   the background), or give it `--wait <minutes>`. When it ends with no answer, nothing is lost: the
   page is still there, and running the command again waits on the same page, or returns at once with

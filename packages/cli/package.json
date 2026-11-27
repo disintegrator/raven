@@ -9,8 +9,13 @@
     "raven": "./src/bin.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
     "@raven/core": "*",
     "@raven/protocol": "*",
-    "@raven/ui": "*"
+    "@raven/ui": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0"
   }
 }

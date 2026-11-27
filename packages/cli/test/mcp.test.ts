@@ -1,0 +1,268 @@
+// `raven mcp`: the tools an agent's host is offered, through a client of the same SDK. Most tests run
+// the server in this process, joined to the client by a pair of in-memory transports, against a
+// background process of their own; the last one starts the command and speaks to it over its
+// standard input and output, as a host does.
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { createMcpHandler } from '@modelcontextprotocol/server';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { createServer, DEFAULT_WAIT_SECONDS } from '../src/mcp.ts';
+import { call, raven, repository, stopWorlds, until, world, type World } from './world.ts';
+
+const BIN = fileURLToPath(new URL('../src/bin.ts', import.meta.url));
+const clients: Client[] = [];
+after(async () => {
+  await Promise.all(clients.map((c) => c.close().catch(() => {})));
+  stopWorlds();
+});
+
+const MODERN = '2026-07-28';
+/**
+ * An agent's host, joined to a server made for it. A host of today opens with the handshake of the
+ * 2025 revisions; with `modern`, it speaks the 2026-07-28 revision, which opens differently and
+ * carries more with each request. The same tools serve both.
+ */
+async function host(w: World, cwd: string, tickMs = 15_000, modern = false): Promise<Client> {
+  const client = new Client({ name: 'raven-test-host', version: '1.0.0' }, modern ? { versionNegotiation: { mode: { pin: MODERN } } } : {});
+  if (modern) {
+    // In this process still: the server's own handler takes the place of the network.
+    const handler = createMcpHandler(() => createServer({ env: w.env, cwd, tickMs }));
+    await client.connect(new StreamableHTTPClientTransport(new URL('http://raven.test/mcp'), { fetch: (input, init) => handler.fetch(new Request(input as string | URL, init)) }));
+    assert.equal(client.getNegotiatedProtocolVersion(), MODERN);
+  } else {
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await createServer({ env: w.env, cwd, tickMs }).connect(serverSide);
+    await client.connect(clientSide);
+  }
+  clients.push(client);
+  return client;
+}
+interface Opened { review_id: string; link: string; local_url: string; tailnet_url?: string; title: string; base?: string; head?: string; files?: number; additions?: number; deletions?: number; already_open: boolean; browser_opened: boolean; notes: string[] }
+interface Answered { decision: 'commented' | 'approved' | 'none'; message: string; comments: Array<Record<string, unknown>>; link?: string }
+const textOf = (result: { content: Array<{ type: string; text?: string }> }) => result.content.map((c) => c.text ?? '').join('\n');
+/** Where a page is, taken from its link: what the calls a page makes need. */
+const pageAt = (link: string) => {
+  const m = /^http:\/\/127\.0\.0\.1:(\d+)(\/r\/[\w-]+)\/\?t=([\w-]+)$/.exec(link);
+  assert.ok(m, `a link to a page on this machine: ${link}`);
+  return { port: Number(m[1]), base: m[2]!, token: m[3]! };
+};
+const open = async (client: Client, args: Record<string, unknown> = {}) => {
+  const result = await client.callTool({ name: 'open_review', arguments: args });
+  assert.ok(!result.isError, textOf(result));
+  return { result, opened: result.structuredContent as unknown as Opened };
+};
+const wait = async (client: Client, id: string, seconds?: number) => {
+  const result = await client.callTool({ name: 'wait_for_review', arguments: { review_id: id, ...(seconds === undefined ? {} : { timeout_seconds: seconds }) } }, { timeout: 60_000 });
+  assert.ok(!result.isError, textOf(result));
+  return { result, answered: result.structuredContent as unknown as Answered };
+};
+const state = async (at: ReturnType<typeof pageAt>) => (await call(at, '/api/answers')).json;
+/** Writes a comment on the page, as the reviewer does, and returns the open change's id. */
+const write = async (at: ReturnType<typeof pageAt>, body: string) => {
+  const id = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  await call(at, '/api/rpc/comment.upsert', { changeSetId: id, anchor: { path: 'a.go', side: 'new', line: 5 }, body });
+  return id;
+};
+
+test('the server says what it is for, and offers two tools that say how they go together', async () => {
+  const w = await world('', false);
+  const client = await host(w, repository().dir);
+  assert.equal(client.getServerVersion()?.name, 'raven');
+  assert.match(client.getInstructions() ?? '', /^raven shows a person a review of the changes in a checkout, in their browser.*\n1\. Call open_review.*\n2\. Call wait_for_review.*\n.*Never open the link or answer the review yourself\.$/s);
+
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
+  const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
+  assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Give the user the link, then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
+  assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
+  assert.deepEqual((opens.inputSchema as { required?: string[] }).required ?? [], [], 'a call with nothing means the folder the server was started in');
+  assert.deepEqual(opens.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  assert.ok(new RegExp(`It waits up to timeout_seconds \\(default ${DEFAULT_WAIT_SECONDS}\\)\\. When nobody has answered by then, decision is "none"`).test(waits.description ?? ''), waits.description);
+  assert.deepEqual((waits.inputSchema as { required?: string[] }).required, ['review_id']);
+  assert.deepEqual(waits.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+  for (const tool of tools) assert.ok(tool.title && tool.outputSchema, `${tool.name} has a title and says what it returns`);
+  // The default is under the minute after which a host that is not told otherwise gives up on a call.
+  assert.ok(DEFAULT_WAIT_SECONDS < 60);
+});
+
+test('open_review gives the page of a checkout, and the same page when asked again', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const client = await host(w, repo.dir);
+
+  const { result, opened } = await open(client, { directory: repo.dir, base: 'base', title: 'Count twice' });
+  const at = pageAt(opened.link);
+  assert.deepEqual(
+    [opened.local_url, opened.tailnet_url, opened.title, opened.base, opened.head, opened.files, opened.additions, opened.deletions, opened.already_open, opened.browser_opened, opened.notes],
+    [opened.link, undefined, 'Count twice', 'base', 'the working tree', 1, 2, 0, false, false, []],
+  );
+  assert.equal(at.base, `/r/${opened.review_id}`, 'the id names the page');
+  assert.equal(textOf(result), [
+    'The review of "Count twice" is open: 1 file, +2 -0 against base.',
+    'Give the user this link, and tell them the review is waiting for them there:',
+    opened.link,
+    'It is an address on the machine raven runs on.',
+    `Do not open the link or answer the review yourself. Then call wait_for_review with review_id "${opened.review_id}" to wait for their answer.`,
+  ].join('\n'));
+  // The page is there, and nobody is said to wait on it: asking where a page is is not waiting.
+  assert.deepEqual(await state(at), { waiting: false, who: 'A command' });
+
+  const again = await open(client, { directory: repo.dir, base: 'base' });
+  assert.deepEqual([again.opened.review_id, again.opened.link, again.opened.already_open], [opened.review_id, opened.link, true]);
+  assert.match(textOf(again.result), /^The review of "Count twice" is open: 1 file, \+2 -0 against base\. It was open already: this is the same page as before\.\n/);
+  // It is the page the command gives for that checkout too: one page for a checkout, whoever asks.
+  const status = JSON.parse(raven(w, 'background', 'status', '--json').stdout) as { sessions: Array<{ id: string }> };
+  assert.deepEqual(status.sessions.map((s) => s.id), [opened.review_id]);
+
+  // With no folder named, it is the one the server was started in.
+  const here = await open(await host(w, repo.dir));
+  assert.equal(here.opened.title, 'feature');
+  // What cannot be opened is said as the tool's result, for the agent to read.
+  const nowhere = await client.callTool({ name: 'open_review', arguments: { directory: w.home } });
+  assert.equal(nowhere.isError, true);
+  assert.match(textOf(nowhere), /not a git repository/i);
+});
+
+test('wait_for_review returns the answer: that nobody has answered yet, the comments, or approval', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const client = await host(w, repo.dir);
+  const { opened } = await open(client, { base: 'base', title: 'Count twice' });
+  const at = pageAt(opened.link);
+
+  // Nobody has answered: said in a sentence, with where the page still is.
+  const none = await wait(client, opened.review_id, 0);
+  assert.deepEqual(none.answered, {
+    decision: 'none', comments: [], link: opened.link,
+    message: `Nobody has answered the review of "Count twice" yet. It is still open at ${opened.link}. Call wait_for_review again to keep waiting: an answer given meanwhile is kept.`,
+  });
+  assert.equal(textOf(none.result), none.answered.message);
+  assert.ok(await until(async () => (await state(at)).waiting === false), 'a call that ended is not waiting any more');
+
+  // While a call waits, the page says who does. The comments sent then are the call's result.
+  const waiting = wait(client, opened.review_id, 30);
+  assert.ok(await until(async () => (await state(at)).waiting === true));
+  assert.deepEqual(await state(at), { waiting: true, who: 'An agent' });
+  const id = await write(at, 'Why two calls?');
+  assert.deepEqual((await call(at, '/api/send', { changeSetId: id })).json, { sent: 1, delivered: true, closed: false });
+  const { result, answered } = await waiting;
+  assert.equal(answered.decision, 'commented');
+  assert.match(answered.message, /^Review comments on the working tree \(against base\): 1 comment in 1 file\.\n\n## a\.go\n\n- line 5, in Two:\n/);
+  assert.match(answered.message, /\n {2}Why two calls\?$/);
+  assert.equal(textOf(result), answered.message);
+  assert.deepEqual(answered.comments, [{ path: 'a.go', line: 5, side: 'new', body: 'Why two calls?', quote: 'func Two() int { return One() + One() }' }]);
+  assert.equal(answered.link, opened.link);
+  // The agent has them: they count as sent, and nobody waits.
+  const review = (await call(at, '/api/rpc/review.get', { changeSetId: id })).json as { comments: Array<{ sent: boolean }> };
+  assert.deepEqual(review.comments.map((c) => c.sent), [true]);
+  assert.deepEqual(await state(at), { waiting: false, who: 'A command' });
+
+  // Approval given while nobody waits is kept, and is the next call's result at once, even one that will not wait.
+  assert.equal((await call(at, '/api/approve', { changeSetId: id })).json.delivered, false);
+  assert.equal((await state(at)).ready, 'approval');
+  const approved = await wait(client, opened.review_id, 0);
+  assert.deepEqual(approved.answered, { decision: 'approved', message: 'The reviewer approved this change with no comments.', comments: [], link: opened.link });
+  assert.equal((await state(at)).ready, undefined);
+});
+
+for (const modern of [false, true]) test(`an answer is not lost when the caller stops waiting, and a caller that asked to hear is told the wait goes on (${modern ? 'the 2026-07-28 revision' : 'the 2025 revisions'})`, async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const client = await host(w, repo.dir, 40, modern);
+  const { opened } = await open(client, { base: 'base' });
+  const at = pageAt(opened.link);
+
+  // The host gives up on the call. Its server stops waiting, so the page stops saying somebody does.
+  const gaveUp = new AbortController();
+  const dropped = client.callTool({ name: 'wait_for_review', arguments: { review_id: opened.review_id, timeout_seconds: 60 } }, { signal: gaveUp.signal });
+  assert.ok(await until(async () => (await state(at)).waiting === true));
+  gaveUp.abort();
+  await assert.rejects(dropped);
+  assert.ok(await until(async () => (await state(at)).waiting === false), 'nobody waits once the call was dropped');
+  // The reviewer answers with nobody waiting: the answer is kept, and the next call has it.
+  const id = await write(at, 'Kept for whoever asks next.');
+  assert.deepEqual((await call(at, '/api/send', { changeSetId: id })).json, { sent: 1, delivered: false, closed: false });
+  const { answered } = await wait(client, opened.review_id);
+  assert.deepEqual([answered.decision, answered.comments.map((c) => c.body)], ['commented', ['Kept for whoever asks next.']]);
+
+  // A caller that asked for progress hears, while it waits, that the wait goes on.
+  const heard: Array<{ progress: number; total?: number; message?: string }> = [];
+  const quiet = await client.callTool({ name: 'wait_for_review', arguments: { review_id: opened.review_id, timeout_seconds: 1 } }, { onprogress: (p) => heard.push(p) });
+  assert.equal((quiet.structuredContent as unknown as Answered).decision, 'none');
+  assert.ok(heard.length >= 3, `told several times in a second: ${heard.length}`);
+  assert.ok(heard.every((p) => p.message === 'Waiting for the review of "feature" to be answered.' && p.total !== undefined && p.progress <= p.total));
+  assert.deepEqual(heard.map((p) => p.progress), [...heard.map((p) => p.progress)].sort((a, b) => a - b), 'the seconds waited never go back');
+});
+
+test('a review that is gone, and a call that is not one, are said as the tool\'s result', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const client = await host(w, repo.dir);
+  const gone = 'That review is not open any more: the background process has ended or closed it since. Call open_review again; the reviewer\'s marks and comments are kept.';
+  // No background process runs yet: waiting starts none, since there is nothing it could wait on.
+  const before = await client.callTool({ name: 'wait_for_review', arguments: { review_id: 'never-opened' } });
+  assert.deepEqual([before.isError, textOf(before)], [true, gone]);
+  assert.match(raven(w, 'background', 'status').stdout, /^The background process is not running\./);
+  // One runs, and has no review of that name.
+  const { opened } = await open(client, { base: 'base' });
+  const unknown = await client.callTool({ name: 'wait_for_review', arguments: { review_id: `${opened.review_id}x` } });
+  assert.equal(unknown.isError, true);
+  assert.match(textOf(unknown), /^That review is not open any more: the background process has ended or closed it since\./);
+  // A call without what it needs is refused before it reaches raven.
+  const empty = await client.callTool({ name: 'wait_for_review', arguments: {} });
+  assert.equal(empty.isError, true);
+  assert.match(textOf(empty), /review_id/);
+});
+
+// A host of today opens with the handshake of the 2025 revisions; the 2026-07-28 revision opens
+// differently and carries more with each request. The command serves both from the same tools.
+for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a host of the 2026-07-28 revision', '2026-07-28']] as const) test(`raven mcp serves the same tools on its standard input and output to ${era}, and ends when its host does`, async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const said: string[] = [];
+  const transport = new StdioClientTransport({ command: process.execPath, args: [BIN, 'mcp', '--wait', '2'], env: w.env, cwd: repo.dir, stderr: 'pipe' });
+  transport.stderr?.on('data', (chunk: Buffer) => said.push(chunk.toString()));
+  const client = new Client({ name: 'raven-test-host', version: '1.0.0' }, revision ? { versionNegotiation: { mode: { pin: revision } } } : {});
+  // Anything but protocol on the server's standard output would end the session here.
+  transport.onerror = (err) => assert.fail(`the server said something that is not protocol: ${err.message}`);
+  await client.connect(transport);
+  try {
+    if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
+    else assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
+    const { tools } = await client.listTools();
+    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
+    // --wait is the wait of a call that does not say: two minutes here.
+    assert.match(tools[1]!.description ?? '', /It waits up to timeout_seconds \(default 120\)\./);
+    // The folder the command was started in is the checkout it means.
+    const { opened } = await open(client, { base: 'base' });
+    assert.equal(opened.title, 'feature');
+    const at = pageAt(opened.link);
+    const heard: number[] = [];
+    const waiting = client.callTool({ name: 'wait_for_review', arguments: { review_id: opened.review_id } }, { onprogress: (p) => heard.push(p.progress) });
+    assert.ok(await until(async () => (await state(at)).waiting === true));
+    const id = await write(at, 'Over the wire.');
+    await call(at, '/api/send', { changeSetId: id });
+    assert.equal(((await waiting).structuredContent as unknown as Answered).comments[0]!.body, 'Over the wire.');
+    assert.deepEqual(heard, [], 'answered before the first quarter minute: there was nothing to say meanwhile');
+    // The host goes away with a call still waiting: the server ends, and the page hears that nobody waits.
+    void client.callTool({ name: 'wait_for_review', arguments: { review_id: opened.review_id } }).catch(() => {});
+    assert.ok(await until(async () => (await state(at)).waiting === true));
+    const pid = transport.pid!;
+    await client.close();
+    assert.ok(await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }), 'the server process ended with its host');
+    assert.ok(await until(async () => (await state(at)).waiting === false));
+    assert.deepEqual(said, [], 'and it had nothing to say on standard error either');
+  } finally {
+    await client.close().catch(() => {});
+  }
+});
+
+test('raven mcp refuses a wait that is not a number of minutes', async () => {
+  const w = await world('', false);
+  const refused = raven(w, 'mcp', '--wait', 'soon');
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, '', 'nothing on the channel a host reads');
+  assert.match(refused.stderr, /^raven: --wait takes a number of minutes: how long a tool waits for a review's answer when a call does not say\.\n$/);
+});

@@ -68,7 +68,8 @@ export class ReviewSession {
   private readonly engine: ReviewEngine;
   private readonly table: Handlers;
   private readonly token = randomBytes(24).toString('base64url');
-  private readonly waiters = new Set<Waiter>();
+  /** Whoever waits for the answer, each with the name they gave: "An agent". */
+  private readonly waiters = new Map<Waiter, string | undefined>();
   /** An answer the reviewer has given that no command has yet. */
   private ready: 'comments' | 'approval' | undefined;
   private changeSet: string | undefined;
@@ -106,9 +107,17 @@ export class ReviewSession {
     return this.waiters.size > 0;
   }
 
-  /** A command starts waiting. If the reviewer has answered already, it gets the answer now. Returns how to stop waiting. */
-  attach(waiter: Waiter): () => void {
-    this.waiters.add(waiter);
+  /** Who waits, to start a sentence on the page: the first waiter that gave a name, else what the host said. */
+  private get who(): string {
+    return [...this.waiters.values()].find((name) => !!name) ?? this.options.who ?? 'A command';
+  }
+
+  /**
+   * A command starts waiting, under the name it gives ("An agent"). If the reviewer has answered
+   * already, it gets the answer now. Returns how to stop waiting.
+   */
+  attach(waiter: Waiter, who?: string): () => void {
+    this.waiters.set(waiter, who);
     this.lastActive = Date.now();
     if (this.ready) void this.deliver().catch(() => {});
     return () => void this.waiters.delete(waiter);
@@ -137,7 +146,7 @@ export class ReviewSession {
       return false;
     }
     let taken = false;
-    for (const waiter of [...this.waiters]) {
+    for (const waiter of [...this.waiters.keys()]) {
       if (await waiter(answer).catch(() => false)) taken = true;
       this.waiters.delete(waiter);
     }
@@ -176,7 +185,7 @@ export class ReviewSession {
         return send(res, 403, 'This page opens from the link that the raven command printed. Run the command again for the link.\n', 'text/plain');
       }
       const nonce = randomBytes(16).toString('base64');
-      const config = { dir: this.target.dir, token: this.token, base: this.options.base, answers: this.options.answers ? { who: this.options.who ?? 'A command' } : null };
+      const config = { dir: this.target.dir, token: this.token, base: this.options.base, answers: this.options.answers ? { who: this.who } : null };
       return send(res, 200, pageHtml(await pageScript(), config, this.target.title ?? 'Raven', nonce), 'text/html', pageHeaders(nonce));
     }
     if (req.method !== 'POST' || !path.startsWith('/api/')) throw new HttpError(404, 'Not found.');
@@ -197,7 +206,7 @@ export class ReviewSession {
     }
     if (path === '/api/answers') {
       if (!this.options.answers) throw new HttpError(404, 'This review is not answered to anybody.');
-      return send(res, 200, { waiting: this.waiting, who: this.options.who ?? 'A command', ...(this.ready ? { ready: this.ready } : {}), ...(this.options.answers === 'once' ? { closes: true } : {}) });
+      return send(res, 200, { waiting: this.waiting, who: this.who, ...(this.ready ? { ready: this.ready } : {}), ...(this.options.answers === 'once' ? { closes: true } : {}) });
     }
     if (path === '/api/send') return this.decide('comments', String(input.changeSetId ?? ''), res);
     if (path === '/api/approve') return this.decide('approval', String(input.changeSetId ?? ''), res);

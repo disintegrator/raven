@@ -14,7 +14,15 @@ import { compiled, version } from './build-info.ts';
 import type { Comment } from '@raven/protocol';
 
 export type Request =
-  | { op: 'review'; dir: string; base?: string; head?: string; title?: string; pullRequests?: boolean; tailscale?: boolean }
+  | {
+    op: 'review'; dir: string; base?: string; head?: string; title?: string; pullRequests?: boolean; tailscale?: boolean;
+    /** False to be told where the page is and no more: whoever asks does not wait for the answer on this connection. */
+    wait?: boolean;
+    /** Who waits, to start a sentence on the page: "An agent". Left out, a command. */
+    who?: string;
+  }
+  /** Waits for the answer of a review that is open already: the one a session message named with this id. */
+  | { op: 'wait'; id: string; who?: string }
   /** The command has the answer it was sent. */
   | { op: 'ack' }
   | { op: 'status' }

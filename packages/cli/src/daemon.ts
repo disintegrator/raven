@@ -167,6 +167,34 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
         say(socket, { event: 'stopping' });
         return void shutdown('asked to stop');
       }
+      /** Starts waiting for a review's answer on this connection: the answer is sent when it is given, and kept unless the command says it has it. */
+      const waitOn = (entry: Entry, who: string | undefined) => {
+        detach = entry.session.attach((answer) => new Promise<boolean>((resolve) => {
+          if (socket.destroyed) return resolve(false);
+          const timer = setTimeout(() => resolve(false), ACK_MS);
+          acknowledge = (got) => {
+            clearTimeout(timer);
+            resolve(got);
+          };
+          say(socket, { event: 'answer', ...answer });
+        }), who);
+      };
+      const summaryOf = async (entry: Entry) => {
+        const summary = await entry.session.opened;
+        return summary ? { summary: { files: summary.total.files, additions: summary.total.additions, deletions: summary.total.deletions, base: summary.baseRef, head: summary.worktree ? 'the working tree' : summary.head } } : {};
+      };
+      if (message.op === 'wait') {
+        // A review that is open already, by the name its page has. Nothing is opened here.
+        const entry = byId.get(message.id);
+        if (!entry) return say(socket, { event: 'error', message: 'That review is not open any more: the background process has ended or closed it since. Ask for it again.' });
+        entry.session.lastActive = Date.now();
+        return void (async () => {
+          const about = await summaryOf(entry);
+          if (socket.destroyed) return;
+          waitOn(entry, message.who);
+          say(socket, { event: 'session', ...info(entry), existing: true, ...(entry.session.target.pullRequest ? { pullRequest: entry.session.target.pullRequest } : {}), ...about, notes: [] });
+        })();
+      }
       if (message.op !== 'review') return say(socket, { event: 'error', message: 'That is not something the background process does.' });
       void (async () => {
         const repo = await openRepo(message.dir);
@@ -191,27 +219,19 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           log(`review ${id} opened for ${repo.root}`);
         }
         if (message.tailscale ?? settings.web.tailscale) await publish();
-        const summary = await entry.session.opened;
+        const about = await summaryOf(entry);
         const notes = [
           ...(front.moved ? [`The usual port ${settings.web.port} is taken, so this address lasts only until the background process ends.`] : []),
           ...((message.tailscale ?? settings.web.tailscale) && unpublished ? [unpublished] : []),
         ];
         if (socket.destroyed) return;
         // Waiting starts before the command is told where the page is: an answer given the moment the
-        // link is opened still finds it.
-        detach = entry.session.attach((answer) => new Promise<boolean>((resolve) => {
-          if (socket.destroyed) return resolve(false);
-          const timer = setTimeout(() => resolve(false), ACK_MS);
-          acknowledge = (got) => {
-            clearTimeout(timer);
-            resolve(got);
-          };
-          say(socket, { event: 'answer', ...answer });
-        }));
+        // link is opened still finds it. A command that only asks where the page is does not wait.
+        if (message.wait !== false) waitOn(entry, message.who);
         say(socket, {
           event: 'session', ...info(entry), existing,
           ...(entry.session.target.pullRequest ? { pullRequest: entry.session.target.pullRequest } : {}),
-          ...(summary ? { summary: { files: summary.total.files, additions: summary.total.additions, deletions: summary.total.deletions, base: summary.baseRef, head: summary.worktree ? 'the working tree' : summary.head } } : {}),
+          ...about,
           notes,
         });
       })().catch((err: unknown) => {

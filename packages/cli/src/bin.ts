@@ -34,6 +34,8 @@ Commands
                              browser, with no repository and no server, and its reader can comment.
                              Saved where you are, or in Downloads when you are inside the repository
   import <file> [DIRECTORY]  Take the comments a reader wrote in a shared file into your review
+  mcp [--wait <minutes>]     Serve raven to an agent's host over the Model Context Protocol, on standard
+                             input and output: tools that open a review and wait for its answer
   serve [--port 4173]        Open the review in a browser and keep it open, with nobody waiting on it
   nav <path>:<line>[:<col>] <name>
                              Look a name up where it is written: by text search at once, then by the
@@ -303,6 +305,12 @@ async function main() {
           ...(taken.sameChange ? [] : ['The change has moved on since that file was made, so a comment may sit beside other code than it was written about.']),
         ].join('\n'));
         return;
+      }
+      case 'mcp': {
+        const { runMcp } = await import('./mcp.ts');
+        const minutes = values.wait === undefined ? undefined : Number(values.wait);
+        if (minutes !== undefined && !(minutes > 0)) throw new Error('--wait takes a number of minutes: how long a tool waits for a review\'s answer when a call does not say.');
+        return await runMcp(minutes === undefined ? {} : { waitSeconds: Math.round(minutes * 60) });
       }
       case 'background': {
         const [action = 'status'] = rest;
