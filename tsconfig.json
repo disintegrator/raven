@@ -9,7 +9,8 @@
     "packages/ui/src/model",
     "packages/ui/src/index.ts",
     "packages/ui/src/client.ts",
-    "packages/cli/test"
+    "packages/cli/test",
+    "scripts"
   ],
   "exclude": [
     "packages/cli/src/web"

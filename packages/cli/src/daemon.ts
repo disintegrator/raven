@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { loadSettings, openRepo, ReviewEngine, targetFor, type EngineOptions } from '@raven/core';
-import { connect, fingerprint, hear, runtimeDir, say, socketPath, type Event, type Request, type SessionInfo } from './background.ts';
+import { connect, fingerprint, hear, runtimeDir, say, socketPath, type Request, type SessionInfo } from './background.ts';
 import { HttpError, openFront } from './front.ts';
 import { publishOnTailnet, type Published, type PublishOptions } from './publish.ts';
 import { ReviewSession } from './session.ts';

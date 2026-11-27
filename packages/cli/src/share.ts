@@ -2,18 +2,14 @@
 // opens with no repository and no server (protocol/page.ts). Taking a shared file back in brings
 // the comments a reader wrote in it into the review.
 import { readFile, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { browserScript } from './bundle.ts';
 import type { ReviewEngine } from '@raven/core';
 import { readSnapshot, snapshotFileName, snapshotHtml, type Snapshot } from '@raven/protocol';
 
 let bundled: Promise<string> | undefined;
 /** The script that goes inside a shared file, built once for the life of the process. */
 export function viewerScript(): Promise<string> {
-  return (bundled ??= build({
-    entryPoints: [fileURLToPath(new URL('./web/viewer.ts', import.meta.url))],
-    bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true, write: false, logLevel: 'silent',
-  }).then((out) => out.outputFiles[0]!.text));
+  return (bundled ??= browserScript('viewer'));
 }
 
 export interface SharedFile {

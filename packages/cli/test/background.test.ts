@@ -181,5 +181,5 @@ exit 2
   assert.match(raven(w, 'background', 'status').stdout, /published at https:\/\/box\.example\.ts\.net:\d+/);
   raven(w, 'background', 'stop');
   await Promise.all([one.done, two.done]);
-  assert.ok(await until(() => /stopped\n$/.test(readFileSync(tsLog, 'utf8'))), 'taken off the tailnet when it ends');
+  assert.ok(await until(() => readFileSync(tsLog, 'utf8').endsWith('stopped\n')), 'taken off the tailnet when it ends');
 });

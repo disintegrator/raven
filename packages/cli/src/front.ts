@@ -7,8 +7,7 @@
 //     site that points its own name at this machine.
 //   - It listens on this machine only. Reaching it from elsewhere is done by publishing it (publish.ts).
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { browserScript } from './bundle.ts';
 
 /** Larger than any call the page makes; a body past this is not read. */
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -53,10 +52,7 @@ export function send(res: ServerResponse, status: number, value: unknown, type =
 let bundled: Promise<string> | undefined;
 /** The review app for a browser, built once for the life of the process. */
 export function pageScript(): Promise<string> {
-  return (bundled ??= build({
-    entryPoints: [fileURLToPath(new URL('./web/main.ts', import.meta.url))],
-    bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true, write: false, logLevel: 'silent',
-  }).then((out) => out.outputFiles[0]!.text.replace(/<\/script/gi, '<\\/script')));
+  return (bundled ??= browserScript('main').then((text) => text.replace(/<\/script/gi, '<\\/script')));
 }
 
 /** A review's page: the app, and what it needs to know to call back. Its scripts run only with the nonce of the response. */

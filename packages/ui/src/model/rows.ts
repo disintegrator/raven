@@ -68,7 +68,7 @@ function keyLookup(segments: Segment[], side: 'head' | 'base') {
 /** Rows with unchanged runs folded, keeping `context` lines around each change. */
 export function diffRows(view: FileView, context = 3): Row[] {
   const rows = allRows(view);
-  const keep = new Array<boolean>(rows.length).fill(false);
+  const keep = Array.from({ length: rows.length }, () => false);
   rows.forEach((r, idx) => {
     if (r.type === 'context') return;
     for (let k = Math.max(0, idx - context); k <= Math.min(rows.length - 1, idx + context); k++) keep[k] = true;

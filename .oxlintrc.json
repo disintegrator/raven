@@ -1,0 +1,7 @@
+{
+  "rules": {
+    "unicorn/no-useless-spread": "off",
+    "no-control-regex": "off"
+  },
+  "ignorePatterns": ["spikes/**", "node_modules/**"]
+}

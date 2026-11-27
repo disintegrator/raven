@@ -1,7 +1,8 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // raven: drives the review engine from a terminal. Every command takes --json for scripts and tests.
 import { parseArgs } from 'node:util';
 import { formatBytes, loadSettings, ReviewEngine, tildePath } from '@raven/core';
+import { version } from './build-info.ts';
 import type { ChangedFile, ChangeSetSummary, DecidedBy, LspStatus, NavLoc, NavResult, PreciseAnswer, Segment } from '@raven/protocol';
 
 const HELP = `Usage: raven <command> [options]
@@ -51,6 +52,7 @@ Options
   --head <ref>     The change to review, or WORKTREE for uncommitted work (default: HEAD)
   --json           Print JSON instead of text
   --timeout <s>    How long nav and servers --start wait for a language server (default: 300)
+  --version, -v    Print the release this is
 `;
 
 const { values, positionals } = parseArgs({
@@ -78,6 +80,7 @@ const { values, positionals } = parseArgs({
     list: { type: 'boolean', default: false },
     timeout: { type: 'string', default: '300' },
     help: { type: 'boolean', short: 'h', default: false },
+    version: { type: 'boolean', short: 'v', default: false },
   },
 });
 
@@ -191,6 +194,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 async function main() {
   const [command = 'summary', ...rest] = positionals;
   if (values.help) return void process.stdout.write(HELP);
+  if (values.version) return void process.stdout.write(`raven ${version}\n`);
   const engine = new ReviewEngine();
   try {
     const target = { dir: values.dir!, ...(values.base ? { base: values.base, baseReason: 'the base given with --base' } : {}), ...(values.head ? { head: values.head } : {}) };

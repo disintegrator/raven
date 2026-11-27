@@ -75,7 +75,7 @@ export async function assemblePrecise(input: PreciseInput): Promise<NavResult | 
   ]);
   // A generated sqlc method, reached directly or as what implements an interface in front of it: the
   // query it was generated from is the thing to read, and no language server follows that last step.
-  const sqlc = [...definitions, ...implementations].filter((d) => /\.sql\.go$/.test(d.path)).map((d) => dirOf(d.path));
+  const sqlc = [...definitions, ...implementations].filter((d) => d.path.endsWith('.sql.go')).map((d) => dirOf(d.path));
   if (languageOf(from.path) === 'go' && sqlc.length) {
     // Same-named queries can live in several packages: the one beside the generated code comes first.
     const beside = (q: NavLoc) => (sqlc.some((dir) => dir.startsWith(dirOf(q.path)) || dirOf(q.path).startsWith(dir)) ? 0 : 1);

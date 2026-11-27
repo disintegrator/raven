@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { defaultSettings, type EngineOptions, type Settings } from '@raven/core';
@@ -115,7 +115,7 @@ test('the sheet says how each server stands and where the settings are', { skip 
   assert.equal(row[0], 'gofake-lsp 1.0');
   assert.equal(row[1], 'go: 1 file here');
   assert.equal(row[2], 'ready');
-  assert.match(row[4]!, /node.*for the whole repository/);
+  assert.match(row[4]!, new RegExp(`${basename(process.execPath)}.*for the whole repository`));
   const text = (await page.textContent('.sheet'))!;
   assert.match(text, /config\.toml does not exist yet, so the built-in settings are in use/);
   assert.match(text, /nothing in a repository under review can change which programs run/);

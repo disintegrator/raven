@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
 import { defaultSettings, ReviewEngine } from '@raven/core';
 import { captureKey, emptyCanvas, placeLines, readSnapshot, Snapshot, snapshotFileName, snapshotHtml, type Canvas, type Comment, type FileView, type NavResult } from '@raven/protocol';
 import { snapshotClient, type Keep } from '@raven/ui';
@@ -388,8 +387,9 @@ test('the page of a review that the background process serves is given the file,
 
 test('no page carries the schemas: a shared file is the review app, the snapshot and nothing else', async () => {
   for (const entry of ['web/viewer.ts', 'web/main.ts']) {
-    const built = await build({ entryPoints: [new URL(`../src/${entry}`, import.meta.url).pathname], bundle: true, format: 'iife', platform: 'browser', target: 'es2022', minify: true, write: false, logLevel: 'silent', metafile: true });
-    const inputs = Object.keys(built.metafile.inputs);
+    const built = await Bun.build({ entrypoints: [new URL(`../src/${entry}`, import.meta.url).pathname], target: 'browser', format: 'iife', minify: true, metafile: true });
+    const meta = typeof built.metafile === 'string' ? JSON.parse(built.metafile) : built.metafile;
+    const inputs = Object.keys(meta!.inputs);
     assert.deepEqual(inputs.filter((f) => /node_modules\/zod\//.test(f)), [], `${entry} is built without the schema library`);
     assert.deepEqual(inputs.filter((f) => /packages\/(core|cli\/src\/(?!web\/))/.test(f)), [], `${entry} is built without the engine`);
   }

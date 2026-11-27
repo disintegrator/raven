@@ -135,7 +135,7 @@ test('comments sit under their line and count as unsent', { skip }, async () => 
 
 test('marking viewed moves progress, and the toggle keeps your place', { skip }, async () => {
   await page.click('.p-home .fb-h .vw');
-  await page.waitForFunction(() => !/^0% viewed/.test(document.querySelector('.cap')!.textContent ?? ''));
+  await page.waitForFunction(() => !(document.querySelector('.cap')!.textContent ?? '').startsWith('0% viewed'));
   await page.keyboard.press('t');
   assert.equal(await page.textContent('.p-out .lt'), 'Files');
   assert.equal(await page.getAttribute('.fr.cur', 'data-file'), `${T}certificate.go`);

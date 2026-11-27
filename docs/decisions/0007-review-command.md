@@ -73,7 +73,7 @@ command, the person reviews in a browser, the command prints what they said?
 - **A process that outlives one review.** Built since: 0008.
 - **Reviewing a pull request by its address**, without a checkout.
 - **Packaging.** The command runs TypeScript directly on Node 24 and bundles the page when it
-  starts. There is no install step yet: it is run from this repository.
+  starts. There is no install step yet: it is run from this repository. Built since: 0010.
 - **Telling agents about it.** Nothing yet tells an agent when to run `raven review`; a skill or a
   line in a project's instructions would.
 - **Who on the tailnet.** Anyone on the tailnet who has the link can use the page. Tailscale tells

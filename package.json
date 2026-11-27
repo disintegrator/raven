@@ -1,23 +1,25 @@
 {
   "name": "raven",
   "description": "Guided code review for large changes, with code navigation. A headless engine with hosts: a Paseo plugin and a command line.",
-  "repository": { "type": "git", "url": "git+ssh://git@github.com/disintegrator/raven.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@github.com/disintegrator/raven.git"
+  },
   "private": true,
   "type": "module",
   "workspaces": [
     "packages/*"
   ],
-  "engines": {
-    "node": ">=24"
-  },
   "scripts": {
+    "lint": "oxlint --deny-warnings packages scripts",
     "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.dom.json && tsc -p packages/cli/tsconfig.web.json && tsc -p packages/paseo-plugin/tsconfig.server.json && tsc -p packages/paseo-plugin/tsconfig.json",
-    "test": "node --test --test-concurrency=1 'packages/*/test/**/*.test.ts'",
-    "raven": "node packages/cli/src/bin.ts"
+    "test": "bun test --timeout 300000",
+    "build": "bun scripts/build.ts",
+    "raven": "bun packages/cli/src/bin.ts"
   },
   "devDependencies": {
+    "@types/bun": "^1.4.5",
     "@types/node": "^26.6.11",
-    "esbuild": "^0.28.2",
     "playwright-core": "^1.62.0-alpha-1783623505000",
     "typescript": "^7.0.2"
   }

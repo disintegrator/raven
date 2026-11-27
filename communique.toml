@@ -1,0 +1,16 @@
+context = """
+raven is a guided code review tool for large changes: a review engine with code navigation through
+language servers, a review page in the browser, sharing a review as one file, and a Paseo plugin.
+It ships as one self-contained binary per platform (Linux x64 and arm64, macOS arm64, Windows x64
+and arm64), built with Bun. Its readers are developers who review code and the agents that ask them
+to: say what changed for them, in their terms, and call out anything that changes saved reviews,
+settings or command-line behaviour.
+"""
+
+system_extra = """
+Write in a direct, practical tone. Avoid marketing language.
+"""
+
+[defaults]
+model = "claude-opus-5-5"
+repo = "disintegrator/raven"

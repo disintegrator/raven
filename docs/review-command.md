@@ -147,13 +147,18 @@ page stays up until Ctrl+C.
 
 ## Setting it up
 
-There is no install step yet. The command is run from a checkout of this repository, on Node 24 or
-later: `node <checkout>/packages/cli/src/bin.ts review`. To have `raven` on your PATH, for you and
-for agents, put a script like this one there (for example in `~/.local/bin/raven`, made executable):
+Each release on GitHub has one self-contained binary per platform (see `docs/releasing.md`). With
+mise, `mise use -g github:disintegrator/raven` puts the right one on your PATH; or download it from
+the release, make it executable and put it on your PATH as `raven`.
+
+From a checkout of this repository, with [Bun](https://bun.com) (`mise install` in the checkout
+gets the version it is built with): `bun <checkout>/packages/cli/src/bin.ts review`. To have that
+on your PATH as `raven`, put a script like this one there (for example in `~/.local/bin/raven`,
+made executable):
 
 ```sh
 #!/bin/sh
-exec node <checkout>/packages/cli/src/bin.ts "$@"
+exec bun <checkout>/packages/cli/src/bin.ts "$@"
 ```
 
 For Claude Code, `skills/raven-review` in this repository is a skill that runs the command, shows

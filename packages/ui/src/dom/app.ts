@@ -1839,7 +1839,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const lang = languageOfPath(t.path);
     const library = lang === 'go' ? 'the Go standard library' : lang === 'rust' ? 'the Rust standard library' : lang === 'python' ? 'the Python standard library' : 'a Node.js built-in module';
     // A module that already says what it is ("TypeScript's built-in library") needs no more said.
-    const where = o.kind === 'dependency' ? ', a dependency' : /library$/.test(o.module) ? '' : `, ${library}`;
+    const where = o.kind === 'dependency' ? ', a dependency' : o.module.endsWith('library') ? '' : `, ${library}`;
     return h('section.sec', null,
       h('h3', null, 'Definition'),
       // via starts with a name from the code ("scanner comes from …"), so it must not be capitalised.

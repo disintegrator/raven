@@ -156,7 +156,7 @@ export class ReviewStore {
         this.comments.delete(e.id);
         this.removed.add(e.id);
         break;
-      case 'override': e.value ? this.overrides.set(e.path, e.value) : this.overrides.delete(e.path); break;
+      case 'override': if (e.value) this.overrides.set(e.path, e.value); else this.overrides.delete(e.path); break;
       case 'sent': for (const id of e.ids) { const c = this.comments.get(id); if (c) c.sent = true; } break;
       case 'base': this.base = e.ref ? { ref: e.ref, ...(e.over ? { over: e.over } : {}) } : undefined; break;
     }

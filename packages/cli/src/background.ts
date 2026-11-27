@@ -10,6 +10,7 @@ import { connect as connectSocket, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateRoot } from '@raven/core';
+import { compiled, version } from './build-info.ts';
 import type { Comment } from '@raven/protocol';
 
 export type Request =
@@ -52,6 +53,8 @@ const SOURCES = fileURLToPath(new URL('../..', import.meta.url));
  * older code than the command asking it is replaced, when no review depends on it.
  */
 export function fingerprint(): string {
+  // A binary is its release: nothing beside it to look at.
+  if (compiled) return version;
   let newest = 0;
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -121,8 +124,9 @@ function start(env: Record<string, string | undefined>): void {
   mkdirSync(dirname(logPath()), { recursive: true });
   const log = openSync(logPath(), 'a');
   try {
-    const bin = fileURLToPath(new URL('./bin.ts', import.meta.url));
-    const child = spawn(process.execPath, [...process.execArgv, bin, 'background', 'run'], { detached: true, stdio: ['ignore', log, log], env: env as NodeJS.ProcessEnv });
+    // A binary is the program itself; from source, the runtime runs bin.ts.
+    const program = compiled ? [] : [...process.execArgv, fileURLToPath(new URL('./bin.ts', import.meta.url))];
+    const child = spawn(process.execPath, [...program, 'background', 'run'], { detached: true, stdio: ['ignore', log, log], env: env as NodeJS.ProcessEnv });
     child.unref();
   } finally {
     closeSync(log);
