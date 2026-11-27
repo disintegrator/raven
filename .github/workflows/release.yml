@@ -95,6 +95,7 @@ jobs:
     environment: release
     permissions:
       contents: write # tags the commit and publishes the release
+      id-token: write # communique trades the job's OIDC token for an Anthropic access token
     env:
       TAG: ${{ needs.version.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -119,7 +120,9 @@ jobs:
       - name: Write the release notes
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
         run: communique generate "$TAG" --output release-notes.md
       - name: Publish the release
         run: gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes-file release-notes.md

@@ -68,6 +68,16 @@ Run the **Release** workflow from the Actions tab on `main`, choosing patch, min
 If writing the notes or publishing fails, the tag is deleted again, so running it once more gives
 the same version.
 
-The release job runs in the `release` environment and needs the `ANTHROPIC_API_KEY` secret there
-(or in the repository) for communique. Restrict the environment to `main` in the repository's
-settings to keep the key from other branches.
+The release job runs in the `release` environment. communique has no Anthropic API key: it trades
+the job's GitHub OIDC token for a short-lived access token through Anthropic's [workload identity
+federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation), which
+is why the job asks for `id-token: write`. It needs three secrets in the environment (or in the
+repository): `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and
+`ANTHROPIC_SERVICE_ACCOUNT_ID`. Scope the federation rule to this repository's `release`
+environment and to this workflow on `main`: the subject is
+`repo:disintegrator@678548/raven@1473533361:environment:release` (the repository uses GitHub's
+immutable subject format, owner and repository IDs included; `gh api
+repos/disintegrator/raven/actions/oidc/customization/sub` shows the prefix), with
+`job_workflow_ref` set to `disintegrator/raven/.github/workflows/release.yml@refs/heads/main`.
+Also restrict the environment to `main` in the repository's settings, so no other branch or
+workflow can get a token.
