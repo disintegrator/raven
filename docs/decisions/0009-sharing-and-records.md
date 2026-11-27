@@ -1,6 +1,6 @@
 # 0009 Sharing a review as one file, and versioned records
 
-Status: built on branch `share`, 2026-11-27. Not merged: waiting to be tried.
+Status: accepted and merged to `main`, 2026-11-27.
 
 ## Question
 
