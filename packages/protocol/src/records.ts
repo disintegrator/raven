@@ -62,13 +62,16 @@ export const CanvasRoot = z.object({
 });
 export type CanvasRoot = z.infer<typeof CanvasRoot>;
 
-/** A side trip. Panes are listed in the order they were opened, so a pane comes after the one it was opened from. */
+/**
+ * A side trip. A pane is listed after the pane it hangs from, and the trips from one pane in their
+ * order: the first carries that pane's line on, each later one is a fork.
+ */
 export const CanvasPane = z.object({
   id: z.string(),
   /** The file whose tree it belongs to. */
   root: z.string(),
   target: PaneTarget,
-  /** The pane it was opened from: 'home' for the file itself, or another pane's id. */
+  /** The pane it hangs from: 'home' for the file itself, or another pane's id. The one it was opened from, or that one's own origin once it was closed. */
   from: z.string(),
   width: z.number(),
   /** Which part of it was asked for: the definition, the references or the implementations. */

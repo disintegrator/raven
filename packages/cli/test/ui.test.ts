@@ -356,12 +356,18 @@ test('side trips form a tree on the canvas: forks take lanes, origins stay in si
     assert.equal(await focused(), 'decide');
     assert.deepEqual(await chips(), ['certificate.go', 'decide', 'certState']);
 
-    // On the map, a pane's close button marks what would go, then closes that whole sub-branch.
+    // On the map, a pane's close button marks what would go: the pane alone, and with Shift held
+    // everything opened from it too. Shift and a click close that whole sub-branch.
     await p.keyboard.press('m');
+    const doomed = () => p.$$eval('.span.doomed .ttl2', (els) => els.map((e) => e.textContent));
     await trip('decide').locator('.shade-x').hover();
-    assert.deepEqual(await p.$$eval('.span.doomed .ttl2', (els) => els.map((e) => e.textContent)), ['decide', 'certificate.go:471', 'certState']);
+    assert.deepEqual(await doomed(), ['decide']);
+    await p.keyboard.down('Shift');
+    assert.deepEqual(await doomed(), ['decide', 'certificate.go:471', 'certState']);
     if (SHOTS) await p.screenshot({ path: join(SHOTS, '08-map-close.png') });
-    await trip('decide').locator('.shade-x').click();
+    await p.keyboard.up('Shift');
+    assert.deepEqual(await doomed(), ['decide'], 'letting Shift go takes the marks back');
+    await trip('decide').locator('.shade-x').click({ modifiers: ['Shift'] });
     assert.deepEqual(await names(), ['apply']);
     assert.match(await p.textContent('.toast') ?? '', /^Closed 3 panes/);
     assert.equal(await p.$eval('.raven-root', (e) => e.classList.contains('map')), true, 'the map stays open');

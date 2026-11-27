@@ -74,8 +74,11 @@ Where the reviewer is and went: one document, written whole each time it changes
 ```
 
 - `roots` are the changed files open on the canvas; `place` is the one the reviewer is in.
-- `panes` are the side trips, in the order they were opened. `from` is the pane a trip was opened
-  from, so the panes of a file form a tree: each branch is a line of inquiry.
+- `panes` are the side trips. `from` is the pane a trip hangs from, so the panes of a file form a
+  tree: each branch is a line of inquiry. A pane is listed after the pane it hangs from, and the
+  trips from one pane are listed in their order: the first carries that pane's line on, each later
+  one is a fork. That is the order they were opened in, until a pane in the middle of a line is
+  closed and what was opened from it takes its place.
 - A pane's `target` is what it shows: a name looked up (`symbol`), lines of a file (`place`), the
   commits behind a declaration (`history`), or one commit (`commit`).
 

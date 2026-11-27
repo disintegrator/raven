@@ -2,6 +2,10 @@
 // first trip from a pane continues that pane's line of inquiry; every later trip from the same pane
 // starts a new line. Opening a place already on the tree goes there instead of opening it twice. Each
 // home (a guide step or a file) keeps its own tree.
+//
+// A home's panes are kept in a list where a pane comes after the pane it was opened from, and the
+// trips from one pane come in their order: first the one that continues its line, then each fork.
+// That is the order of opening until a pane is closed on its own (closeOne).
 
 import type { PaneTarget } from '@raven/protocol';
 
@@ -60,7 +64,7 @@ export function label(target: PaneTarget): string {
 }
 
 export class Trails {
-  /** Each home's panes, in the order they were opened. */
+  /** Each home's panes: a pane after the one it was opened from, the trips from one pane in their order. */
   private readonly trails = new Map<string, Pane[]>();
   private seq = 0;
 
@@ -151,8 +155,27 @@ export class Trails {
     return list.filter((p) => !parents.has(p.id)).length;
   }
 
-  /** Closes a pane and everything opened from it. Returns what it was opened from, to take focus. */
-  close(home: string, id: string): string {
+  /**
+   * Closes one pane and keeps what was opened from it. Those panes now hang from the pane this one
+   * was opened from, in its place among that pane's trips: so every line that ran through it keeps
+   * its lane, and comes one step in. Returns what it was opened from.
+   */
+  closeOne(home: string, id: string): string {
+    const list = this.trails.get(home) ?? [];
+    const at = list.findIndex((p) => p.id === id);
+    if (at < 0) return 'home';
+    const pane = list[at]!;
+    const trips = list.filter((p) => p.from === id);
+    for (const p of trips) p.from = pane.from;
+    // Its trips come after it in the list, so everything before it stays where it is.
+    const rest = list.filter((p) => p !== pane && !trips.includes(p));
+    rest.splice(at, 0, ...trips);
+    this.trails.set(home, rest);
+    return pane.from;
+  }
+
+  /** Closes a pane and everything opened from it: that line of inquiry, from there on. Returns what it was opened from. */
+  closeBranch(home: string, id: string): string {
     const list = this.trails.get(home) ?? [];
     const pane = list.find((p) => p.id === id);
     if (!pane) return 'home';

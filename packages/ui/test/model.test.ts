@@ -74,8 +74,8 @@ test('side trips form a tree: the first trip from a pane carries its line on, la
   assert.deepEqual([again.existing, again.pane.id, again.pane.section], [true, a.id, 'references']);
   assert.equal(t.get('step:6.2').length, 0);
 
-  // Closing a pane closes what was opened from it, and hands focus to the pane it came from.
-  assert.equal(t.close(H, d.id), a.id);
+  // Closing a pane with what was opened from it takes that line from there on, and hands focus to the pane it came from.
+  assert.equal(t.closeBranch(H, d.id), a.id);
   assert.deepEqual(t.get(H).map((p) => p.id), [a.id, b.id, c.id, f.id, g.id]);
   assert.deepEqual([lane(g.id), lane(f.id)], [1, 2], 'the lanes below close up');
   assert.deepEqual([t.widen(H, a.id), t.widen(H, a.id), t.widen(H, a.id)], [4 / 3, 2, 1]);
@@ -83,6 +83,52 @@ test('side trips form a tree: the first trip from a pane carries its line on, la
   assert.deepEqual([t.get(H).length, t.get('file:c.go').length], [0, 5]);
   // A pane opened from one that is gone hangs from your place.
   assert.equal(t.open('file:c.go', sym('orphan', 1), 'p999').pane.from, 'home');
+});
+
+test('closing one pane keeps what was opened from it: each line keeps its lane and comes one step in', () => {
+  const t = new Trails();
+  const H = 'file:c.go';
+  const sym = (name: string, line: number) => ({ kind: 'symbol' as const, name, path: 'c.go', line });
+  // The tree of the test above: decide, its call site and apply on the first lane; renew forks from
+  // the call site; certState and phase fork from decide; failed starts from your place.
+  const a = t.open(H, sym('decide', 188), 'home').pane;
+  const b = t.open(H, { kind: 'place', path: 'c.go', line: 471 }, a.id).pane;
+  const c = t.open(H, sym('apply', 207), b.id).pane;
+  const d = t.open(H, sym('certState', 128), a.id).pane;
+  const e = t.open(H, sym('phase', 131), d.id).pane;
+  const f = t.open(H, sym('failed', 512), 'home').pane;
+  const g = t.open(H, sym('renew', 301), b.id).pane;
+  const at = (p: { id: string }) => { const where = t.place(H).get(p.id)!; return [t.get(H).find((x) => x.id === p.id)!.from, where.lane, where.depth]; };
+  assert.deepEqual([c, g, d, e, f].map(at), [[b.id, 0, 3], [b.id, 1, 3], [a.id, 2, 2], [d.id, 2, 3], ['home', 3, 1]]);
+
+  // The call site goes. What was opened from it hangs from decide, where the call site was among
+  // decide's trips: apply still carries the first lane on, renew is still the fork below it.
+  assert.equal(t.closeOne(H, b.id), a.id);
+  assert.deepEqual(t.get(H).map((p) => p.id), [a.id, c.id, g.id, d.id, e.id, f.id]);
+  assert.deepEqual(t.children(H, a.id).map((p) => p.id), [c.id, g.id, d.id]);
+  assert.deepEqual([c, g, d, e, f].map(at), [[a.id, 0, 2], [a.id, 1, 2], [a.id, 2, 2], [d.id, 2, 3], ['home', 3, 1]], 'the same lanes, one step in');
+  assert.equal(t.lines(H), 4);
+  assert.deepEqual(t.path(H, c.id).map((p) => p.id), [a.id, c.id]);
+
+  // The first pane out of your place goes: its trips hang from your place, ahead of the line that already did.
+  assert.equal(t.closeOne(H, a.id), 'home');
+  assert.deepEqual(t.children(H, 'home').map((p) => p.id), [c.id, g.id, d.id, f.id]);
+  assert.deepEqual([c, g, d, e, f].map(at), [['home', 0, 1], ['home', 1, 1], ['home', 2, 1], [d.id, 2, 2], ['home', 3, 1]]);
+
+  // A pane nothing was opened from simply goes, and the lanes below close up.
+  assert.equal(t.closeOne(H, g.id), 'home');
+  assert.deepEqual([c, d, e, f].map(at), [['home', 0, 1], ['home', 1, 1], [d.id, 1, 2], ['home', 2, 1]]);
+  // One that is not there: nothing happens.
+  assert.equal(t.closeOne(H, 'p999'), 'home');
+  assert.equal(t.get(H).length, 4);
+
+  // Saved and put back, it is the same tree: the list keeps the trips of a pane in their order.
+  const again = new Trails();
+  again.restore(H, t.get(H).map((p) => ({ ...p })));
+  assert.deepEqual([...again.place(H)], [...t.place(H)]);
+  // With everything opened from it, as before: certState takes phase along.
+  assert.equal(t.closeBranch(H, d.id), 'home');
+  assert.deepEqual(t.get(H).map((p) => p.id), [c.id, f.id]);
 });
 
 test('a name is one pane wherever it was clicked in its package', () => {

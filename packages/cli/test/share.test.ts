@@ -469,8 +469,8 @@ test('a shared file opens from disk with no server: the lanes, the comments and 
   await page.click('.p-home .id[data-name="Square"]');
   await page.waitForFunction(() => document.querySelector('.toast')?.textContent === 'This name was not looked up in the review that was shared, so there is nothing to show for it here.');
   assert.deepEqual(await page.$$eval('.pane.trip .ttl2', (els) => els.map((e) => e.textContent)), lanes);
-  // What the author did open, the reader can open again from anywhere: the same question has its answer.
-  await page.click('.pane.trip .x');
+  // What the author did open, the reader can open again where the author did: the same question has its answer.
+  await page.click('.pane.trip .x', { modifiers: ['Shift'] });
   await page.waitForFunction(() => document.querySelectorAll('.pane.trip').length === 0);
   await page.click('.p-home .id[data-name="Measure"]');
   await page.waitForSelector('.pane.trip .sec h3');

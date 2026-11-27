@@ -23,8 +23,9 @@ you open from the outline: opening another file starts a new tree and leaves the
 pane carries its line of inquiry on to the right; a second lookup from the same pane starts a new line
 on its own lane below. A pane stays in view on every line that grew from it, so the pane on the left
 is always the one you came from. Press `m` for a map of every line: click a pane there to return to
-it, or its close button to close it with everything opened from it. `h` and `l` move along a line,
-`J` and `K` between lines, and `x` closes the focused pane the same way.
+it, or its close button to close it. `h` and `l` move along a line, `J` and `K` between lines, and
+`x` closes the focused pane. A close takes one pane: what was opened from it stays and moves one step
+in. Hold Shift (`Shift+x`, or Shift with a close button) to close everything opened from it too.
 
 A lookup is answered twice. A text search answers at once and is labelled approximate. The file a
 name is clicked in narrows the search: its imports, and what is written before the name, tell which

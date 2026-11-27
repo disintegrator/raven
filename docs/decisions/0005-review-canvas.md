@@ -37,14 +37,17 @@ A structured canvas. The tree decides where every pane goes; nothing is arranged
 - **The map.** `m`, or the Map button, scales the whole plane to fit the view (never above 60%).
   Panes are live miniatures with labels that keep a readable size, and each wrapper shows as a band:
   how far down the lines that grew from its pane reach. A click on a pane returns to it at full size.
-  A pane's close button marks what would go while hovered, then closes that whole sub-branch. A
-  root's close button closes its whole tree, and the file with it unless it is the last one open.
-  Closing something elsewhere on the map does not move your place.
+  A pane's close button marks what would go while hovered, then closes it: the pane alone, and with
+  Shift held the whole sub-branch (see Closing). A root's close button closes its whole tree, and
+  the file with it unless it is the last one open. Closing something elsewhere on the map does not
+  move your place.
 - **Moving.** `h` goes back to the pane this one was opened from; `l` goes on along the lane in
   view; `J` and `K` go to the lane below or above, where a pane that spans both keeps the focus.
   Escape returns to your place.
-- **Closing.** `x`, or a close button, closes a pane and everything opened from it: that line, from
-  there on.
+- **Closing.** `x`, or a close button, closes one pane. What was opened from it stays: those panes
+  hang from the pane it was opened from, in its place, so each line keeps its lane and comes one
+  step in, and the first of them takes the focus. With Shift held (`Shift+x`, or Shift and the
+  button) everything opened from it closes too: that line from there on, the panes to its right.
 - **The trail bar** shows the lane in view, from your place to the line's end, and how many lines of
   inquiry exist.
 
@@ -77,6 +80,9 @@ rules and the map.
 4. A file clicked in the outline replaced the canvas with that file's own tree, which read as the
    exploration being thrown away (it was kept, but out of sight). Expected: a new tree root. Files
    are now roots on one canvas, as above.
+5. 2026-11-27, changing point 3: a close should take one pane, and take the panes to its right only
+   with Shift held. Built so: a pane closed on its own hands what was opened from it to the pane
+   before it. The button's hint and the map's marks say which of the two a click will do.
 
 ## Still to judge
 

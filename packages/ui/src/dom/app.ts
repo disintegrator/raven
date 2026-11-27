@@ -92,6 +92,8 @@ const GUT = 24;
 /** No pane is wider than this share of the view, so a tenth of the pane before it stays in sight. */
 const PEEK = 0.1;
 const LANE_GAP = 24;
+/** What a side trip's close button does, on the pane and on the map. */
+const CLOSE_HINT = 'Close this pane (x). Hold Shift to close the panes opened from it too (Shift+x)';
 /** Where a line leaves and enters a pane: the middle of its header. */
 const LINK_Y = 17;
 /** The map never shows the plane larger than this, so it always reads as zoomed out. */
@@ -1523,15 +1525,34 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     setFocus(pane.id);
   }
 
-  /** Closes a pane and everything opened from it: that line of inquiry, from there on. */
-  function closeTrip(pid: string) {
-    const file = treeOf.get(pid) ?? S.canvas.path;
-    const origin = S.canvas.trails.close(keyOf(file), pid);
+  /**
+   * Closes a side trip. On its own, that one pane: what was opened from it stays, one step in, and
+   * hangs from the pane this one was opened from. With `branch` (Shift held), everything opened
+   * from it closes too: that line of inquiry from there on, the panes to its right.
+   */
+  function closeTrip(pid: string, branch = false) {
+    const key = keyOf(treeOf.get(pid) ?? S.canvas.path);
+    const kept = branch ? [] : S.canvas.trails.children(key, pid);
+    const origin = branch ? S.canvas.trails.closeBranch(key, pid) : S.canvas.trails.closeOne(key, pid);
+    // Asked before the panes are drawn again: drawing sends a focus whose pane has gone back to your place.
+    const focus = S.canvas.focus;
+    const stays = focus === 'home' || focus === 'out' || S.canvas.trails.get(homeKey()).some((p) => p.id === focus);
     renderTrips();
-    // Focus stays where it is when its pane is still there (a branch closed elsewhere, from the map).
-    // When the focused pane went, focus goes to the pane the closed one was opened from.
-    const stays = S.canvas.focus === 'home' || S.canvas.focus === 'out' || S.canvas.trails.get(homeKey()).some((p) => p.id === S.canvas.focus);
-    setFocus(stays ? S.canvas.focus : origin, { quiet: stays });
+    // A pane that stays says where it hangs from now.
+    for (const p of kept) {
+      const link = $('.pane-h .from', paneEls.get(p.id) ?? root);
+      if (link) link.textContent = fromLabel(p);
+    }
+    // Focus stays where it is when its pane is still there (something closed elsewhere, from the map).
+    // When the focused pane went, focus goes to the pane that took its place: the first one opened
+    // from it. With none left, to the pane it was opened from.
+    setFocus(stays ? focus : kept[0]?.id ?? origin, { quiet: stays });
+  }
+  /** "from decide": the pane a side trip hangs from, by name. */
+  function fromLabel(p: Pane): string {
+    const file = treeOf.get(p.id) ?? S.canvas.path;
+    const from = S.canvas.trails.get(keyOf(file)).find((x) => x.id === p.from);
+    return `from ${from ? label(from.target) : base(file)}`;
   }
   /** Closes the side trips of the current file. Other files' trees stay; the map closes those. */
   function closeAll() {
@@ -1595,15 +1616,30 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     toggleMap(false);
   }
 
-  /** On the map: marks the panes that closing this one would close, while its close button is hovered. */
-  function doom(pid: string, on: boolean) {
-    for (const p of S.canvas.trails.subtree(treeKey(pid), pid)) paneEls.get(p.id)?.parentElement?.classList.toggle('doomed', on);
+  /** On the map: the pane whose close button is under the pointer, and whether Shift is held. */
+  let dooming: { pid: string; branch: boolean } | undefined;
+  /**
+   * On the map: marks what a pane's close button would close, while the pointer is on it. The pane
+   * alone; with Shift held, everything opened from it too. Shift pressed or let go changes the marks.
+   */
+  function doom(pid: string | undefined, branch = false) {
+    if (dooming?.pid === pid && dooming?.branch === branch) return;
+    if (dooming) for (const p of S.canvas.trails.subtree(treeKey(dooming.pid), dooming.pid)) paneEls.get(p.id)?.parentElement?.classList.remove('doomed');
+    dooming = pid === undefined ? undefined : { pid, branch };
+    if (pid === undefined) return;
+    const going = branch ? S.canvas.trails.subtree(treeKey(pid), pid) : S.canvas.trails.get(treeKey(pid)).filter((p) => p.id === pid);
+    for (const p of going) paneEls.get(p.id)?.parentElement?.classList.add('doomed');
   }
-  /** On the map: closes a pane and everything opened from it, and says how much went. */
-  function closeBranch(pid: string) {
-    const n = S.canvas.trails.subtree(treeKey(pid), pid).length;
-    closeTrip(pid);
-    toast(n === 1 ? 'Closed 1 pane.' : `Closed ${n} panes: that line of inquiry, from there on.`);
+  /** On the map: closes a pane, with Shift everything opened from it too, and says how much went. */
+  function closeOnMap(pid: string, branch: boolean) {
+    const key = treeKey(pid);
+    const kept = branch ? 0 : S.canvas.trails.children(key, pid).length;
+    const n = branch ? S.canvas.trails.subtree(key, pid).length : 1;
+    doom(undefined);
+    closeTrip(pid, branch);
+    toast(n > 1 ? `Closed ${n} panes: that line of inquiry, from there on.`
+      : kept ? `Closed 1 pane. The ${kept === 1 ? 'pane' : `${kept} panes`} opened from it ${kept === 1 ? 'stays' : 'stay'}: hold Shift to close ${kept === 1 ? 'that' : 'those'} too.`
+      : 'Closed 1 pane.');
   }
 
   function cycleWidth(p: Pane | null) {
@@ -1655,26 +1691,24 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   function tripPane(p: Pane): HTMLElement {
-    const file = treeOf.get(p.id) ?? S.canvas.path;
-    const fromPane = S.canvas.trails.get(keyOf(file)).find((x) => x.id === p.from);
     const el = h('section.pane.trip', { data: { pane: p.id }, 'aria-label': `Side trip: ${label(p.target)}` });
     const body = h('div.body', null, h('div.empty', { text: 'Looking it up…' }));
     el.append(h('header.pane-h', null,
       h('span.tag', { text: { symbol: 'name', place: 'place', history: 'history', commit: 'commit' }[p.target.kind] }),
       h('span.ttl2.mono', { title: label(p.target), text: label(p.target) }),
-      h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, `from ${fromPane ? label(fromPane.target) : base(file)}`),
+      h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, fromLabel(p)),
       forksBadge(),
       h('span.sp'),
       h('button.btn.sm.wbtn', { onclick: () => cycleWidth(p), title: 'Width of this pane (w)' }, sizeName(p.width)),
-      h('button.x', { onclick: () => closeTrip(p.id), title: 'Close this pane and what was opened from it (x)', 'aria-label': 'Close this pane' }, '×')),
+      h('button.x', { onclick: (e: MouseEvent) => closeTrip(p.id, e.shiftKey), title: CLOSE_HINT, 'aria-label': 'Close this pane' }, '×')),
       body,
-      // On the map: a card to click, with a button that closes this pane and all that grew from it.
+      // On the map: a card to click, with a button that closes this pane, and with Shift all that grew from it.
       h('div.shade', { onclick: () => zoomTo(p.id) },
         h('div.shade-lab', { text: label(p.target) }),
         h('button.shade-x', {
-          title: 'Close this pane and everything opened from it', 'aria-label': `Close ${label(p.target)} and everything opened from it`,
-          onmouseenter: () => doom(p.id, true), onmouseleave: () => doom(p.id, false),
-          onclick: (e: Event) => { e.stopPropagation(); closeBranch(p.id); },
+          title: CLOSE_HINT, 'aria-label': `Close ${label(p.target)}`,
+          onmouseenter: (e: MouseEvent) => doom(p.id, e.shiftKey), onmousemove: (e: MouseEvent) => doom(p.id, e.shiftKey), onmouseleave: () => doom(undefined),
+          onclick: (e: MouseEvent) => { e.stopPropagation(); closeOnMap(p.id, e.shiftKey); },
         }, '×')));
     void fillTrip(p, body);
     return el;
@@ -2208,7 +2242,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       j: () => next(1), k: () => next(-1), h: () => movePane(-1), l: () => movePane(1),
       J: () => moveLane(1), K: () => moveLane(-1), m: () => toggleMap(), Enter: () => toggleMap(false),
       v: () => void markFile(false), t: () => setMode(S.canvas.mode === 'outline' ? 'files' : 'outline'),
-      '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), x: () => (pane ? closeTrip(pane.id) : undefined), o: () => toggleOutline(),
+      '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), o: () => toggleOutline(),
+      // x closes the pane in focus; with Shift, what was opened from it too. Asked of the Shift key
+      // itself, not of the letter's case, so that Caps Lock does not close more than was meant.
+      x: () => (pane ? closeTrip(pane.id, e.shiftKey) : undefined), X: () => (pane ? closeTrip(pane.id, e.shiftKey) : undefined),
     };
     const f = act[e.key];
     if (f) { e.preventDefault(); e.stopPropagation(); f(); }
@@ -2224,8 +2261,14 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (touched && pane.dataset.pane && (switched || pane.dataset.pane !== S.canvas.focus)) setFocus(pane.dataset.pane, { quiet: true });
     if (!t.matches('input,textarea,select')) root.focus({ preventScroll: true });
   };
+  // Shift pressed or let go while the pointer is on a close button of the map changes what it would close.
+  const onShift = (e: KeyboardEvent) => {
+    if (e.key === 'Shift' && dooming) doom(dooming.pid, e.type === 'keydown');
+  };
   root.addEventListener('click', onClick);
   root.addEventListener('keydown', onKey);
+  root.addEventListener('keydown', onShift);
+  root.addEventListener('keyup', onShift);
   root.addEventListener('mousedown', onDown, true);
   strip.addEventListener('scroll', () => requestAnimationFrame(edges), { passive: true });
   // Snapping in JavaScript, not CSS (decision 0001): CSS snapping pulled every wheel notch and small
