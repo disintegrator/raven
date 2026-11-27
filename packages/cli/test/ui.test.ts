@@ -28,12 +28,23 @@ const shot = async (name: string) => {
 /**
  * Empties the canvas kept with the review. A page puts the canvas back when it opens, so a test that
  * opens a page of its own would start among the side trips of the tests before it.
+ *
+ * The page the tests share saves its own canvas a moment after it changes, and one canvas is kept
+ * for the review: whichever page changed last wins. So the shared page is first given the time to
+ * save what the test before left it with; after that it has nothing more to say.
  */
 async function clearCanvas() {
   const key = new URL(server!.url).searchParams.get('t')!;
-  const post = async (path: string, body: unknown) => (await fetch(new URL(path, server!.url), { method: 'POST', headers: { 'content-type': 'application/json', 'x-raven-token': key }, body: JSON.stringify(body) })).json() as Promise<{ id: string }>;
-  const { id } = await post('/api/open', { scope: 'all' });
-  await post('/api/rpc/canvas.set', { changeSetId: id, canvas: { format: 'raven.canvas', version: 1, mode: 'outline', focus: 'home', roots: [], panes: [] } });
+  const post = async <T>(path: string, body: unknown) => (await fetch(new URL(path, server!.url), { method: 'POST', headers: { 'content-type': 'application/json', 'x-raven-token': key }, body: JSON.stringify(body) })).json() as Promise<T>;
+  const { id } = await post<{ id: string }>('/api/open', { scope: 'all' });
+  const empty = { format: 'raven.canvas', version: 1, mode: 'outline', focus: 'home', roots: [], panes: [] };
+  for (let tries = 0; tries < 5; tries++) {
+    await post('/api/rpc/canvas.set', { changeSetId: id, canvas: empty });
+    await new Promise((r) => setTimeout(r, 1700)); // longer than a page waits before it saves
+    const kept = await post<{ roots: unknown[]; panes: unknown[] }>('/api/rpc/canvas.get', { changeSetId: id });
+    if (!kept.roots.length && !kept.panes.length) return;
+  }
+  assert.fail('the canvas kept with the review would not stay empty');
 }
 const openFile = async (path: string) => {
   await page.click(`.fr[data-file="${path}"]`);
