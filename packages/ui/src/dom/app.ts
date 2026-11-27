@@ -100,8 +100,9 @@ const MAP_PAD = 20;
 interface Box { x: number; y: number; w: number; h: number; lane: number; span: number }
 const covers = (b: Box, lane: number) => lane >= b.lane && lane < b.lane + b.span;
 /**
- * A changed file opened on the canvas: the root of its own tree of side trips. The file in S.path is
- * the current one, "your place"; its focused unit and find state live in S, the others' are kept here.
+ * A changed file opened on the canvas: the root of its own tree of side trips. The file in
+ * S.canvas.path is the current one, "your place"; its focused unit and find state live in S, the
+ * others' are kept here.
  */
 interface RootPane {
   path: string;
@@ -160,51 +161,68 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   setTheme(initialTheme);
   root.classList.add('hist');
 
+  // The page's state, in four parts. Only the canvas is saved: it is where the reviewer is and went,
+  // and what a shared review carries. The rest is read again from the host, or belongs to this page.
   const S = {
-    summary: undefined as Opened | undefined,
-    segments: [] as Segment[],
-    byPath: new Map<string, Segment[]>(),
-    state: { viewed: {}, comments: [], overrides: {} } as ReviewState,
-    mode: 'outline' as Mode,
-    path: '',
-    focusKey: '',
-    focus: 'home',
-    scope: 'all' as 'all' | 'committed',
-    trails: new Trails(),
-    views: new Map<string, Promise<FileView>>(),
-    tokens: new Map<string, Tok[][]>(),
-    expandAll: new Set<string>(),
-    /** Show which commit last changed each existing line, and where removed code came from. */
-    history: true,
-    blames: new Map<string, Promise<FileBlame>>(),
-    /** The anchored outline: open, or folded to a rail. */
-    outlineOpen: readOutlinePref(),
-    /** The floating outline: open over the panes until a file is picked. */
-    floatOpen: false,
-    /** The width the outline takes at the canvas's left. Panes line up against it. */
-    inset: RAIL_W,
-    /** The map: the whole canvas scaled to fit, to see every line of inquiry at once. */
-    map: false,
-    /** Where your place and each side trip lie on the plane at full size, from the last layout. */
-    boxes: new Map<string, Box>(),
-    laneHeight: 0,
-    /** The lane in view: the line of inquiry the trail bar shows. */
-    lane: 0,
-    /** How many lanes all trees take together. */
-    lanes: 1,
-    /** The files open on the canvas, oldest first. Each is the root of a tree; S.path names the current one. */
-    roots: [] as RootPane[],
-    find: { open: false, q: '', hits: [] as number[], at: -1 },
-    shelfOpen: false,
-    error: '',
-    /** The language servers for this change, as last heard; undefined before that or on a host without them. */
-    servers: undefined as LspStatus | undefined,
-    /** The review has been answered and its host has gone: nothing more is asked or drawn. */
-    done: false,
-    /** Where the review's answer stands, on hosts where a command can ask for it; asked every few seconds. */
-    answer: undefined as AnswerState | undefined,
+    /** What the host gave: the change, its units and the review, and what was read of its files. */
+    data: {
+      summary: undefined as Opened | undefined,
+      segments: [] as Segment[],
+      byPath: new Map<string, Segment[]>(),
+      state: { viewed: {}, comments: [], overrides: {} } as ReviewState,
+      views: new Map<string, Promise<FileView>>(),
+      tokens: new Map<string, Tok[][]>(),
+      blames: new Map<string, Promise<FileBlame>>(),
+    },
+    /** Where the reviewer is and went. Saved with the review (see canvasDocument). */
+    canvas: {
+      mode: 'outline' as Mode,
+      /** The file that is "your place": the current root. */
+      path: '',
+      /** The unit in focus in that file. */
+      focusKey: '',
+      /** The pane in focus: 'home', 'out' (the outline) or a side trip's id. */
+      focus: 'home',
+      trails: new Trails(),
+      /** The files open on the canvas, oldest first. Each is the root of a tree; path names the current one. */
+      roots: [] as RootPane[],
+    },
+    /** How this page shows it. Never saved. */
+    view: {
+      scope: 'all' as 'all' | 'committed',
+      expandAll: new Set<string>(),
+      /** Show which commit last changed each existing line, and where removed code came from. */
+      history: true,
+      /** The anchored outline: open, or folded to a rail. */
+      outlineOpen: readOutlinePref(),
+      /** The floating outline: open over the panes until a file is picked. */
+      floatOpen: false,
+      /** The width the outline takes at the canvas's left. Panes line up against it. */
+      inset: RAIL_W,
+      /** The map: the whole canvas scaled to fit, to see every line of inquiry at once. */
+      map: false,
+      /** Where your place and each side trip lie on the plane at full size, from the last layout. */
+      boxes: new Map<string, Box>(),
+      laneHeight: 0,
+      /** The lane in view: the line of inquiry the trail bar shows. */
+      lane: 0,
+      /** How many lanes all trees take together. */
+      lanes: 1,
+      find: { open: false, q: '', hits: [] as number[], at: -1 },
+      shelfOpen: false,
+      error: '',
+      /** The review has been answered and its host has gone: nothing more is asked or drawn. */
+      done: false,
+    },
+    /** What the host says about itself; asked again every few seconds. */
+    host: {
+      /** The language servers for this change; undefined before that or on a host without them. */
+      servers: undefined as LspStatus | undefined,
+      /** Where the review's answer stands, on hosts where a command can ask for it. */
+      answer: undefined as AnswerState | undefined,
+    },
   };
-  const id = () => S.summary!.id;
+  const id = () => S.data.summary!.id;
 
   // Skeleton: the header, then the canvas. The canvas scrolls both ways. The outline is pinned at its
   // left; the plane holds your place and every side trip, placed by the tree they form.
@@ -223,7 +241,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   /** Which file's tree a side trip belongs to: pane id to root path. */
   const treeOf = new Map<string, string>();
   const keyOf = (path: string) => `file:${path}`;
-  const rootOf = (path: string) => S.roots.find((r) => r.path === path);
+  const rootOf = (path: string) => S.canvas.roots.find((r) => r.path === path);
   /**
    * Opens a file on the canvas as the root of a new tree. Each pane sits in a wrapper as tall as the
    * lanes it spans, and sticks to the top of the view inside it.
@@ -243,7 +261,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
           onclick: (e: Event) => { e.stopPropagation(); closeTree(r.path); },
         }, '×')));
     plane.append(h('div.span', null, r.el));
-    S.roots.push(r);
+    S.canvas.roots.push(r);
     return r;
   }
   /** The current file's pane: "your place". It changes when another tree becomes the current one. */
@@ -256,18 +274,18 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   const paneEl = (pid: string) => (pid === 'home' ? home : pid === 'out' ? out : paneEls.get(pid));
 
   // ------------------------------------------------------------------ data
-  const shown = () => (S.summary?.files ?? []).filter((f) => f.disposition === 'shown');
-  const skipped = () => (S.summary?.files ?? []).filter((f) => f.disposition === 'skipped');
-  const fileOf = (path: string) => S.summary?.files.find((f) => f.path === path);
-  const segsOf = (path: string) => S.byPath.get(path) ?? [];
-  const viewedOf = (key: string) => S.state.viewed[key] ?? 'unviewed';
+  const shown = () => (S.data.summary?.files ?? []).filter((f) => f.disposition === 'shown');
+  const skipped = () => (S.data.summary?.files ?? []).filter((f) => f.disposition === 'skipped');
+  const fileOf = (path: string) => S.data.summary?.files.find((f) => f.path === path);
+  const segsOf = (path: string) => S.data.byPath.get(path) ?? [];
+  const viewedOf = (key: string) => S.data.state.viewed[key] ?? 'unviewed';
   const fileDone = (path: string) => segsOf(path).length > 0 && segsOf(path).every((s) => viewedOf(s.key) === 'viewed');
   const fileChanged = (path: string) => segsOf(path).some((s) => viewedOf(s.key) === 'changed');
-  const homeKey = () => keyOf(S.path);
+  const homeKey = () => keyOf(S.canvas.path);
   /** The tree a pane belongs to; 'home' is the current file's root. */
-  const treeKey = (pid: string) => keyOf(pid === 'home' ? S.path : treeOf.get(pid) ?? S.path);
+  const treeKey = (pid: string) => keyOf(pid === 'home' ? S.canvas.path : treeOf.get(pid) ?? S.canvas.path);
   /** A pane's key among the boxes of the canvas: roots are keyed by their file. */
-  const boxKey = (pid: string) => (pid === 'home' ? `root:${S.path}` : pid);
+  const boxKey = (pid: string) => (pid === 'home' ? `root:${S.canvas.path}` : pid);
 
   function groups() {
     const byDir = new Map<string, ChangedFile[]>();
@@ -278,12 +296,12 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       .map(([dir, files]) => ({ dir, lines: lines(files), files: files.sort((a, b) => rank(a) - rank(b) || b.additions + b.deletions - (a.additions + a.deletions)) }))
       .sort((a, b) => b.lines - a.lines);
   }
-  const order = () => (S.mode === 'files' ? [...shown()].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || base(a.path).localeCompare(base(b.path))) : groups().flatMap((g) => g.files));
+  const order = () => (S.canvas.mode === 'files' ? [...shown()].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || base(a.path).localeCompare(base(b.path))) : groups().flatMap((g) => g.files));
 
   function progress() {
     let done = 0;
     let total = 0;
-    for (const s of S.segments) {
+    for (const s of S.data.segments) {
       total += s.additions + s.deletions;
       if (viewedOf(s.key) === 'viewed') done += s.additions + s.deletions;
     }
@@ -291,69 +309,69 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   function view(path: string): Promise<FileView> {
-    let v = S.views.get(path);
-    if (!v) S.views.set(path, (v = client.call('file.get', { changeSetId: id(), path })));
+    let v = S.data.views.get(path);
+    if (!v) S.data.views.set(path, (v = client.call('file.get', { changeSetId: id(), path })));
     return v;
   }
   function tokens(v: FileView, side: 'old' | 'new'): Tok[][] {
     const key = `${v.path}\0${side}`;
-    let t = S.tokens.get(key);
-    if (!t) S.tokens.set(key, (t = highlightLines(fileOf(v.path)?.language, (side === 'old' ? v.oldText : v.newText) ?? '')));
+    let t = S.data.tokens.get(key);
+    if (!t) S.data.tokens.set(key, (t = highlightLines(fileOf(v.path)?.language, (side === 'old' ? v.oldText : v.newText) ?? '')));
     return t;
   }
 
   async function load() {
     try {
-      S.summary = await client.openChange(S.scope);
+      S.data.summary = await client.openChange(S.view.scope);
       const [{ segments }, state] = await Promise.all([client.call('segments.list', { changeSetId: id() }), client.call('review.get', { changeSetId: id() })]);
-      S.segments = segments;
-      S.byPath = new Map();
-      for (const s of segments) (S.byPath.get(s.path) ?? S.byPath.set(s.path, []).get(s.path)!).push(s);
-      S.state = state;
-      S.views.clear();
-      S.blames.clear();
-      S.tokens.clear();
+      S.data.segments = segments;
+      S.data.byPath = new Map();
+      for (const s of segments) (S.data.byPath.get(s.path) ?? S.data.byPath.set(s.path, []).get(s.path)!).push(s);
+      S.data.state = state;
+      S.data.views.clear();
+      S.data.blames.clear();
+      S.data.tokens.clear();
       const list = order();
-      if (!list.some((f) => f.path === S.path)) {
+      if (!list.some((f) => f.path === S.canvas.path)) {
         const pos = state.position;
-        if (pos?.mode === 'classic') S.mode = 'files';
-        S.path = pos?.path && list.some((f) => f.path === pos.path) ? pos.path : list[0]?.path ?? '';
-        S.focusKey = pos?.key ?? '';
+        if (pos?.mode === 'classic') S.canvas.mode = 'files';
+        S.canvas.path = pos?.path && list.some((f) => f.path === pos.path) ? pos.path : list[0]?.path ?? '';
+        S.canvas.focusKey = pos?.key ?? '';
       }
       // Trees stay across a reload, except those of files that left the change. The current file takes
       // over a root that lost its file (or the first, empty one) before a new root is made for it.
       const paths = new Set(list.map((f) => f.path));
-      const lost = S.roots.filter((r) => !paths.has(r.path) && r.path !== S.path);
-      for (const r of lost) S.trails.closeAll(keyOf(r.path));
-      let cur = rootOf(S.path);
+      const lost = S.canvas.roots.filter((r) => !paths.has(r.path) && r.path !== S.canvas.path);
+      for (const r of lost) S.canvas.trails.closeAll(keyOf(r.path));
+      let cur = rootOf(S.canvas.path);
       if (!cur) {
-        cur = lost.shift() ?? makeRoot(S.path);
-        cur.path = S.path;
+        cur = lost.shift() ?? makeRoot(S.canvas.path);
+        cur.path = S.canvas.path;
       }
       for (const r of lost) {
         r.el.parentElement?.remove();
-        S.roots.splice(S.roots.indexOf(r), 1);
+        S.canvas.roots.splice(S.canvas.roots.indexOf(r), 1);
       }
       home = cur.el;
-      S.error = '';
+      S.view.error = '';
       // Started now, so the project is read by the time a name is looked up.
       void watchServers(true);
       void watchAnswers();
     } catch (err) {
-      S.error = err instanceof Error ? err.message : String(err);
+      S.view.error = err instanceof Error ? err.message : String(err);
     }
     render();
   }
 
   // ------------------------------------------------------------------ header
   function renderHead() {
-    const s = S.summary;
+    const s = S.data.summary;
     if (!s) {
-      fill(head, h('div.ttl', { text: S.error ? 'The review could not open' : 'Opening the review…' }), S.error ? h('p.muted', { text: S.error }) : null);
+      fill(head, h('div.ttl', { text: S.view.error ? 'The review could not open' : 'Opening the review…' }), S.view.error ? h('p.muted', { text: S.view.error }) : null);
       return;
     }
     const p = progress();
-    const unsent = S.state.comments.filter((c) => !c.sent).length;
+    const unsent = S.data.state.comments.filter((c) => !c.sent).length;
     const bases = baseBar(s);
     const waiting = waitingBar(unsent);
     head.replaceChildren(
@@ -368,10 +386,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
             h('span.mono.d', { text: `−${fmt(s.total.deletions)}` }))),
         h('div.acts', null,
           h('div.seg', { role: 'group', 'aria-label': 'View' },
-            h('button' + (S.mode === 'outline' ? '.on' : ''), { onclick: () => setMode('outline'), text: 'Outline', 'aria-pressed': String(S.mode === 'outline') }),
-            h('button' + (S.mode === 'files' ? '.on' : ''), { onclick: () => setMode('files'), text: 'Files', 'aria-pressed': String(S.mode === 'files') })),
-          h('button.btn', { onclick: () => toggleScope(), title: 'Switch between everything since the base (uncommitted work included) and committed work only' }, S.scope === 'all' ? 'Uncommitted included' : 'Committed only'),
-          h(`button.btn${S.history ? '.on' : ''}`, { onclick: () => toggleHistory(), 'aria-pressed': String(S.history), title: 'Show which commit last changed each existing line, and where removed code came from' }, 'Line history'),
+            h('button' + (S.canvas.mode === 'outline' ? '.on' : ''), { onclick: () => setMode('outline'), text: 'Outline', 'aria-pressed': String(S.canvas.mode === 'outline') }),
+            h('button' + (S.canvas.mode === 'files' ? '.on' : ''), { onclick: () => setMode('files'), text: 'Files', 'aria-pressed': String(S.canvas.mode === 'files') })),
+          h('button.btn', { onclick: () => toggleScope(), title: 'Switch between everything since the base (uncommitted work included) and committed work only' }, S.view.scope === 'all' ? 'Uncommitted included' : 'Committed only'),
+          h(`button.btn${S.view.history ? '.on' : ''}`, { onclick: () => toggleHistory(), 'aria-pressed': String(S.view.history), title: 'Show which commit last changed each existing line, and where removed code came from' }, 'Line history'),
           h('button.btn', { onclick: () => openFind(), title: 'Find in this file (/)' }, 'Find'),
           h('button.btn.lk', { onclick: () => openServers() }, ...lookupsLabel()),
           h('button.btn', { onclick: () => void openRules(), title: 'Rules for generated files (r)' }, 'Rules', h('span.count', { text: String(s.skipped.files), title: 'Files skipped by rules' })),
@@ -397,24 +415,24 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    */
   async function watchServers(start = false) {
     clearTimeout(serversTimer);
-    const change = S.summary?.id;
-    if (!change || S.done) return;
+    const change = S.data.summary?.id;
+    if (!change || S.view.done) return;
     try {
       const status = await client.call('lsp.status', { changeSetId: change, ...(start ? { start: true } : {}) });
-      if (S.summary?.id !== change) return;
-      S.servers = status;
+      if (S.data.summary?.id !== change) return;
+      S.host.servers = status;
     } catch {
       // The change set has gone, or the host has no language servers: lookups stay on text search.
-      if (S.summary?.id === change) S.servers = undefined;
+      if (S.data.summary?.id === change) S.host.servers = undefined;
     }
     paintServers();
-    const moving = start || !!S.servers?.servers.some((s) => s.state === 'starting' || s.state === 'loading');
-    if (S.servers && (moving || serversSheet)) serversTimer = setTimeout(() => void watchServers(), moving ? 2000 : 5000);
+    const moving = start || !!S.host.servers?.servers.some((s) => s.state === 'starting' || s.state === 'loading');
+    if (S.host.servers && (moving || serversSheet)) serversTimer = setTimeout(() => void watchServers(), moving ? 2000 : 5000);
   }
 
   /** How lookups stand, in a word, for the header: precise, loading, or text search. */
   function lookupsLabel(): Array<string | HTMLElement> {
-    const st = S.servers;
+    const st = S.host.servers;
     const rows = st?.enabled && !st.note ? st.servers : [];
     const busy = rows.filter((s) => s.state === 'starting' || s.state === 'loading');
     const good = rows.filter((s) => s.state === 'ready' || s.state === 'idle');
@@ -436,7 +454,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   function serversView(): Array<HTMLElement | null> {
-    const st = S.servers;
+    const st = S.host.servers;
     const intro = h('p', { text: 'A name you click is looked up by text search at once. The language server for its file then answers precisely, and its answer replaces the first one.' });
     if (!st) return [intro, h('p.muted', { text: 'Nothing is known about language servers here yet.' })];
     const row = (s: LspServer) => {
@@ -488,7 +506,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       if (sent) return;
       sent = true;
       try {
-        S.servers = await client.call('lsp.trust', { changeSetId: id(), allowed });
+        S.host.servers = await client.call('lsp.trust', { changeSetId: id(), allowed });
       } catch (err) {
         sent = false;
         toast(err instanceof Error ? err.message : String(err));
@@ -523,8 +541,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   /** Looks names up again in the panes that have no precise answer, after something that could change that. */
   function refreshSymbolPanes() {
-    for (const r of S.roots) {
-      for (const p of S.trails.get(keyOf(r.path))) {
+    for (const r of S.canvas.roots) {
+      for (const p of S.canvas.trails.get(keyOf(r.path))) {
         const body = p.target.kind === 'symbol' ? $('.body', paneEls.get(p.id)) : null;
         if (body && !$('.tag.asking', body)) void fillTrip(p, body);
       }
@@ -538,7 +556,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     // Redrawn only when what it shows has changed: it is asked about every few seconds while open,
     // and a redraw must not take the focus from a button or fold the example back up.
     serversSheet = () => {
-      const now = JSON.stringify(S.servers ?? null, (key, value: unknown) => ((key === 'memory' || key === 'used') && typeof value === 'number' ? bytes(value) : value));
+      const now = JSON.stringify(S.host.servers ?? null, (key, value: unknown) => ((key === 'memory' || key === 'used') && typeof value === 'number' ? bytes(value) : value));
       if (now === drawn) return;
       drawn = now;
       const held = body.contains(document.activeElement);
@@ -559,21 +577,21 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   /** Asks where the answer stands, now and every few seconds: commands start and stop waiting on their own. */
   async function watchAnswers() {
     clearTimeout(answersTimer);
-    if (!client.answers || S.done) return;
+    if (!client.answers || S.view.done) return;
     try {
       const now = await client.answers.state();
-      const before = S.answer;
-      S.answer = now;
+      const before = S.host.answer;
+      S.host.answer = now;
       if (!before || before.waiting !== now.waiting || before.ready !== now.ready) renderHead();
     } catch {
       // Asked again below; a host that has gone is said so by the host's own client.
     }
-    if (!S.done) answersTimer = setTimeout(() => void watchAnswers(), ANSWER_POLL_MS);
+    if (!S.view.done) answersTimer = setTimeout(() => void watchAnswers(), ANSWER_POLL_MS);
   }
 
   /** Shown when a command is waiting for the review's answer, or an answer waits for a command: what stands, and what to do. */
   function waitingBar(unsent: number): HTMLElement | null {
-    const a = S.answer;
+    const a = S.host.answer;
     if (!client.answers || !a) return null;
     if (a.ready) {
       return h('div.basebar.waitbar', { role: 'group', 'aria-label': 'Your answer' },
@@ -588,7 +606,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   /** The review has been answered. Its host goes away, so the page says what happened and stops. */
   function ended(title: string, text: string) {
-    S.done = true;
+    S.view.done = true;
     clearTimeout(serversTimer);
     clearTimeout(answersTimer);
     clearTimeout(toastTimer);
@@ -632,24 +650,24 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       return toast(err instanceof Error ? err.message : String(err));
     }
     await load();
-    const s = S.summary;
-    if (s && !S.error) toast(`Reviewing against ${s.baseRef}: ${fmt(s.total.files)} files, +${fmt(s.total.additions)} −${fmt(s.total.deletions)}.`);
+    const s = S.data.summary;
+    if (s && !S.view.error) toast(`Reviewing against ${s.baseRef}: ${fmt(s.total.files)} files, +${fmt(s.total.additions)} −${fmt(s.total.deletions)}.`);
   }
 
   /** The trail bar: the line of inquiry in view, from its file to the line's end, and what else is open. */
   function renderJourney() {
     const bar = $('.journey', head);
     if (!bar) return;
-    const trips = S.roots.reduce((n, r) => n + S.trails.get(keyOf(r.path)).length, 0);
-    bar.hidden = !trips && S.roots.length < 2;
+    const trips = S.canvas.roots.reduce((n, r) => n + S.canvas.trails.get(keyOf(r.path)).length, 0);
+    bar.hidden = !trips && S.canvas.roots.length < 2;
     if (bar.hidden) return void bar.replaceChildren();
     // The lane in view belongs to one tree. Left to right: its file, then every pane that spans the lane.
-    const owner = S.roots.find((r) => { const b = S.boxes.get(`root:${r.path}`); return !!b && covers(b, S.lane); }) ?? rootOf(S.path)!;
-    const line = S.trails.get(keyOf(owner.path)).filter((p) => { const b = S.boxes.get(p.id); return !!b && covers(b, S.lane); }).sort((p, q) => S.boxes.get(p.id)!.x - S.boxes.get(q.id)!.x);
-    const lines = S.roots.reduce((n, r) => n + S.trails.lines(keyOf(r.path)), 0);
+    const owner = S.canvas.roots.find((r) => { const b = S.view.boxes.get(`root:${r.path}`); return !!b && covers(b, S.view.lane); }) ?? rootOf(S.canvas.path)!;
+    const line = S.canvas.trails.get(keyOf(owner.path)).filter((p) => { const b = S.view.boxes.get(p.id); return !!b && covers(b, S.view.lane); }).sort((p, q) => S.view.boxes.get(p.id)!.x - S.view.boxes.get(q.id)!.x);
+    const lines = S.canvas.roots.reduce((n, r) => n + S.canvas.trails.lines(keyOf(r.path)), 0);
     const go = (pid: string) => {
       switchRoot(owner.path);
-      if (S.map) zoomTo(pid);
+      if (S.view.map) zoomTo(pid);
       else setFocus(pid);
     };
     const chip = (pid: string, key: string, text: string, cls = '') => h(`button.chip${cls}`, { data: { chip: key }, title: text, onclick: () => go(pid), text });
@@ -658,8 +676,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       chip('home', `root:${owner.path}`, base(owner.path), '.home'),
       ...line.flatMap((p) => [h('span.sep', { text: '›' }), chip(p.id, p.id, label(p.target))]),
       h('span.sp'),
-      h('span.lab.tally', { text: `${lines} line${lines === 1 ? '' : 's'} of inquiry${S.roots.length > 1 ? ` in ${S.roots.length} files` : ''}` }),
-      h(`button.btn.sm${S.map ? '.on' : ''}`, { onclick: () => toggleMap(), title: 'Every line of inquiry at once (m)', 'aria-pressed': String(S.map) }, 'Map'),
+      h('span.lab.tally', { text: `${lines} line${lines === 1 ? '' : 's'} of inquiry${S.canvas.roots.length > 1 ? ` in ${S.canvas.roots.length} files` : ''}` }),
+      h(`button.btn.sm${S.view.map ? '.on' : ''}`, { onclick: () => toggleMap(), title: 'Every line of inquiry at once (m)', 'aria-pressed': String(S.view.map) }, 'Map'),
       h('button.btn.sm', { onclick: goHome, title: 'Esc' }, 'Back to my place'),
       h('button.btn.sm', { onclick: closeAll, title: 'Close the side trips of this file. Close other files from the map.' }, 'Close side trips'));
     edges();
@@ -673,23 +691,23 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     // belong to the panel while focus is inside it, so hand the focus to the panel itself.
     const held = body.contains(body.ownerDocument.activeElement);
     const items: Array<HTMLElement | null> = [];
-    if (S.summary) {
+    if (S.data.summary) {
       items.push(h('div.lhead', null,
-        h('div.lt', { text: S.mode === 'outline' ? 'Outline' : 'Files' }),
+        h('div.lt', { text: S.canvas.mode === 'outline' ? 'Outline' : 'Files' }),
         h('span.sp'),
         h('span.muted.fs', { text: `${shown().length} files` }),
         h('button.x.fold', { title: 'Hide the outline (o)', 'aria-label': 'Hide the outline', onclick: () => toggleOutline(false) }, '«')));
-      if (S.mode === 'outline') {
+      if (S.canvas.mode === 'outline') {
         items.push(h('p.note2', { text: 'Grouped by package, largest change first; tests after the code they test. An agent-written guide will replace this order.' }));
         for (const g of groups()) {
           items.push(h('div.grp', { title: g.dir }, h('span', { text: g.dir || '(repository root)' }), h('span.n', { text: fmt(g.lines) })));
-          for (const f of g.files) items.push(fileRow(f), f.path === S.path ? declList(f.path) : null);
+          for (const f of g.files) items.push(fileRow(f), f.path === S.canvas.path ? declList(f.path) : null);
         }
       } else {
         let dir: string | undefined;
         for (const f of order()) {
           if (dirOf(f.path) !== dir) items.push(h('div.grp', { title: (dir = dirOf(f.path)) }, h('span', { text: dir || '(repository root)' })));
-          items.push(fileRow(f), f.path === S.path ? declList(f.path) : null);
+          items.push(fileRow(f), f.path === S.canvas.path ? declList(f.path) : null);
         }
       }
       items.push(shelf());
@@ -700,7 +718,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   function fileRow(f: ChangedFile) {
-    const cls = `${f.path === S.path ? '.cur' : ''}${fileDone(f.path) ? '.done' : ''}${fileChanged(f.path) ? '.changed' : ''}`;
+    const cls = `${f.path === S.canvas.path ? '.cur' : ''}${fileDone(f.path) ? '.done' : ''}${fileChanged(f.path) ? '.changed' : ''}`;
     return h(`button.fr${cls}`, { data: { file: f.path }, title: f.path, onclick: () => goFile(f.path) },
       h(`span.st.${STATUS_LETTER[f.status] ?? 'M'}`, { text: STATUS_LETTER[f.status] ?? 'M' }),
       h('span.fn', { text: base(f.path) }),
@@ -711,16 +729,16 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const segs = segsOf(path);
     if (segs.length < 2) return null;
     return h('div.decls', null, segs.map((s) =>
-      h(`button.dl${s.key === S.focusKey ? '.cur' : ''}${viewedOf(s.key) === 'viewed' ? '.done' : ''}`, { data: { key: s.key }, onclick: () => focusSegment(s.key) },
+      h(`button.dl${s.key === S.canvas.focusKey ? '.cur' : ''}${viewedOf(s.key) === 'viewed' ? '.done' : ''}`, { data: { key: s.key }, onclick: () => focusSegment(s.key) },
         h('span.k', { text: unitKind(s) }), h('span.fn', { text: unitName(s) }), h('span.sp'), h('span.a', { text: `+${s.additions}` }))));
   }
 
   function shelf() {
     const el = h('div.shelf');
     const list = skipped();
-    el.append(h('button.shelf-h', { 'aria-expanded': String(S.shelfOpen), onclick: () => { S.shelfOpen = !S.shelfOpen; renderOutline(); } },
-      h('span.lt', { text: `${S.shelfOpen ? '▾' : '▸'} Skipped by rules` }), h('span.muted.fs', { text: `${list.length} files` })));
-    if (!S.shelfOpen) return el;
+    el.append(h('button.shelf-h', { 'aria-expanded': String(S.view.shelfOpen), onclick: () => { S.view.shelfOpen = !S.view.shelfOpen; renderOutline(); } },
+      h('span.lt', { text: `${S.view.shelfOpen ? '▾' : '▸'} Skipped by rules` }), h('span.muted.fs', { text: `${list.length} files` })));
+    if (!S.view.shelfOpen) return el;
     const byWhy = new Map<string, ChangedFile[]>();
     for (const f of list) (byWhy.get(describe(f.decidedBy)) ?? byWhy.set(describe(f.decidedBy), []).get(describe(f.decidedBy))!).push(f);
     for (const [why, files] of byWhy) {
@@ -751,39 +769,39 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
   /** Says which root is your place. Changes the tags in place: a header being clicked must not be rebuilt. */
   function paintRootTags() {
-    for (const r of S.roots) {
+    for (const r of S.canvas.roots) {
       const tag = $('.pane-h .tag', r.el);
       if (!tag) continue;
-      tag.textContent = r.path === S.path ? 'your place' : 'file';
-      tag.classList.toggle('good', r.path === S.path);
+      tag.textContent = r.path === S.canvas.path ? 'your place' : 'file';
+      tag.classList.toggle('good', r.path === S.canvas.path);
     }
   }
 
   /** Renders a root's file: the current one by default. */
-  async function renderHome(scrollToFocus = true, r: RootPane | undefined = rootOf(S.path)) {
+  async function renderHome(scrollToFocus = true, r: RootPane | undefined = rootOf(S.canvas.path)) {
     if (!r) return;
     renderRootHead(r);
     const main = $('.main', r.el)!;
     const f = fileOf(r.path);
     if (!f) {
-      main.replaceChildren(h('div.empty', { text: S.error || (S.summary ? 'No changes to review.' : 'Loading…') }));
+      main.replaceChildren(h('div.empty', { text: S.view.error || (S.data.summary ? 'No changes to review.' : 'Loading…') }));
       return;
     }
     const v = await view(f.path);
     if (f.path !== r.path) return; // the root moved on to another file while loading
-    const current = r.path === S.path;
+    const current = r.path === S.canvas.path;
     const list = order();
     const i = list.findIndex((x) => x.path === f.path);
     fill(main,
-      h('div.crumb', { text: `File ${i + 1} of ${list.length}${S.mode === 'outline' ? ', in outline order' : ', in path order'}` }),
-      current && S.find.open ? findBar() : null,
+      h('div.crumb', { text: `File ${i + 1} of ${list.length}${S.canvas.mode === 'outline' ? ', in outline order' : ', in path order'}` }),
+      current && S.view.find.open ? findBar() : null,
       fileBlock(v, f, { home: true }),
       h('div.crow', null,
         h('button.btn', { onclick: () => next(-1) }, 'Previous'),
         h('button.btn.pri', { onclick: () => void markFile(true) }, 'Mark viewed and continue'),
         h('button.btn', { onclick: () => next(1) }, 'Next'),
         h('span.muted', { style: { alignSelf: 'center' }, text: 'j and k move, v marks, h and l walk the trail' })));
-    if (current && scrollToFocus && S.focusKey) scrollToSegment(S.focusKey, false);
+    if (current && scrollToFocus && S.canvas.focusKey) scrollToSegment(S.canvas.focusKey, false);
   }
 
   function fileBlock(v: FileView, f: ChangedFile, opts: { home: boolean; around?: number }): HTMLElement {
@@ -804,14 +822,14 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       block.append(h('div.more', { text: f.binary ? 'Binary file.' : 'This file is too large to show.' }));
       return block;
     }
-    const rows: Row[] = S.expandAll.has(v.path) || opts.around ? allRows(v) : diffRows(v);
+    const rows: Row[] = S.view.expandAll.has(v.path) || opts.around ? allRows(v) : diffRows(v);
     const visible = opts.around ? windowAround(rows as LineRow[], opts.around) : rows;
     const blamed = !!f.oldBlob && !f.binary;
     const code = h(`div.code${oneSide ? '.one' : ''}${blamed ? '.blamed' : ''}`);
     const headed = new Set<string>();
     for (const row of visible) {
       if (row.kind === 'gap') {
-        code.append(h('button.gap', { onclick: () => { S.expandAll.add(v.path); void renderHome(false); } }, `Show ${row.count} unchanged lines`));
+        code.append(h('button.gap', { onclick: () => { S.view.expandAll.add(v.path); void renderHome(false); } }, `Show ${row.count} unchanged lines`));
         continue;
       }
       const seg = row.segmentKey ? segByKey.get(row.segmentKey) : undefined;
@@ -834,7 +852,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   function segHeader(s: Segment) {
     const state = viewedOf(s.key);
-    return h(`div.seg-h${s.key === S.focusKey ? '.cur' : ''}`, { data: { key: s.key } },
+    return h(`div.seg-h${s.key === S.canvas.focusKey ? '.cur' : ''}`, { data: { key: s.key } },
       unitKind(s) ? h('span.tag', { text: unitKind(s) }) : null,
       h('b', { text: unitName(s) }),
       h('span.mono.a', { text: `+${s.additions}` }), s.deletions ? h('span.mono.d', { text: `−${s.deletions}` }) : null,
@@ -871,7 +889,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function commentsAt(path: string, row: LineRow): Comment[] {
     const side = row.type === 'remove' ? 'old' : 'new';
     const line = side === 'old' ? row.oldLine : row.newLine;
-    return S.state.comments.filter((c) => c.anchor.path === path && c.anchor.side === side && (c.anchor.endLine ?? c.anchor.line) === line);
+    return S.data.state.comments.filter((c) => c.anchor.path === path && c.anchor.side === side && (c.anchor.endLine ?? c.anchor.line) === line);
   }
 
   function noteEl(c: Comment) {
@@ -893,7 +911,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         const body = ta.value.trim();
         if (!body) return void ta.focus();
         const c = await client.call('comment.upsert', { changeSetId: id(), anchor: { path, side, line }, body });
-        S.state = { ...S.state, comments: [...S.state.comments.filter((x) => x.id !== c.id), c] };
+        S.data.state = { ...S.data.state, comments: [...S.data.state.comments.filter((x) => x.id !== c.id), c] };
         box.replaceWith(noteEl(c));
         renderHead();
       } }, 'Add comment'),
@@ -904,43 +922,43 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   async function removeComment(commentId: string) {
     await client.call('comment.remove', { changeSetId: id(), id: commentId });
-    S.state = { ...S.state, comments: S.state.comments.filter((c) => c.id !== commentId) };
+    S.data.state = { ...S.data.state, comments: S.data.state.comments.filter((c) => c.id !== commentId) };
     renderHead();
     void renderHome(false);
   }
 
   // ------------------------------------------------------------------ find
   function findBar() {
-    const input = h('input', { type: 'text', value: S.find.q, placeholder: 'Find in this file', 'aria-label': 'Find in this file' });
-    const count = h('span.muted.fs', { text: S.find.hits.length ? `${S.find.at + 1} of ${S.find.hits.length}` : S.find.q ? 'No matches' : '' });
+    const input = h('input', { type: 'text', value: S.view.find.q, placeholder: 'Find in this file', 'aria-label': 'Find in this file' });
+    const count = h('span.muted.fs', { text: S.view.find.hits.length ? `${S.view.find.at + 1} of ${S.view.find.hits.length}` : S.view.find.q ? 'No matches' : '' });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); void findNext(input.value, e.shiftKey ? -1 : 1); }
-      if (e.key === 'Escape') { S.find.open = false; void renderHome(false); }
+      if (e.key === 'Escape') { S.view.find.open = false; void renderHome(false); }
     });
     queueMicrotask(() => input.focus());
     return h('div.find', null, input, count,
       h('button.btn.sm', { onclick: () => void findNext(input.value, -1) }, 'Previous'),
       h('button.btn.sm', { onclick: () => void findNext(input.value, 1) }, 'Next'),
-      h('button.x', { title: 'Close find', onclick: () => { S.find.open = false; void renderHome(false); } }, '×'));
+      h('button.x', { title: 'Close find', onclick: () => { S.view.find.open = false; void renderHome(false); } }, '×'));
   }
 
   function openFind() {
-    S.find.open = true;
+    S.view.find.open = true;
     void renderHome(false);
   }
 
   async function findNext(q: string, dir: number) {
-    const v = await view(S.path);
-    if (q !== S.find.q) {
-      S.find.q = q;
+    const v = await view(S.canvas.path);
+    if (q !== S.view.find.q) {
+      S.view.find.q = q;
       const needle = q.toLowerCase();
-      S.find.hits = needle ? allRows(v).flatMap((r, i) => (r.text.toLowerCase().includes(needle) ? [i] : [])) : [];
-      S.find.at = -1;
+      S.view.find.hits = needle ? allRows(v).flatMap((r, i) => (r.text.toLowerCase().includes(needle) ? [i] : [])) : [];
+      S.view.find.at = -1;
     }
-    if (!S.find.hits.length) return void renderHome(false);
-    S.find.at = (S.find.at + dir + S.find.hits.length) % S.find.hits.length;
-    const row = allRows(v)[S.find.hits[S.find.at]!]!;
-    S.expandAll.add(v.path);
+    if (!S.view.find.hits.length) return void renderHome(false);
+    S.view.find.at = (S.view.find.at + dir + S.view.find.hits.length) % S.view.find.hits.length;
+    const row = allRows(v)[S.view.find.hits[S.view.find.at]!]!;
+    S.view.expandAll.add(v.path);
     await renderHome(false);
     const sel = row.type === 'remove' ? `.ln[data-o="${row.oldLine}"].remove` : `.ln[data-n="${row.newLine}"]:not(.remove)`;
     const el = $(`.main .fb[data-path="${CSS.escape(v.path)}"] ${sel}`, home);
@@ -952,7 +970,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   // ------------------------------------------------------------------ marks
   async function mark(keys: string[], viewed: boolean) {
-    S.state = await client.call('review.mark', { changeSetId: id(), keys, viewed });
+    S.data.state = await client.call('review.mark', { changeSetId: id(), keys, viewed });
     refreshMarks();
   }
   function refreshMarks() {
@@ -970,7 +988,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     renderOutline();
   }
   async function markFile(advance: boolean) {
-    const keys = segsOf(S.path).map((s) => s.key);
+    const keys = segsOf(S.canvas.path).map((s) => s.key);
     if (keys.length) await mark(keys, true);
     if (advance) next(1);
   }
@@ -980,7 +998,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function savePosition() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      if (S.summary) void client.call('review.setPosition', { changeSetId: id(), position: { mode: S.mode === 'files' ? 'classic' : 'guided', path: S.path, ...(S.focusKey ? { key: S.focusKey } : {}) } }).catch(() => {});
+      if (S.data.summary) void client.call('review.setPosition', { changeSetId: id(), position: { mode: S.canvas.mode === 'files' ? 'classic' : 'guided', path: S.canvas.path, ...(S.canvas.focusKey ? { key: S.canvas.focusKey } : {}) } }).catch(() => {});
     }, 400);
   }
 
@@ -990,13 +1008,13 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    */
   function switchRoot(path: string): boolean {
     const to = rootOf(path);
-    if (!to || path === S.path) return false;
-    const from = rootOf(S.path);
-    if (from) Object.assign(from, { focusKey: S.focusKey, find: S.find });
-    S.path = path;
-    S.focusKey = to.focusKey;
-    S.find = to.find;
-    S.focus = 'home';
+    if (!to || path === S.canvas.path) return false;
+    const from = rootOf(S.canvas.path);
+    if (from) Object.assign(from, { focusKey: S.canvas.focusKey, find: S.view.find });
+    S.canvas.path = path;
+    S.canvas.focusKey = to.focusKey;
+    S.view.find = to.find;
+    S.canvas.focus = 'home';
     home = to.el;
     paintRootTags();
     renderOutline();
@@ -1012,21 +1030,21 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    */
   function goFile(path: string, opts: { key?: string; line?: number } = {}) {
     toggleMap(false);
-    const changed = path !== S.path;
+    const changed = path !== S.canvas.path;
     const reopened = changed && switchRoot(path);
     if (changed && !reopened) {
-      const cur = rootOf(S.path);
-      if (cur && !S.trails.get(homeKey()).length) cur.path = path;
+      const cur = rootOf(S.canvas.path);
+      if (cur && !S.canvas.trails.get(homeKey()).length) cur.path = path;
       else {
-        if (cur) Object.assign(cur, { focusKey: S.focusKey, find: S.find });
+        if (cur) Object.assign(cur, { focusKey: S.canvas.focusKey, find: S.view.find });
         home = makeRoot(path).el;
       }
-      S.path = path;
-      S.focusKey = '';
-      S.find = { open: S.find.open, q: '', hits: [], at: -1 };
+      S.canvas.path = path;
+      S.canvas.focusKey = '';
+      S.view.find = { open: S.view.find.open, q: '', hits: [], at: -1 };
     }
-    if (opts.key !== undefined) S.focusKey = opts.key;
-    S.focus = 'home';
+    if (opts.key !== undefined) S.canvas.focusKey = opts.key;
+    S.canvas.focus = 'home';
     renderOutline();
     renderTrips();
     // A file returned to keeps what it showed and where it was scrolled.
@@ -1038,7 +1056,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     });
     paintRootTags();
     setFocus('home', { quiet: true });
-    const box = S.boxes.get(boxKey('home'));
+    const box = S.view.boxes.get(boxKey('home'));
     if (box) setLane(box.lane);
     reveal('home', 'rest');
     const row = $(`.fr[data-file="${CSS.escape(path)}"]`, out);
@@ -1047,7 +1065,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   function focusSegment(key: string) {
-    S.focusKey = key;
+    S.canvas.focusKey = key;
     for (const el of $$('.dl', out)) el.classList.toggle('cur', el.dataset.key === key);
     scrollToSegment(key, true);
     savePosition();
@@ -1070,29 +1088,29 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   function next(d: number) {
     const list = order();
-    const i = list.findIndex((f) => f.path === S.path);
+    const i = list.findIndex((f) => f.path === S.canvas.path);
     const f = list[Math.max(0, Math.min(list.length - 1, i + d))];
-    if (f && f.path !== S.path) goFile(f.path);
+    if (f && f.path !== S.canvas.path) goFile(f.path);
   }
 
   function setMode(m: Mode) {
-    if (m === S.mode) return;
-    S.mode = m;
+    if (m === S.canvas.mode) return;
+    S.canvas.mode = m;
     renderHead();
     renderOutline();
     savePosition();
-    toast(`${m === 'outline' ? 'Outline' : 'Files'} view. Same place: ${base(S.path)}${S.focusKey ? `, ${S.focusKey.slice(S.focusKey.indexOf('#') + 1)}` : ''}.`);
+    toast(`${m === 'outline' ? 'Outline' : 'Files'} view. Same place: ${base(S.canvas.path)}${S.canvas.focusKey ? `, ${S.canvas.focusKey.slice(S.canvas.focusKey.indexOf('#') + 1)}` : ''}.`);
   }
 
   function toggleHistory() {
-    S.history = !S.history;
-    root.classList.toggle('hist', S.history);
+    S.view.history = !S.view.history;
+    root.classList.toggle('hist', S.view.history);
     renderHead();
-    if (S.history) for (const block of $$('.fb', root)) { const f = fileOf(block.dataset.path ?? ''); if (f) void decorate(block, f); }
+    if (S.view.history) for (const block of $$('.fb', root)) { const f = fileOf(block.dataset.path ?? ''); if (f) void decorate(block, f); }
   }
 
   function toggleScope() {
-    S.scope = S.scope === 'all' ? 'committed' : 'all';
+    S.view.scope = S.view.scope === 'all' ? 'committed' : 'all';
     void load();
   }
 
@@ -1113,10 +1131,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const vw = strip.clientWidth;
     const vh = Math.max(240, strip.clientHeight);
     const anchored = vw >= ANCHOR_AT;
-    const open = anchored ? S.outlineOpen : S.floatOpen;
+    const open = anchored ? S.view.outlineOpen : S.view.floatOpen;
     const ow = anchored ? OUTLINE_W : Math.min(320, Math.round(vw * 0.86));
-    S.inset = anchored && open ? ow : RAIL_W;
-    const avail = Math.max(0, vw - S.inset);
+    S.view.inset = anchored && open ? ow : RAIL_W;
+    const avail = Math.max(0, vw - S.view.inset);
     const cols = avail >= 2100 ? 3 : avail >= 1080 ? 2 : 1;
     // A column is a gutter and a pane. No pane fills the view: the pane before it keeps a tenth.
     const unit = Math.max(240, Math.floor(avail / cols));
@@ -1137,8 +1155,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     };
     const paths: SVGElement[] = [];
     let lanes = 0;
-    for (const r of S.roots) {
-      const placed = S.trails.place(keyOf(r.path));
+    for (const r of S.canvas.roots) {
+      const placed = S.canvas.trails.place(keyOf(r.path));
       const span = placed.get('home')!.span;
       const rootBox: Box = { x: GUT, y: lanes * step, w: widthOf(r.width), h: tall(span), lane: lanes, span };
       boxes.set(`root:${r.path}`, rootBox);
@@ -1146,7 +1164,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       // A line from each pane to the pane it was opened from, across the gutter on the pane's own lane.
       // A fork's line also runs down the gutter from the trip before it, so forks hang from one spine.
       const before = new Map<string, Box>();
-      for (const p of S.trails.get(keyOf(r.path))) {
+      for (const p of S.canvas.trails.get(keyOf(r.path))) {
         const a = (p.from === 'home' ? rootBox : boxes.get(p.from)) ?? rootBox;
         const at = placed.get(p.id) ?? { lane: 0, span: 1 };
         const b: Box = { x: a.x + a.w + GUT, y: (lanes + at.lane) * step, w: widthOf(p.width), h: tall(at.span), lane: lanes + at.lane, span: at.span };
@@ -1161,10 +1179,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       }
       lanes += span;
     }
-    S.boxes = boxes;
-    S.laneHeight = vh;
-    S.lanes = lanes;
-    S.lane = Math.min(S.lane, lanes - 1);
+    S.view.boxes = boxes;
+    S.view.laneHeight = vh;
+    S.view.lanes = lanes;
+    S.view.lane = Math.min(S.view.lane, lanes - 1);
     // With no side trip from your place yet, the hint stands where the first one will open.
     const homeBox = boxes.get(boxKey('home')) ?? { x: GUT, y: 0, w: widthOf(1), h: vh, lane: 0, span: 1 };
     const hint: Box = { x: homeBox.x + homeBox.w + GUT, y: homeBox.y, w: widthOf(1), h: vh, lane: homeBox.lane, span: 1 };
@@ -1179,16 +1197,16 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
     // The map shows the whole tree, centred, never larger than MAP_MAX so it always reads as zoomed out.
     const fit = right + GUT;
-    const scale = S.map ? Math.max(0.05, Math.min(MAP_MAX, (avail - 2 * MAP_PAD) / fit, (vh - 2 * MAP_PAD) / height)) : 1;
+    const scale = S.view.map ? Math.max(0.05, Math.min(MAP_MAX, (avail - 2 * MAP_PAD) / fit, (vh - 2 * MAP_PAD) / height)) : 1;
     root.style.setProperty('--scale', String(scale));
     const mapW = Math.max(avail, fit * scale + 2 * MAP_PAD);
     const mapH = Math.max(vh, height * scale + 2 * MAP_PAD);
     Object.assign(plane.style, {
       width: `${width}px`, height: `${height}px`,
-      left: S.map ? `${Math.round((mapW - fit * scale) / 2)}px` : '0', top: S.map ? `${Math.round((mapH - height * scale) / 2)}px` : '0',
-      transform: S.map ? `scale(${scale})` : '',
+      left: S.view.map ? `${Math.round((mapW - fit * scale) / 2)}px` : '0', top: S.view.map ? `${Math.round((mapH - height * scale) / 2)}px` : '0',
+      transform: S.view.map ? `scale(${scale})` : '',
     });
-    Object.assign(sizer.style, S.map ? { width: `${mapW}px`, height: `${mapH}px` } : { width: `${width}px`, height: `${height}px` });
+    Object.assign(sizer.style, S.view.map ? { width: `${mapW}px`, height: `${mapH}px` } : { width: `${width}px`, height: `${height}px` });
     paintForks();
     paintLinks();
     edges();
@@ -1202,52 +1220,52 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const paint = (el: HTMLElement | undefined, key: string, pid: string) => {
       const badge = el ? $('.forks', el) : null;
       if (!badge) return;
-      const n = S.trails.children(key, pid).length;
+      const n = S.canvas.trails.children(key, pid).length;
       badge.hidden = n < 2;
       badge.textContent = `${n} lines from here`;
     };
-    for (const r of S.roots) {
+    for (const r of S.canvas.roots) {
       paint(r.el, keyOf(r.path), 'home');
-      for (const p of S.trails.get(keyOf(r.path))) paint(paneEls.get(p.id), keyOf(r.path), p.id);
+      for (const p of S.canvas.trails.get(keyOf(r.path))) paint(paneEls.get(p.id), keyOf(r.path), p.id);
     }
   }
 
   /** Marks the lines that lead from your place to the focused pane. */
   function paintLinks() {
-    const on = new Set(S.trails.path(homeKey(), S.focus).map((p) => p.id));
+    const on = new Set(S.canvas.trails.path(homeKey(), S.canvas.focus).map((p) => p.id));
     for (const path of Array.from(links.children) as SVGElement[]) path.classList.toggle('on', on.has(path.dataset.to ?? ''));
   }
 
   /** Opens or folds the outline. Anchored, the choice is remembered; floating, it lasts until a file is picked. */
   function toggleOutline(open = strip.dataset.out !== 'open') {
     if (open === (strip.dataset.out === 'open')) return;
-    if (strip.dataset.side === 'floating') S.floatOpen = open;
+    if (strip.dataset.side === 'floating') S.view.floatOpen = open;
     else {
-      S.outlineOpen = open;
+      S.view.outlineOpen = open;
       writeOutlinePref(open);
     }
     layout();
     // Pane widths follow the outline: bring the focused pane back to rest.
-    reveal(S.focus, 'rest');
+    reveal(S.canvas.focus, 'rest');
   }
 
   /** The line of inquiry in view. The trail bar follows it. */
   function setLane(lane: number) {
-    if (lane === S.lane) return;
-    S.lane = lane;
+    if (lane === S.view.lane) return;
+    S.view.lane = lane;
     renderJourney();
   }
 
   function edges() {
     const x = strip.scrollLeft;
-    const vw = strip.clientWidth - S.inset;
+    const vw = strip.clientWidth - S.view.inset;
     strip.classList.toggle('scrolled', x > 0);
     for (const c of $$('.journey .chip', head)) {
-      const b = S.boxes.get(c.dataset.chip!);
+      const b = S.view.boxes.get(c.dataset.chip!);
       if (!b) continue;
       const seen = Math.min(b.x + b.w, x + vw) - Math.max(b.x, x);
-      c.classList.toggle('vis', S.map || seen > Math.min(b.w, vw) * 0.5);
-      c.classList.toggle('cur', c.dataset.chip === boxKey(S.focus));
+      c.classList.toggle('vis', S.view.map || seen > Math.min(b.w, vw) * 0.5);
+      c.classList.toggle('cur', c.dataset.chip === boxKey(S.canvas.focus));
     }
   }
 
@@ -1266,7 +1284,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    * Where the view rests on a pane: its right edge at the view's edge. That leaves the pane it was
    * opened from in view on its left: all of it where two fit, a tenth of it where one does.
    */
-  const restOf = (b: Box) => Math.max(0, b.x + b.w - (strip.clientWidth - S.inset));
+  const restOf = (b: Box) => Math.max(0, b.x + b.w - (strip.clientWidth - S.view.inset));
 
   /**
    * Brings a pane into view. A pane that spans the lane in view is already on it; otherwise the view
@@ -1274,12 +1292,12 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    * ('rest' moves it regardless). The outline is pinned and the map shows everything: both do nothing.
    */
   function reveal(pid: string, how: 'smooth' | 'jump' | 'rest' = 'smooth') {
-    const b = S.boxes.get(boxKey(pid));
-    if (!b || S.map) return;
-    const lane = covers(b, S.lane) ? S.lane : b.lane;
+    const b = S.view.boxes.get(boxKey(pid));
+    if (!b || S.view.map) return;
+    const lane = covers(b, S.view.lane) ? S.view.lane : b.lane;
     let x = strip.scrollLeft;
-    if (how === 'rest' || b.x < x || b.x + b.w > x + strip.clientWidth - S.inset) x = restOf(b);
-    const y = lane * (S.laneHeight + LANE_GAP);
+    if (how === 'rest' || b.x < x || b.x + b.w > x + strip.clientWidth - S.view.inset) x = restOf(b);
+    const y = lane * (S.view.laneHeight + LANE_GAP);
     setLane(lane);
     if (Math.abs(x - strip.scrollLeft) > 0.5 || Math.abs(y - strip.scrollTop) > 0.5) scrollCanvas(x, y, how === 'smooth');
   }
@@ -1287,12 +1305,12 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function setFocus(pid: string, opts: { quiet?: boolean } = {}) {
     // Moving to the outline opens it; moving away closes it when it floats over the panes.
     if (pid === 'out') toggleOutline(true);
-    else if (strip.dataset.side === 'floating' && S.floatOpen) toggleOutline(false);
+    else if (strip.dataset.side === 'floating' && S.view.floatOpen) toggleOutline(false);
     const el = paneEl(pid) ?? home;
-    S.focus = paneEl(pid) ? pid : 'home';
+    S.canvas.focus = paneEl(pid) ? pid : 'home';
     for (const p of $$('.pane.focus', strip)) p.classList.remove('focus');
     el.classList.add('focus');
-    if (!opts.quiet) reveal(S.focus);
+    if (!opts.quiet) reveal(S.canvas.focus);
     markOrigins();
     paintLinks();
     edges();
@@ -1300,7 +1318,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   function markOrigins() {
     for (const e of $$('.id.on, .loc.open', root)) e.classList.remove('on', 'open');
-    const p = S.trails.get(homeKey()).find((x) => x.id === S.focus);
+    const p = S.canvas.trails.get(homeKey()).find((x) => x.id === S.canvas.focus);
     const origin = p && paneEl(p.from);
     if (!p || !origin) return;
     if (p.target.kind === 'symbol') {
@@ -1317,8 +1335,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     // Side trips of every open file, each knowing its tree.
     treeOf.clear();
     const list: Pane[] = [];
-    for (const r of S.roots) {
-      for (const p of S.trails.get(keyOf(r.path))) {
+    for (const r of S.canvas.roots) {
+      for (const p of S.canvas.trails.get(keyOf(r.path))) {
         treeOf.set(p.id, r.path);
         list.push(p);
       }
@@ -1335,18 +1353,18 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       paneEls.set(p.id, el);
       plane.append(h('div.span', null, el));
     }
-    ghost.hidden = S.trails.get(homeKey()).length > 0;
+    ghost.hidden = S.canvas.trails.get(homeKey()).length > 0;
     ghost.firstElementChild!.replaceChildren(
       h('b', { text: 'Side trips open here. ' }),
       'Click any name in the code. Its definition and references open in a pane to the right, and each lookup from there carries the line on. Click a name in an earlier pane to start a new line of inquiry on its own lane below. Press m for a map of every line.');
-    if (!paneEl(S.focus)) S.focus = 'home';
+    if (!paneEl(S.canvas.focus)) S.canvas.focus = 'home';
     layout();
     renderJourney();
   }
 
   function openTrip(target: PaneTarget, originEl: HTMLElement | null, section?: Pane['section']) {
     const from = originEl?.dataset.pane && originEl.dataset.pane !== 'out' ? originEl.dataset.pane : 'home';
-    const { pane, existing } = S.trails.open(homeKey(), target, from, section);
+    const { pane, existing } = S.canvas.trails.open(homeKey(), target, from, section);
     renderTrips();
     const el = paneEl(pane.id)!;
     if (existing) {
@@ -1359,70 +1377,70 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   /** Closes a pane and everything opened from it: that line of inquiry, from there on. */
   function closeTrip(pid: string) {
-    const file = treeOf.get(pid) ?? S.path;
-    const origin = S.trails.close(keyOf(file), pid);
+    const file = treeOf.get(pid) ?? S.canvas.path;
+    const origin = S.canvas.trails.close(keyOf(file), pid);
     renderTrips();
     // Focus stays where it is when its pane is still there (a branch closed elsewhere, from the map).
     // When the focused pane went, focus goes to the pane the closed one was opened from.
-    const stays = S.focus === 'home' || S.focus === 'out' || S.trails.get(homeKey()).some((p) => p.id === S.focus);
-    setFocus(stays ? S.focus : origin, { quiet: stays });
+    const stays = S.canvas.focus === 'home' || S.canvas.focus === 'out' || S.canvas.trails.get(homeKey()).some((p) => p.id === S.canvas.focus);
+    setFocus(stays ? S.canvas.focus : origin, { quiet: stays });
   }
   /** Closes the side trips of the current file. Other files' trees stay; the map closes those. */
   function closeAll() {
-    S.trails.closeAll(homeKey());
+    S.canvas.trails.closeAll(homeKey());
     toggleMap(false);
     renderTrips();
     goHome();
   }
   function goHome() {
     setFocus('home', { quiet: true });
-    const lane = S.boxes.get(boxKey('home'))?.lane ?? 0;
+    const lane = S.view.boxes.get(boxKey('home'))?.lane ?? 0;
     setLane(lane);
-    scrollCanvas(0, lane * (S.laneHeight + LANE_GAP), true);
+    scrollCanvas(0, lane * (S.view.laneHeight + LANE_GAP), true);
   }
 
   /** On the map: marks a file's whole tree while its close button is hovered. A lone file stays. */
   function doomTree(path: string, on: boolean) {
-    if (S.roots.length > 1) rootOf(path)?.el.parentElement?.classList.toggle('doomed', on);
-    for (const p of S.trails.get(keyOf(path))) paneEls.get(p.id)?.parentElement?.classList.toggle('doomed', on);
+    if (S.canvas.roots.length > 1) rootOf(path)?.el.parentElement?.classList.toggle('doomed', on);
+    for (const p of S.canvas.trails.get(keyOf(path))) paneEls.get(p.id)?.parentElement?.classList.toggle('doomed', on);
   }
   /**
    * On the map: closes a file's tree, and the file with it when other files are open. Your place then
    * moves to the tree before it. The last file stays: it is your place.
    */
   function closeTree(path: string) {
-    const n = S.trails.get(keyOf(path)).length;
-    S.trails.closeAll(keyOf(path));
-    const i = S.roots.findIndex((r) => r.path === path);
-    if (S.roots.length > 1 && i >= 0) {
-      const [gone] = S.roots.splice(i, 1);
+    const n = S.canvas.trails.get(keyOf(path)).length;
+    S.canvas.trails.closeAll(keyOf(path));
+    const i = S.canvas.roots.findIndex((r) => r.path === path);
+    if (S.canvas.roots.length > 1 && i >= 0) {
+      const [gone] = S.canvas.roots.splice(i, 1);
       gone!.el.parentElement?.remove();
-      if (path === S.path) {
-        const to = S.roots[Math.max(0, i - 1)]!;
-        S.path = to.path;
-        S.focusKey = to.focusKey;
-        S.find = to.find;
+      if (path === S.canvas.path) {
+        const to = S.canvas.roots[Math.max(0, i - 1)]!;
+        S.canvas.path = to.path;
+        S.canvas.focusKey = to.focusKey;
+        S.view.find = to.find;
         home = to.el;
         savePosition();
         renderOutline();
       }
       toast(`Closed ${base(path)}${n ? ` and its ${n} side trip${n === 1 ? '' : 's'}` : ''}.`);
     } else toast(n ? `Closed ${n} side trip${n === 1 ? '' : 's'}. ${base(path)} stays: it is your place.` : `${base(path)} stays: it is your place.`);
-    S.focus = 'home';
+    S.canvas.focus = 'home';
     paintRootTags();
     renderTrips();
     setFocus('home', { quiet: true });
   }
 
   /** The map: the whole canvas scaled to fit. Clicking a pane there returns to it at full size. */
-  function toggleMap(on = !S.map) {
-    if (on === S.map) return;
-    S.map = on;
+  function toggleMap(on = !S.view.map) {
+    if (on === S.view.map) return;
+    S.view.map = on;
     root.classList.toggle('map', on);
     layout();
     renderJourney();
     if (on) strip.scrollTo({ left: 0, top: 0 });
-    else reveal(S.focus, 'rest');
+    else reveal(S.canvas.focus, 'rest');
   }
   function zoomTo(pid: string) {
     setFocus(pid, { quiet: true });
@@ -1431,21 +1449,21 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   /** On the map: marks the panes that closing this one would close, while its close button is hovered. */
   function doom(pid: string, on: boolean) {
-    for (const p of S.trails.subtree(treeKey(pid), pid)) paneEls.get(p.id)?.parentElement?.classList.toggle('doomed', on);
+    for (const p of S.canvas.trails.subtree(treeKey(pid), pid)) paneEls.get(p.id)?.parentElement?.classList.toggle('doomed', on);
   }
   /** On the map: closes a pane and everything opened from it, and says how much went. */
   function closeBranch(pid: string) {
-    const n = S.trails.subtree(treeKey(pid), pid).length;
+    const n = S.canvas.trails.subtree(treeKey(pid), pid).length;
     closeTrip(pid);
     toast(n === 1 ? 'Closed 1 pane.' : `Closed ${n} panes: that line of inquiry, from there on.`);
   }
 
   function cycleWidth(p: Pane | null) {
     if (p) {
-      const w = S.trails.widen(homeKey(), p.id);
+      const w = S.canvas.trails.widen(homeKey(), p.id);
       $('.pane-h .wbtn', paneEl(p.id)!)!.textContent = sizeName(w);
     } else {
-      const r = rootOf(S.path)!;
+      const r = rootOf(S.canvas.path)!;
       const i = SIZES.findIndex(([v]) => Math.abs(v - r.width) < 0.01);
       r.width = SIZES[(i + 1) % SIZES.length]![0];
       renderRootHead(r);
@@ -1458,12 +1476,12 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   /** h and l: back to the pane this one was opened from, and on to the pane opened from it on the lane in view. */
   function movePane(d: number) {
     if (d < 0) {
-      const pane = S.trails.get(homeKey()).find((p) => p.id === S.focus);
-      setFocus(S.focus === 'home' ? 'out' : pane?.from ?? 'home');
-    } else if (S.focus === 'out') setFocus('home');
+      const pane = S.canvas.trails.get(homeKey()).find((p) => p.id === S.canvas.focus);
+      setFocus(S.canvas.focus === 'home' ? 'out' : pane?.from ?? 'home');
+    } else if (S.canvas.focus === 'out') setFocus('home');
     else {
-      const kids = S.trails.children(homeKey(), S.focus);
-      const next = kids.find((k) => { const b = S.boxes.get(k.id); return !!b && covers(b, S.lane); }) ?? kids[0];
+      const kids = S.canvas.trails.children(homeKey(), S.canvas.focus);
+      const next = kids.find((k) => { const b = S.view.boxes.get(k.id); return !!b && covers(b, S.view.lane); }) ?? kids[0];
       if (next) setFocus(next.id);
     }
   }
@@ -1473,24 +1491,24 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    * nearest the focused one. A pane that spans both lanes keeps the focus, and only the view moves.
    */
   function moveLane(d: number) {
-    const lane = S.lane + d;
-    const cur = S.boxes.get(boxKey(S.focus)) ?? S.boxes.get(boxKey('home'))!;
+    const lane = S.view.lane + d;
+    const cur = S.view.boxes.get(boxKey(S.canvas.focus)) ?? S.view.boxes.get(boxKey('home'))!;
     let best: string | undefined;
-    for (const [key, b] of S.boxes) {
+    for (const [key, b] of S.view.boxes) {
       if (!covers(b, lane)) continue;
-      if (!best || Math.abs(b.x - cur.x) < Math.abs(S.boxes.get(best)!.x - cur.x)) best = key;
+      if (!best || Math.abs(b.x - cur.x) < Math.abs(S.view.boxes.get(best)!.x - cur.x)) best = key;
     }
     if (!best) return;
     // The lane may belong to another file's tree: your place moves there with the focus.
     const root = best.startsWith('root:') ? best.slice(5) : undefined;
-    switchRoot(root ?? treeOf.get(best) ?? S.path);
+    switchRoot(root ?? treeOf.get(best) ?? S.canvas.path);
     setLane(lane);
     setFocus(root === undefined ? best : 'home');
   }
 
   function tripPane(p: Pane): HTMLElement {
-    const file = treeOf.get(p.id) ?? S.path;
-    const fromPane = S.trails.get(keyOf(file)).find((x) => x.id === p.from);
+    const file = treeOf.get(p.id) ?? S.canvas.path;
+    const fromPane = S.canvas.trails.get(keyOf(file)).find((x) => x.id === p.from);
     const el = h('section.pane.trip', { data: { pane: p.id }, 'aria-label': `Side trip: ${label(p.target)}` });
     const body = h('div.body', null, h('div.empty', { text: 'Looking it up…' }));
     el.append(h('header.pane-h', null,
@@ -1550,7 +1568,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const began = Date.now();
     while (answer.status === 'pending') {
       // The pane was closed, or the review was reloaded: nobody is waiting for this any more.
-      if (S.summary?.id !== change || !body.isConnected) return;
+      if (S.data.summary?.id !== change || !body.isConnected) return;
       if (Date.now() - began > PRECISE_GIVE_UP_MS) {
         answer = { status: 'unavailable', note: `${answer.server ?? 'The language server'} is still reading the project. Look the name up again in a while.` };
         break;
@@ -1559,7 +1577,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       if (tag) tag.textContent = `asking ${answer.server ?? 'the language server'}${answer.note ? `: ${answer.note}` : ''}`;
       answer = await ask(20_000);
     }
-    if (S.summary?.id !== change) return;
+    if (S.data.summary?.id !== change) return;
     if (answer.status === 'ready' && answer.result) show(answer.result, { state: 'done' });
     else show(approx, { state: 'none', ...(answer.note ? { note: answer.note } : {}), ...(answer.own ? { own: answer.own } : {}) });
     void watchServers();
@@ -1660,16 +1678,16 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   function moveButton(path: string, line: number) {
     const f = fileOf(path);
     if (!f || f.disposition !== 'shown') return null;
-    const here = path === S.path;
+    const here = path === S.canvas.path;
     return h('button.btn.sm', { onclick: () => (here ? (setFocus('home'), flash(path, line)) : goFile(path, { line })) }, here ? 'Show it in my place' : 'Move my place to this file');
   }
 
   // ------------------------------------------------------------------ history of existing code
   function blameOf(path: string): Promise<FileBlame> {
-    let b = S.blames.get(path);
+    let b = S.data.blames.get(path);
     if (!b) {
-      S.blames.set(path, (b = client.call('history.blame', { changeSetId: id(), path })));
-      b.catch(() => S.blames.delete(path));
+      S.data.blames.set(path, (b = client.call('history.blame', { changeSetId: id(), path })));
+      b.catch(() => S.data.blames.delete(path));
     }
     return b;
   }
@@ -1679,7 +1697,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    * where the commit changes, and a note before each block of removed lines naming the PRs that wrote it.
    */
   async function decorate(block: HTMLElement, f: ChangedFile) {
-    if (!S.history || block.dataset.decorated) return;
+    if (!S.view.history || block.dataset.decorated) return;
     block.dataset.decorated = '1';
     let b: FileBlame;
     try {
@@ -1872,7 +1890,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   }
 
   async function openRules() {
-    const s = S.summary!;
+    const s = S.data.summary!;
     const { rules } = await client.call('rules.list', { dir: client.dir });
     const scopeName: Record<string, string> = { mine: 'Yours, this repository', shared: 'Shared (.gitattributes)', global: 'Yours, every repository', review: 'This review' };
     const table = h('table.rt', null, h('tr', null, h('th', { text: 'Pattern' }), h('th', { text: 'Says' }), h('th', { text: 'Where it lives' }), h('th')),
@@ -1889,7 +1907,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       await client.call('rules.add', { dir: client.dir, scope: scope.value as 'mine' | 'global', pattern: pattern.value.trim(), value: value.value as 'show' | 'skip' });
       closeSheet();
       await load();
-      toast(`Rule added. Skipped now: ${S.summary?.skipped.files ?? 0} files.`);
+      toast(`Rule added. Skipped now: ${S.data.summary?.skipped.files ?? 0} files.`);
     };
     openSheet('Rules for generated files',
       h('p', { text: 'Generated files are skipped unless a rule shows them. Rules are git attributes (review=show, review=skip, linguist-generated), so git matches the patterns and the same rules work anywhere.' }),
@@ -1906,13 +1924,13 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
 
   async function openComments() {
     const { markdown, comments } = await client.call('feedback.preview', { changeSetId: id() });
-    const all = [...S.state.comments].sort((a, b) => Number(a.sent) - Number(b.sent) || a.anchor.path.localeCompare(b.anchor.path) || a.anchor.line - b.anchor.line);
+    const all = [...S.data.state.comments].sort((a, b) => Number(a.sent) - Number(b.sent) || a.anchor.path.localeCompare(b.anchor.path) || a.anchor.line - b.anchor.line);
     let agents: AgentChoice[] = [];
     try { agents = await client.agents(); } catch { agents = []; }
     const pick = h('select', { 'aria-label': 'Agent to send to' }, agents.map((a) => h('option', { value: a.id, text: `${a.title} (${a.status})` })));
     const send = async () => {
       const n = await client.send(id(), pick.value);
-      S.state = await client.call('review.get', { changeSetId: id() });
+      S.data.state = await client.call('review.get', { changeSetId: id() });
       closeSheet();
       renderHead();
       void renderHome(false);
@@ -1926,7 +1944,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const answers = client.answers;
     if (answers) {
       // A command can ask for this review's answer: the comments not sent yet, or approval with none.
-      const state = S.answer ?? (await answers.state().catch(() => undefined));
+      const state = S.host.answer ?? (await answers.state().catch(() => undefined));
       const n = comments.length;
       const who = state?.who ?? 'A command';
       const them = who.charAt(0).toLowerCase() + who.slice(1);
@@ -1942,7 +1960,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
             return ended(n ? `Sent ${what}` : 'Approved with no comments', n ? `${who} has ${n === 1 ? 'it' : 'them'}, and this review is closed. Your marks are kept for the next one.` : `${who} has been told, and this review is closed.`);
           }
           // The review stays open: more can be read and written, and the next command that asks is shown.
-          S.state = await client.call('review.get', { changeSetId: id() });
+          S.data.state = await client.call('review.get', { changeSetId: id() });
           closeSheet();
           await watchAnswers();
           renderHead();
@@ -1974,7 +1992,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   let toastEl: HTMLElement | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   function toast(text: string) {
-    if (S.done) return;
+    if (S.view.done) return;
     toastEl?.remove();
     toastEl = h('div.toast', { role: 'status', text });
     root.append(toastEl);
@@ -1986,7 +2004,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     renderHead();
     renderOutline();
     renderTrips();
-    for (const r of S.roots) void renderHome(true, r);
+    for (const r of S.canvas.roots) void renderHome(true, r);
   }
 
   const onClick = (e: MouseEvent) => {
@@ -1998,7 +2016,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const ident = t.closest<HTMLElement>('.id');
     if (ident) {
       const pane = ident.closest<HTMLElement>('.pane');
-      const path = ident.closest<HTMLElement>('[data-path]')?.dataset.path ?? S.path;
+      const path = ident.closest<HTMLElement>('[data-path]')?.dataset.path ?? S.canvas.path;
       const row = ident.closest<HTMLElement>('.ln');
       // A removed line has only an old line number; every other line is read at head.
       const side = !row?.dataset.n && row?.dataset.o ? 'old' : 'new';
@@ -2011,13 +2029,13 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const t = e.target as HTMLElement;
     if (e.defaultPrevented || e.isComposing || t.matches('input,textarea,select')) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') return void (sheet ? closeSheet() : strip.dataset.side === 'floating' && S.floatOpen ? toggleOutline(false) : S.map ? toggleMap(false) : goHome());
+    if (e.key === 'Escape') return void (sheet ? closeSheet() : strip.dataset.side === 'floating' && S.view.floatOpen ? toggleOutline(false) : S.view.map ? toggleMap(false) : goHome());
     if (sheet) return;
-    const pane = S.trails.get(homeKey()).find((p) => p.id === S.focus) ?? null;
+    const pane = S.canvas.trails.get(homeKey()).find((p) => p.id === S.canvas.focus) ?? null;
     const act: Record<string, () => void> = {
       j: () => next(1), k: () => next(-1), h: () => movePane(-1), l: () => movePane(1),
       J: () => moveLane(1), K: () => moveLane(-1), m: () => toggleMap(), Enter: () => toggleMap(false),
-      v: () => void markFile(false), t: () => setMode(S.mode === 'outline' ? 'files' : 'outline'),
+      v: () => void markFile(false), t: () => setMode(S.canvas.mode === 'outline' ? 'files' : 'outline'),
       '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), x: () => (pane ? closeTrip(pane.id) : undefined), o: () => toggleOutline(),
     };
     const f = act[e.key];
@@ -2031,7 +2049,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const touched = pane && pane !== out && !t.closest('.shade-x');
     const file = touched ? pane.dataset.root ?? treeOf.get(pane.dataset.pane ?? '') : undefined;
     const switched = file !== undefined && switchRoot(file);
-    if (touched && pane.dataset.pane && (switched || pane.dataset.pane !== S.focus)) setFocus(pane.dataset.pane, { quiet: true });
+    if (touched && pane.dataset.pane && (switched || pane.dataset.pane !== S.canvas.focus)) setFocus(pane.dataset.pane, { quiet: true });
     if (!t.matches('input,textarea,select')) root.focus({ preventScroll: true });
   };
   root.addEventListener('click', onClick);
@@ -2048,7 +2066,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   strip.addEventListener('wheel', () => { lastWheel = performance.now(); goal = undefined; }, { passive: true });
   strip.addEventListener('touchstart', () => { goal = undefined; }, { passive: true });
   const snapNow = () => {
-    if (S.map) return;
+    if (S.view.map) return;
     if (goal) {
       const arrived = Math.abs(strip.scrollLeft - goal.x) <= 1 && Math.abs(strip.scrollTop - goal.y) <= 1;
       if (!arrived && performance.now() < goal.until) return;
@@ -2062,14 +2080,14 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     }
     const x = strip.scrollLeft;
     const y = strip.scrollTop;
-    const step = S.laneHeight + LANE_GAP;
-    const boxes = [...S.boxes.values()];
-    const lane = Math.max(0, Math.min(S.lanes - 1, Math.round(y / step)));
+    const step = S.view.laneHeight + LANE_GAP;
+    const boxes = [...S.view.boxes.values()];
+    const lane = Math.max(0, Math.min(S.view.lanes - 1, Math.round(y / step)));
     // Every pane that spans the lane is on it. The view rests with a pane's right edge at its own edge.
     const lefts = [...new Set(boxes.filter((b) => covers(b, lane)).map(restOf))].sort((a, b) => a - b);
     setLane(lane);
     const travel = x - rest.x;
-    const width = S.boxes.get(boxKey(S.focus))?.w || strip.clientWidth / 2;
+    const width = S.view.boxes.get(boxKey(S.canvas.focus))?.w || strip.clientWidth / 2;
     let tx = lefts.reduce((best, e) => (Math.abs(e - x) < Math.abs(best - x) ? e : best), lefts[0] ?? 0);
     if (Math.abs(travel) > 8 && Math.abs(travel) < width / 2) {
       tx = travel > 0 ? (lefts.find((e) => e >= x - 1) ?? lefts.at(-1) ?? 0) : ([...lefts].reverse().find((e) => e <= x + 1) ?? 0);
@@ -2082,7 +2100,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   // A new size moves every pane: lay out again, and keep the focused pane in view.
   const ro = new ResizeObserver(() => {
     layout();
-    reveal(S.focus, 'jump');
+    reveal(S.canvas.focus, 'jump');
   });
   ro.observe(root);
   ro.observe(strip);
