@@ -151,8 +151,9 @@ page stays up until Ctrl+C.
 ## Setting it up
 
 Each release on GitHub has one self-contained binary per platform (see `docs/releasing.md`). With
-mise, `mise use -g github:disintegrator/raven` puts the right one on your PATH; or download it from
-the release, make it executable and put it on your PATH as `raven`.
+mise, `mise use -g packslip:github.com/disintegrator/raven` puts the right one on your PATH,
+checked against the release's signed packslip; or download it from the release, make it executable
+and put it on your PATH as `raven`.
 
 From a checkout of this repository, with [Bun](https://bun.com) (`mise install` in the checkout
 gets the version it is built with): `bun <checkout>/packages/cli/src/bin.ts review`. To have that
