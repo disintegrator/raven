@@ -4,8 +4,10 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
-import { call, comment, raven, repository, review, scratch, until, world } from './world.ts';
+import { after, test } from 'node:test';
+import { call, comment, raven, repository, review, scratch, stopWorlds, until, world } from './world.ts';
+
+after(stopWorlds);
 
 test('the first command starts the background process, and the page stays after the answer', async () => {
   const w = await world();

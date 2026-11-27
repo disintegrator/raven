@@ -16,7 +16,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { fixture, type Fixture } from '../../core/test/fixture.ts';
 import { serve, type Served } from '../src/serve.ts';
 import { shareFile, viewerScript } from '../src/share.ts';
-import { call, comment, raven, review, world } from './world.ts';
+import { call, comment, raven, review, stopWorlds, world } from './world.ts';
 
 const CHROME = process.env.RAVEN_TEST_CHROME ?? '/usr/bin/google-chrome';
 const SHOTS = process.env.RAVEN_TEST_SHOTS;
@@ -34,6 +34,7 @@ after(async () => {
   await browser?.close();
   await Promise.all(servers.map((s) => s.close().catch(() => {})));
   await Promise.all(engines.map((e) => e.dispose()));
+  stopWorlds();
 });
 
 const settings = () => {

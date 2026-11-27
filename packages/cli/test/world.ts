@@ -6,7 +6,6 @@ import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fixture, type Fixture } from '../../core/test/fixture.ts';
 
@@ -44,10 +43,16 @@ export async function world(web = '', lsp = true): Promise<World> {
 }
 export const raven = (w: World, ...args: string[]) => spawnSync(process.execPath, [BIN, ...args], { env: w.env, encoding: 'utf8' });
 const commands: ChildProcess[] = [];
-after(() => {
-  for (const child of commands) if (child.exitCode === null) child.kill('SIGKILL');
-  for (const w of worlds) raven(w, 'background', 'stop');
-});
+/**
+ * Ends the commands and the background processes the tests have started. Each file that uses
+ * world() registers this with its own after(): Bun runs every test file in one process and loads this
+ * module once, so a hook registered here would belong to whichever file loaded it first and would run
+ * before the files after it had started anything.
+ */
+export function stopWorlds(): void {
+  for (const child of commands.splice(0)) if (child.exitCode === null) child.kill('SIGKILL');
+  for (const w of worlds.splice(0)) raven(w, 'background', 'stop');
+}
 
 export interface Run {
   child: ChildProcess;
