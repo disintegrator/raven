@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "description": "M0 spike (a): a Niri-style strip of CodeMirror 6 panes, standalone, no server",
+  "license": "MIT",
   "scripts": {
     "build": "node build.mjs",
     "measure": "node test/measure.mjs",

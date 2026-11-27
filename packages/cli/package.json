@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Drives the review engine from a terminal. The test harness and the proof that the core needs no host.",
+  "license": "MIT",
   "bin": {
     "raven": "./src/bin.ts"
   },

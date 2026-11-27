@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Headless review engine: change sets, rules for generated files, declarations, review state.",
+  "license": "MIT",
   "exports": {
     ".": "./src/index.ts"
   },

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Review UI. The headless model (rows, trail) is plain TypeScript; views are React on React Native primitives.",
+  "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
     "./dom": "./src/dom/index.ts"

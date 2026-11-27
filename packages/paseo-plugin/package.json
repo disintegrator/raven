@@ -26,6 +26,7 @@
     "zod": "^4.4.3"
   },
   "description": "Guided code review with code navigation, as a Paseo workspace panel.",
+  "license": "MIT",
   "dependencies": {
     "@raven/core": "*",
     "@raven/protocol": "*",

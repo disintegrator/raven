@@ -1,6 +1,7 @@
 {
   "name": "raven",
   "description": "Guided code review for large changes, with code navigation. A headless engine with hosts: a Paseo plugin and a command line.",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+ssh://git@github.com/disintegrator/raven.git"
