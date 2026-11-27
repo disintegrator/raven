@@ -6,9 +6,8 @@ it, and no host (Paseo or any other) owns it.
 | Where | When |
 |---|---|
 | `$RAVEN_CONFIG` | when set: any file, to try settings out |
-| `$XDG_CONFIG_HOME/raven/config.toml` | when `XDG_CONFIG_HOME` is set, on any system |
-| `~/.config/raven/config.toml` | otherwise, on Linux, macOS and other Unix systems |
-| `%APPDATA%\raven\config.toml` | otherwise, on Windows |
+| `$XDG_CONFIG_HOME/raven/config.toml` | when `XDG_CONFIG_HOME` is set |
+| `~/.config/raven/config.toml` | otherwise, on macOS too |
 
 With no file, the built-in settings are in use. The file is read again whenever it changes; running
 language servers stop and start again under the new settings. A mistake is reported (in the Lookups

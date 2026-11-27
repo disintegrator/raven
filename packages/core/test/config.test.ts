@@ -6,22 +6,27 @@ import { test } from 'node:test';
 import { parse } from 'smol-toml';
 import { BUILT_IN_SERVERS, defaultMemoryBytes, isTrusted, languageFor, loadSettings, parseBytes, parseDuration, serverFor, settingsFrom } from '../src/config/config.ts';
 import { configDir, configFile } from '../src/config/paths.ts';
+import { unsupported } from '../src/platform.ts';
 
 const read = (toml: string) => settingsFrom(parse(toml), '/x/config.toml');
 
 test('settings live in the XDG folder when it is set, else in ~/.config, on macOS too', () => {
   const home = '/home/ada';
-  assert.equal(configFile({ env: { XDG_CONFIG_HOME: '/cfg' }, platform: 'linux', home }), '/cfg/raven/config.toml');
-  assert.equal(configFile({ env: {}, platform: 'linux', home }), '/home/ada/.config/raven/config.toml');
-  assert.equal(configFile({ env: {}, platform: 'darwin', home: '/Users/ada' }), '/Users/ada/.config/raven/config.toml');
-  // XDG_CONFIG_HOME wins on every platform: it is the person saying where settings go.
-  assert.equal(configFile({ env: { XDG_CONFIG_HOME: '/Users/ada/settings' }, platform: 'darwin', home: '/Users/ada' }), '/Users/ada/settings/raven/config.toml');
-  assert.equal(configFile({ env: { XDG_CONFIG_HOME: 'D:\\settings', APPDATA: 'C:\\Users\\ada\\AppData\\Roaming' }, platform: 'win32', home: 'C:\\Users\\ada' }), 'D:\\settings\\raven\\config.toml');
-  assert.equal(configFile({ env: { APPDATA: 'C:\\Users\\ada\\AppData\\Roaming' }, platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Roaming\\raven\\config.toml');
-  assert.equal(configDir({ env: {}, platform: 'win32', home: 'C:\\Users\\ada' }), 'C:\\Users\\ada\\AppData\\Roaming\\raven');
+  assert.equal(configFile({ env: { XDG_CONFIG_HOME: '/cfg' }, home }), '/cfg/raven/config.toml');
+  assert.equal(configFile({ env: {}, home }), '/home/ada/.config/raven/config.toml');
+  // One rule for every system raven runs on: a home on macOS gets ~/.config too, not ~/Library.
+  assert.equal(configFile({ env: {}, home: '/Users/ada' }), '/Users/ada/.config/raven/config.toml');
+  assert.equal(configDir({ env: {}, home: '/Users/ada' }), '/Users/ada/.config/raven');
+  // XDG_CONFIG_HOME wins: it is the person saying where settings go.
+  assert.equal(configFile({ env: { XDG_CONFIG_HOME: '/Users/ada/settings' }, home: '/Users/ada' }), '/Users/ada/settings/raven/config.toml');
   // A relative XDG_CONFIG_HOME is invalid by the specification and is passed over.
-  assert.equal(configFile({ env: { XDG_CONFIG_HOME: 'cfg' }, platform: 'linux', home }), '/home/ada/.config/raven/config.toml');
-  assert.equal(configFile({ env: { RAVEN_CONFIG: '/tmp/try.toml', XDG_CONFIG_HOME: '/cfg' }, platform: 'linux', home }), '/tmp/try.toml');
+  assert.equal(configFile({ env: { XDG_CONFIG_HOME: 'cfg' }, home }), '/home/ada/.config/raven/config.toml');
+  assert.equal(configFile({ env: { RAVEN_CONFIG: '/tmp/try.toml', XDG_CONFIG_HOME: '/cfg' }, home }), '/tmp/try.toml');
+});
+
+test('raven says in one sentence that it does not run on Windows, and nothing of the kind elsewhere', () => {
+  assert.equal(unsupported('win32'), 'raven does not run on Windows. It is built for Linux and macOS.');
+  assert.deepEqual([unsupported('linux'), unsupported('darwin'), unsupported('freebsd'), unsupported()], [undefined, undefined, undefined, undefined]);
 });
 
 test('with no file, the built-in servers are in use', async () => {

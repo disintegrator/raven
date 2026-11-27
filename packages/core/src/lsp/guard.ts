@@ -11,9 +11,8 @@ export interface ProcessRow {
   rss: number;
 }
 
-/** The process table through ps, which Linux, macOS and the BSDs share. Empty where there is no ps (Windows). */
+/** The process table through ps, which Linux, macOS and the BSDs share. Empty when ps cannot be run. */
 export function processTable(): Promise<ProcessRow[]> {
-  if (process.platform === 'win32') return Promise.resolve([]);
   return new Promise((resolve) => {
     execFile('ps', ['-A', '-o', 'pid=,ppid=,rss='], { timeout: 5000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
       if (err) return resolve([]);

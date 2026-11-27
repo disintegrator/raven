@@ -18,3 +18,4 @@ export type { GhRun } from './history/github.ts';
 export { which } from './lsp/resolve.ts';
 export { isDefinition } from './nav/approx.ts';
 export { handlers, type Handlers } from './dispatch.ts';
+export { unsupported } from './platform.ts';

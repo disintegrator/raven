@@ -52,14 +52,11 @@ async function executable(path: string): Promise<boolean> {
  * The full path of a program on a PATH. Entries that are not full paths are passed over: a server
  * starts in the project folder, so "." on the PATH would let the repository supply the program.
  */
-export async function which(program: string, pathVar: string | undefined, platform: NodeJS.Platform = process.platform, pathExt?: string): Promise<string | undefined> {
-  const endings = platform === 'win32' ? ['', ...(pathExt ?? process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
+export async function which(program: string, pathVar: string | undefined): Promise<string | undefined> {
   for (const dir of (pathVar ?? '').split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue;
-    for (const ending of endings) {
-      const full = join(dir, program + ending);
-      if (await executable(full)) return full;
-    }
+    const full = join(dir, program);
+    if (await executable(full)) return full;
   }
   return undefined;
 }

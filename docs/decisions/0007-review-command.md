@@ -49,7 +49,7 @@ command, the person reviews in a browser, the command prints what they said?
    can reach it, and the page still needs its key. When Tailscale will not publish, the review opens
    on this machine alone and the command says why.
 7. **A browser is opened only where there is one**: `$BROWSER` (which a remote editor terminal sets
-   to open on the person's own machine), macOS, Windows, or Linux with a display. Elsewhere the
+   to open on the person's own machine), macOS, or Linux with a display. Elsewhere the
    printed link is the way in.
 8. **The change is read ahead.** The server opens the change and starts its language servers as
    soon as it starts, so the page and the first lookup do not wait on them.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // raven: drives the review engine from a terminal. Every command takes --json for scripts and tests.
 import { parseArgs } from 'node:util';
-import { formatBytes, loadSettings, ReviewEngine, tildePath } from '@raven/core';
+import { formatBytes, loadSettings, ReviewEngine, tildePath, unsupported } from '@raven/core';
 import { version } from './build-info.ts';
 import type { ChangedFile, ChangeSetSummary, DecidedBy, LspStatus, NavLoc, NavResult, PreciseAnswer, Segment } from '@raven/protocol';
 
@@ -195,6 +195,9 @@ async function main() {
   const [command = 'summary', ...rest] = positionals;
   if (values.help) return void process.stdout.write(HELP);
   if (values.version) return void process.stdout.write(`raven ${version}\n`);
+  // Said at the door, by every command, rather than by whatever fails first inside.
+  const problem = unsupported();
+  if (problem) throw new Error(problem);
   const engine = new ReviewEngine();
   try {
     const target = { dir: values.dir!, ...(values.base ? { base: values.base, baseReason: 'the base given with --base' } : {}), ...(values.head ? { head: values.head } : {}) };

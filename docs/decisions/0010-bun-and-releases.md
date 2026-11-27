@@ -24,8 +24,32 @@ Status: accepted, 2026-11-27.
 
 ## Not done
 
-- **Windows** binaries are built, not run. The background process listens on a Unix socket.
-- **Signing.** macOS will quarantine a downloaded binary (`xattr -d com.apple.quarantine raven`),
-  and Windows SmartScreen will warn.
+- **Signing.** macOS will quarantine a downloaded binary (`xattr -d com.apple.quarantine raven`).
 - **A CHANGELOG.md in the repository.** The notes are the release's body; keeping a file too would
   mean the workflow pushing a commit to `main`.
+
+## Windows is not supported (2026-11-27)
+
+The first cut of this built two Windows binaries. They had never been run, and `raven review` could
+not have worked in them: its background process listens on a Unix socket (0008). Making it work
+came to the three steps at the end of this section. The reviewer chose to drop Windows instead.
+
+- **No Windows binary is built.** The targets are Linux (x64, arm64) and macOS (Apple silicon).
+- **What was written for Windows is removed**: the settings folder under `%APPDATA%`, finding
+  programs by their Windows endings, opening a browser through `cmd`, and the branches around
+  process groups. None of it had been run.
+- **raven says so at the door.** On Windows the command line, and the engine under any host, answer
+  with one sentence, "raven does not run on Windows. It is built for Linux and macOS.", instead of
+  failing somewhere inside.
+
+Should it be wanted later, this is what it takes:
+
+1. A way in for commands that needs no Unix socket. A loopback TCP port with the same line-based
+   protocol is the smaller risk: Bun's named pipes on Windows were still getting fixes in 1.4.x, a
+   pipe can be read by everyone on the machine by default, and a TCP path can be run by the tests
+   on Linux. A port has no folder to lock, so the port and two secrets go in a file in the person's
+   state folder: a command presents one, the process answers with the other, and a start lock keeps
+   two commands from starting two processes.
+2. The pieces removed above, written again and this time run.
+3. A Windows job in CI that runs the type check and the tests. Expect it to find more than the
+   socket: paths and process handling were written for Unix throughout.

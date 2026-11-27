@@ -22,9 +22,9 @@ review owns them?
    the first that is installed and answers the first message is used.
 3. **Settings are the tool's own**, under its name, `raven`: `$XDG_CONFIG_HOME/raven/config.toml`
    wherever `XDG_CONFIG_HOME` is set, else `~/.config/raven`, on macOS too (where command-line
-   tools keep settings there, not in `~/Library`), and `%APPDATA%\raven` on Windows. `RAVEN_CONFIG`
-   names another file; `RAVEN_LSP=off` turns servers off for one run. The file is read again when it
-   changes. A mistake in it is reported and leaves that one setting at its built-in value.
+   tools keep settings there, not in `~/Library`). `RAVEN_CONFIG` names another file;
+   `RAVEN_LSP=off` turns servers off for one run. The file is read again when it changes. A mistake
+   in it is reported and leaves that one setting at its built-in value.
    Reference: `docs/settings.md`.
 4. **A lookup is answered twice.** `nav.lookup` answers at once from a text search, as before.
    `nav.precise` asks the server and says `ready`, `pending` or `unavailable`. A call waits at most
@@ -113,4 +113,5 @@ The 12 GiB default of 0003 left gopls on gram one gigabyte from being stopped, h
   `[languages]` in the settings adds endings.
 - Build tags and other platforms' files are whatever the server makes of them by default.
 - Servers are not installed for the person.
-- Nothing here was run on Windows. The memory budget is not enforced there (it reads `ps`).
+- Windows is not supported (0010). What was written for it here, a settings folder under
+  `%APPDATA%` and finding programs by their Windows endings, was never run and is removed.

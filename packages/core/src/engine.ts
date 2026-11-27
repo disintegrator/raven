@@ -24,6 +24,7 @@ import type { Session } from './lsp/session.ts';
 import { TrustStore } from './lsp/trust.ts';
 import { approxLookup, type LookupContext } from './nav/approx.ts';
 import { assemblePrecise } from './nav/precise.ts';
+import { unsupported } from './platform.ts';
 import { makeSnapshot } from './snapshot.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
 import { projectIndex, type ProjectIndex } from './nav/project.ts';
@@ -166,6 +167,9 @@ export class ReviewEngine {
   }
 
   async open(target: ChangeTarget): Promise<ChangeSetSummary> {
+    // Every host comes through here first: a system raven does not run on is told so by all of them.
+    const problem = unsupported();
+    if (problem) throw new Error(problem);
     const repo = await openRepo(target.dir);
     const worktree = target.head === 'WORKTREE';
     const head = target.head ?? 'HEAD';

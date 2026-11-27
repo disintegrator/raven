@@ -98,7 +98,7 @@ export class Session {
       cwd: init.folder,
       env: init.env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
+      detached: true,
     });
     this.pid = this.child.pid;
     this.child.on('error', (err) => this.end(`${basename(init.command.bin)} could not be started: ${err.message}`));
@@ -316,7 +316,7 @@ export class Session {
     if (this.exited || this.pid === undefined) return;
     try {
       // A negative id reaches the whole process group.
-      process.kill(process.platform === 'win32' ? this.pid : -this.pid, signal);
+      process.kill(-this.pid, signal);
     } catch {
       try {
         this.child.kill(signal);

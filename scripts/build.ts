@@ -14,8 +14,6 @@ const TARGETS = {
   'linux-x64': 'bun-linux-x64',
   'linux-arm64': 'bun-linux-arm64',
   'darwin-arm64': 'bun-darwin-arm64',
-  'windows-x64': 'bun-windows-x64',
-  'windows-arm64': 'bun-windows-arm64',
 } as const satisfies Record<string, Bun.Build.CompileTarget>;
 type Target = keyof typeof TARGETS;
 
@@ -47,7 +45,7 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 const sums: string[] = [];
 for (const name of targets) {
-  const outfile = join(out, `raven-${name}${name.startsWith('windows') ? '.exe' : ''}`);
+  const outfile = join(out, `raven-${name}`);
   const result = await Bun.build({
     entrypoints: [join(root, 'packages/cli/src/bin.ts')],
     compile: { target: TARGETS[name], outfile },

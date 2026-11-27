@@ -9,7 +9,6 @@ export function opener(env: Record<string, string | undefined> = process.env, pl
   if (env.BROWSER === 'none') return undefined;
   if (env.BROWSER) return env.BROWSER.split(' ').filter(Boolean);
   if (platform === 'darwin') return ['open'];
-  if (platform === 'win32') return ['cmd', '/c', 'start', ''];
   return env.DISPLAY || env.WAYLAND_DISPLAY ? ['xdg-open'] : undefined;
 }
 

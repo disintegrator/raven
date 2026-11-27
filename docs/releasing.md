@@ -21,8 +21,6 @@ The repository is run with [Bun](https://bun.com). `mise.toml` pins Bun and the 
 | `raven-linux-x64` | Linux, x86-64 |
 | `raven-linux-arm64` | Linux, arm64 |
 | `raven-darwin-arm64` | macOS, Apple silicon |
-| `raven-windows-x64.exe` | Windows, x86-64 |
-| `raven-windows-arm64.exe` | Windows, arm64 |
 
 `SHA256SUMS` beside them holds their checksums. Each binary carries the browser scripts already
 built (the review page and the viewer inside a shared file), so it needs no Bun, no Node and no
@@ -30,8 +28,8 @@ source files. `raven --version` prints its release; run from source it prints `d
 
 `bun run build --target linux-arm64` builds one platform; `--version` sets the release it reports.
 
-Windows binaries are built but not run: the background process that `raven review` talks to listens
-on a Unix socket (0008), so on Windows only the commands without it work.
+Windows is not supported, and no binary is built for it (decision 0010). Run there, raven says so
+and stops.
 
 ## CI
 
@@ -56,7 +54,7 @@ Run the **Release** workflow from the Actions tab on `main`, choosing patch, min
 1. audits the workflows with zizmor;
 2. works out the next version from the newest `vX.Y.Z` tag (the first release is `v0.0.1`,
    `v0.1.0` or `v1.0.0`) — `scripts/next-version.sh`;
-3. builds the five binaries and checks that the Linux one reports that version;
+3. builds the three binaries and checks that the Linux one reports that version;
 4. tags the commit, has [communique](https://github.com/jdx/communique) write the release notes from
    the commits and pull requests since the last tag (`communique.toml` sets its model and context),
    and publishes the GitHub release with the notes and the binaries.

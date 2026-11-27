@@ -61,5 +61,6 @@ address. What keeps the page, and the servers, between commands?
 - **Pages do not survive the process.** When it ends, or is stopped, its pages and their addresses
   go; the next command gets a new page. Marks and comments are kept, as always.
 - **No page that lists the open reviews.** `raven background` lists them in the terminal.
-- **Windows.** The socket is a Unix one.
+- **Windows.** Not supported (0010). The socket is a Unix one; what another way in would take is
+  written there.
 - As in 0007: pull requests by address, an install step, and saying who on the tailnet may use a page.
