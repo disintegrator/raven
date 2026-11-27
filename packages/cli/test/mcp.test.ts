@@ -1,16 +1,19 @@
 // `raven mcp`: the tools an agent's host is offered, through a client of the same SDK. Most tests run
 // the server in this process, joined to the client by a pair of in-memory transports, against a
-// background process of their own; the last one starts the command and speaks to it over its
-// standard input and output, as a host does.
+// background process of their own; the last ones start the command and speak to it over its
+// standard input and output, as a host does. That is also where a wait that runs as a task is
+// tried on the wire; tasks.test.ts tries the waits themselves.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { Client, CLIENT_CAPABILITIES_META_KEY, InMemoryTransport, StreamableHTTPClientTransport, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { GONE } from '../src/ask.ts';
 import { createServer, DEFAULT_WAIT_SECONDS } from '../src/mcp.ts';
+import { TASKS_EXTENSION } from '../src/tasks.ts';
 import { call, raven, repository, stopWorlds, until, world, type World } from './world.ts';
 
 const BIN = fileURLToPath(new URL('../src/bin.ts', import.meta.url));
@@ -77,6 +80,8 @@ test('the server says what it is for, and offers two tools that say how they go 
   assert.equal(client.getServerVersion()?.name, 'raven');
   assert.match(client.getInstructions() ?? '', /^raven shows a person a review of the changes in a checkout, in their browser.*\n1\. Call open_review.*\n2\. Call wait_for_review.*\n.*Never open the link or answer the review yourself\.\nThe skill "raven" that this server offers \(the resource skill:\/\/raven\/SKILL\.md\) says the rest:/s);
 
+  assert.match(client.getInstructions() ?? '', /\n2\. Call wait_for_review .* call it again\. On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again\.\n/);
+
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
   const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
@@ -84,7 +89,8 @@ test('the server says what it is for, and offers two tools that say how they go 
   assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
   assert.deepEqual((opens.inputSchema as { required?: string[] }).required ?? [], [], 'a call with nothing means the folder the server was started in');
   assert.deepEqual(opens.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
-  assert.ok(new RegExp(`It waits up to timeout_seconds \\(default ${DEFAULT_WAIT_SECONDS}\\)\\. When nobody has answered by then, decision is "none"`).test(waits.description ?? ''), waits.description);
+  assert.ok(new RegExp(`On any other host it waits up to timeout_seconds \\(default ${DEFAULT_WAIT_SECONDS}\\)\\. When nobody has answered by then, decision is "none"`).test(waits.description ?? ''), waits.description);
+  assert.match(waits.description ?? '', /On a host that runs tools as tasks, the call comes back at once with a task, and the host brings you the answer when the user gives it: do not call again/);
   assert.deepEqual((waits.inputSchema as { required?: string[] }).required, ['review_id']);
   assert.deepEqual(waits.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
   for (const tool of tools) assert.ok(tool.title && tool.outputSchema, `${tool.name} has a title and says what it returns`);
@@ -267,7 +273,7 @@ test('a review that is gone, and a call that is not one, are said as the tool\'s
   const { opened } = await open(client, { base: 'base' });
   const unknown = await client.callTool({ name: 'wait_for_review', arguments: { review_id: `${opened.review_id}x` } });
   assert.equal(unknown.isError, true);
-  assert.match(textOf(unknown), /^That review is not open any more: the background process has ended or closed it since\./);
+  assert.equal(textOf(unknown), GONE, 'in the words of the tools: it says what to call');
   // A call without what it needs is refused before it reaches raven.
   const empty = await client.callTool({ name: 'wait_for_review', arguments: {} });
   assert.equal(empty.isError, true);
@@ -295,7 +301,7 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
     const offered = new SkillsClient(client);
     assert.equal((await offered.read((await offered.list()).skills[0]!)).text, skillInRepo());
     // --wait is the wait of a call that does not say: two minutes here.
-    assert.match(tools[1]!.description ?? '', /It waits up to timeout_seconds \(default 120\)\./);
+    assert.match(tools[1]!.description ?? '', /On any other host it waits up to timeout_seconds \(default 120\)\./);
     // The folder the command was started in is the checkout it means.
     const { opened } = await open(client, { base: 'base' });
     assert.equal(opened.title, 'feature');
@@ -318,6 +324,149 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
   } finally {
     await client.close().catch(() => {});
   }
+});
+
+/**
+ * A host that takes tasks, on the 2026-07-28 revision, with the command as its server. The SDK's
+ * client does the talking it knows (the opening, the tools); a task for an answer is something it
+ * refuses, so those calls go past it, raw, carrying what its own requests carry plus the word that
+ * this host takes tasks.
+ */
+async function taskHost(w: World, cwd: string, ...args: string[]) {
+  const inner = new StdioClientTransport({ command: process.execPath, args: [BIN, 'mcp', ...args], env: w.env, cwd, stderr: 'pipe' });
+  const takers = new Map<string, (message: Record<string, unknown>) => void>();
+  let envelope: Record<string, unknown> | undefined;
+  const outer: Transport = {
+    start: () => inner.start(),
+    close: () => inner.close(),
+    send: (message) => {
+      const meta = (message as { params?: { _meta?: Record<string, unknown> } }).params?._meta;
+      if (meta?.[CLIENT_CAPABILITIES_META_KEY]) envelope ??= meta;
+      return inner.send(message);
+    },
+  };
+  inner.onmessage = (message) => {
+    const id = (message as { id?: unknown }).id;
+    const taker = typeof id === 'string' ? takers.get(id) : undefined;
+    if (!taker) return outer.onmessage?.(message);
+    takers.delete(id as string);
+    taker(message as unknown as Record<string, unknown>);
+  };
+  inner.onclose = () => outer.onclose?.();
+  inner.onerror = (err) => outer.onerror?.(err);
+  const client = new Client({ name: 'raven-test-host', version: '1.0.0' }, { versionNegotiation: { mode: { pin: MODERN } } });
+  await client.connect(outer);
+  clients.push(client);
+  await client.listTools();
+  assert.ok(envelope, 'a request of the client carried what every request of this revision carries');
+  let n = 0;
+  /** One request past the client: resolves with the whole answer, its result or its error. */
+  const raw = (method: string, params: Record<string, unknown>, tasks = true) => new Promise<{ result?: Record<string, unknown>; error?: { code: number; message: string; data?: unknown } }>((resolve) => {
+    const id = `raw-${++n}`;
+    takers.set(id, resolve as (message: Record<string, unknown>) => void);
+    const declared = { ...(envelope![CLIENT_CAPABILITIES_META_KEY] as object), ...(tasks ? { extensions: { [TASKS_EXTENSION]: {} } } : {}) };
+    void inner.send({ jsonrpc: '2.0', id, method, params: { ...params, _meta: { ...envelope, [CLIENT_CAPABILITIES_META_KEY]: declared } } } as JSONRPCMessage);
+  });
+  return { client, raw };
+}
+
+test('to a host that takes tasks the wait is a task: answered at once, asked about, and done when the reviewer answers', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const { client, raw } = await taskHost(w, repo.dir);
+  // The server says it speaks tasks, beside skills.
+  assert.deepEqual(Object.keys(client.getServerCapabilities()?.extensions ?? {}).sort(), ['io.modelcontextprotocol/skills', TASKS_EXTENSION]);
+  assert.deepEqual(client.getServerCapabilities()?.extensions?.[TASKS_EXTENSION], {});
+
+  // Opening is a call like any other: the link has to come back with it.
+  const { opened } = await open(client, { base: 'base', title: 'Count twice' });
+  const at = pageAt(opened.link);
+  // Waiting, asked by a host that takes tasks, comes back at once: a task, and nothing of an answer yet.
+  const started = (await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: opened.review_id } })).result!;
+  const taskId = String(started.taskId);
+  assert.deepEqual(
+    [started.resultType, started.status, started.statusMessage, started.ttlMs, started.pollIntervalMs, started.content, started.result],
+    ['task', 'working', `Waiting for the review of "Count twice" to be answered at ${opened.link}`, null, 1000, undefined, undefined],
+  );
+  assert.match(taskId, new RegExp(`^${opened.review_id}\\.[\\w-]{12}$`));
+  assert.ok(!Number.isNaN(Date.parse(String(started.createdAt))) && !Number.isNaN(Date.parse(String(started.lastUpdatedAt))));
+  assert.deepEqual(await state(at), { waiting: true, who: 'An agent' });
+  // The host asks how it stands: still waiting.
+  const waitingStill = (await raw('tasks/get', { taskId })).result!;
+  assert.deepEqual([waitingStill.resultType, waitingStill.taskId, waitingStill.status, waitingStill.result], ['complete', taskId, 'working', undefined]);
+  // A wait asks its host for nothing: an answer to nothing is taken, and changes nothing.
+  assert.deepEqual((await raw('tasks/update', { taskId, inputResponses: {} })).result?.resultType, 'complete');
+
+  // The reviewer answers; the host's next question finds the task done, with the tool's own result in it.
+  const change = await write(at, 'Why two calls?');
+  const sending = call(at, '/api/send', { changeSetId: change });
+  let done: Record<string, unknown> = {};
+  assert.ok(await until(async () => (done = (await raw('tasks/get', { taskId })).result!).status === 'completed'));
+  const result = done.result as { resultType: string; content: Array<{ type: string; text: string }>; structuredContent: Answered; isError?: boolean };
+  // As a call would have returned it on this revision, where every result says what kind it is.
+  assert.deepEqual([done.resultType, done.statusMessage, result.resultType], ['complete', 'The wait is over.', 'complete']);
+  assert.match(result.content[0]!.text, /^Review comments on the working tree \(against base\): 1 comment in 1 file\.\n\n## a\.go\n\n- line 5, in Two:\n/);
+  assert.deepEqual([result.structuredContent.decision, result.structuredContent.comments, result.structuredContent.link, result.isError], ['commented', [{ path: 'a.go', line: 5, side: 'new', body: 'Why two calls?', quote: 'func Two() int { return One() + One() }' }], opened.link, undefined]);
+  assert.equal(result.structuredContent.message, result.content[0]!.text);
+  // The page heard that its answer arrived, and the comment counts as sent.
+  assert.equal((await sending).json.delivered, true);
+  assert.deepEqual(((await call(at, '/api/rpc/review.get', { changeSetId: change })).json as { comments: Array<{ sent: boolean }> }).comments.map((c) => c.sent), [true]);
+
+  // A wait that is cancelled says so, and where the review still is.
+  const second = String((await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: opened.review_id } })).result!.taskId);
+  assert.notEqual(second, taskId, 'each wait is a task of its own');
+  assert.deepEqual((await raw('tasks/cancel', { taskId: second })).result?.resultType, 'complete');
+  const cancelled = (await raw('tasks/get', { taskId: second })).result!;
+  assert.deepEqual([cancelled.status, cancelled.statusMessage], ['cancelled', `Stopped waiting. The review stays open at ${opened.link}, and an answer given there is kept for the next call.`]);
+  assert.ok(await until(async () => (await state(at)).waiting === false));
+
+  // A call can still ask for an end: the task is then over with "nobody has answered yet".
+  const brief = String((await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: opened.review_id, timeout_seconds: 1 } })).result!.taskId);
+  assert.ok(await until(async () => (done = (await raw('tasks/get', { taskId: brief })).result!).status === 'completed'));
+  assert.equal((done.result as { structuredContent: Answered }).structuredContent.decision, 'none');
+
+  // What is no task: a review that is not open is the tool's own failure, said at once; a task nobody knows is an error of the protocol.
+  const noReview = (await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: 'never-opened' } })).result!;
+  assert.deepEqual([noReview.resultType, noReview.isError, noReview.content], ['complete', true, [{ type: 'text', text: GONE }]]);
+  const unknown = await raw('tasks/get', { taskId: 'never-opened.abcdefgh' });
+  assert.deepEqual([unknown.result, unknown.error?.code, unknown.error?.message], [undefined, -32602, 'There is no task of that id here.']);
+  assert.equal((await raw('tasks/cancel', { taskId: 'nothing' })).error?.code, -32602);
+  assert.equal((await raw('tasks/update', { taskId: 'nothing', inputResponses: {} })).error?.code, -32602);
+  // Tasks are spoken of only with a host that takes them: any other is told what it would have to say.
+  for (const [method, params] of [['tasks/get', { taskId }], ['tasks/cancel', { taskId }], ['tasks/update', { taskId, inputResponses: {} }]] as const) {
+    const refused = await raw(method, params, false);
+    assert.deepEqual([refused.result, refused.error?.code, refused.error?.data], [undefined, -32021, { requiredCapabilities: { extensions: { [TASKS_EXTENSION]: {} } } }], method);
+  }
+
+  // Only a call that says its host takes tasks is answered with one. The same host, not saying so, gets a call that waits.
+  const plain = (await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: opened.review_id, timeout_seconds: 0 } }, false)).result!;
+  assert.deepEqual([plain.resultType, (plain.structuredContent as Answered).decision, plain.taskId], ['complete', 'none', undefined]);
+  assert.equal((await wait(client, opened.review_id, 0)).answered.decision, 'none');
+  // Opening never becomes a task, whoever asks.
+  const reopened = (await raw('tools/call', { name: 'open_review', arguments: { base: 'base' } })).result!;
+  assert.deepEqual([reopened.resultType, (reopened.structuredContent as Opened).review_id, reopened.taskId], ['complete', opened.review_id, undefined]);
+
+  // The host goes away with a wait still on: the page hears that nobody waits.
+  await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: opened.review_id } });
+  assert.ok(await until(async () => (await state(at)).waiting === true));
+  await client.close();
+  assert.ok(await until(async () => (await state(at)).waiting === false));
+});
+
+test('raven mcp --no-tasks has every host wait in the call, and says nothing of tasks', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const { client, raw } = await taskHost(w, repo.dir, '--no-tasks');
+  assert.deepEqual(Object.keys(client.getServerCapabilities()?.extensions ?? {}), ['io.modelcontextprotocol/skills']);
+  const { tools } = await client.listTools();
+  assert.doesNotMatch(`${client.getInstructions()} ${JSON.stringify(tools)}`, /task/i, 'an agent is told of no task it will never see');
+  assert.ok(new RegExp(`or approval with no comments\\. It waits up to timeout_seconds \\(default ${DEFAULT_WAIT_SECONDS}\\)\\.`).test(tools[1]!.description ?? ''), tools[1]!.description);
+  const { opened } = await open(client, { base: 'base' });
+  // A host that says it takes tasks is answered with a call that waits all the same.
+  const plain = (await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: opened.review_id, timeout_seconds: 0 } })).result!;
+  assert.deepEqual([plain.resultType, (plain.structuredContent as Answered).decision, plain.taskId], ['complete', 'none', undefined]);
+  // And there is no task to ask about: the server does not know the question.
+  assert.equal((await raw('tasks/get', { taskId: `${opened.review_id}.abcdefgh` })).error?.code, -32601);
 });
 
 test('raven mcp refuses a wait that is not a number of minutes', async () => {

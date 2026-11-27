@@ -38,15 +38,22 @@ branch.
 2. Give the user the `link` it returns, on a line of its own, exactly as returned, and say that the
    review is waiting for them there. The link carries the key of the page, so a shortened or retyped
    one opens nothing.
-3. Call `wait_for_review` with the `review_id`. When `decision` is `none`, nobody has answered yet:
-   call it again.
+3. Call `wait_for_review` with the `review_id`. A person takes minutes, sometimes hours, and what
+   comes back depends on how your host carries a wait that long:
 
-A person takes minutes, sometimes hours. Waiting is the job at this point, so keep calling for as
-long as the user wants the review. A wait is short unless you ask for longer, because many hosts
-give up on a tool call after a minute. If yours lets a call run long, pass a larger
-`timeout_seconds` and wait in one call; if a call then fails with your host's own time limit, go
-back to short waits. Nothing is lost either way: an answer given while nobody waits is kept for the
-next call.
+   - **The call comes back at once, as a task.** Your host runs the wait in the background and
+     brings you the answer when the user gives it. Do not call again. Go on only with work that
+     does not depend on the review; when there is none, say that you are waiting for their review
+     and end your turn. The answer starts the next one.
+   - **The call itself waits.** It returns the answer, or `decision` is `none`: nobody has answered
+     yet, so call it again. Waiting is the job at this point; keep calling for as long as the user
+     wants the review.
+
+A call that waits is short unless you ask for longer, because many hosts give up on a tool call
+after a minute. If yours lets a call run long, pass a larger `timeout_seconds` and wait in one
+call; if a call then fails with your host's own time limit, go back to short waits. Nothing is lost
+either way, and nothing is lost when a wait is stopped: an answer given while nobody waits is kept
+for the next call.
 
 ### With the command
 

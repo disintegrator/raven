@@ -34,9 +34,13 @@ Commands
                              browser, with no repository and no server, and its reader can comment.
                              Saved where you are, or in Downloads when you are inside the repository
   import <file> [DIRECTORY]  Take the comments a reader wrote in a shared file into your review
-  mcp [--wait <minutes>]     Serve raven to an agent's host over the Model Context Protocol, on standard
+  mcp [--wait <minutes>] [--no-tasks]
+                             Serve raven to an agent's host over the Model Context Protocol, on standard
                              input and output: tools that open a review and wait for its answer, and
-                             the skill that says how to drive raven (skills/raven in the repository)
+                             the skill that says how to drive raven (skills/raven in the repository).
+                             The wait runs in the background where the host takes tasks, and is a call
+                             that waits anywhere else: --wait says how long such a call waits, and
+                             --no-tasks has every host wait in the call
   serve [--port 4173]        Open the review in a browser and keep it open, with nobody waiting on it
   nav <path>:<line>[:<col>] <name>
                              Look a name up where it is written: by text search at once, then by the
@@ -62,12 +66,13 @@ Options
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  // --no-tailscale, --no-open and --no-pr turn off what the settings or the machine would turn on.
+  // --no-tailscale, --no-open, --no-pr and --no-tasks turn off what the settings, the machine or the host would turn on.
   allowNegative: true,
   options: {
     tailscale: { type: 'boolean' },
     open: { type: 'boolean' },
     pr: { type: 'boolean' },
+    tasks: { type: 'boolean' },
     background: { type: 'boolean' },
     out: { type: 'string' },
     wait: { type: 'string' },
@@ -313,7 +318,7 @@ async function main() {
         const { runMcp } = await import('./mcp.ts');
         const minutes = values.wait === undefined ? undefined : Number(values.wait);
         if (minutes !== undefined && !(minutes > 0)) throw new Error('--wait takes a number of minutes: how long a tool waits for a review\'s answer when a call does not say.');
-        return await runMcp(minutes === undefined ? {} : { waitSeconds: Math.round(minutes * 60) });
+        return await runMcp({ ...(minutes === undefined ? {} : { waitSeconds: Math.round(minutes * 60) }), ...(values.tasks === false ? { asTasks: false } : {}) });
       }
       case 'background': {
         const [action = 'status'] = rest;

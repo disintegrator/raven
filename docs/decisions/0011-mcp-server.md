@@ -32,7 +32,7 @@ does raven offer them?
    and to call again, which every host can deal with; a call the host gives up on is an error.
    `raven mcp --wait <minutes>` sets a longer wait for a host that lets a call run long, an agent
    can ask for one in a call, and a waiting call tells a host that asked for progress that it still
-   waits.
+   waits. To a host that takes tasks, the wait has since become a task instead: 0013.
 6. **Nothing is lost when a call ends early.** The wait is one connection to the background
    process. When the time runs out, the host cancels the call, or the host goes away, the
    connection ends: the process knows nobody waits, and an answer given later is kept for the next
@@ -63,7 +63,8 @@ does raven offer them?
   waits, and nothing written beside the protocol.
 - Once with the compiled binary: the tools are listed and answer.
 
-Not tried: a host other than the SDK's client. Claude Code was not pointed at it from here.
+Not tried at the time: a host other than the SDK's client. Claude Code has been pointed at it
+since: 0013.
 
 ## Not built
 

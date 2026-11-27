@@ -36,11 +36,14 @@ in your hands before anybody waits on it. A review goes like this:
 
 1. The agent calls `open_review` for the checkout it worked in. It gets the link and a `review_id`,
    and gives you the link. On a machine with a browser, the page also opens there.
-2. The agent calls `wait_for_review` with the `review_id`. While the call waits, the page says "An
-   agent is waiting for your answer".
-3. You review, and press **Answer**. The call returns your comments as Markdown (each with its file,
+2. The agent calls `wait_for_review` with the `review_id`. For as long as it waits, the page says
+   "An agent is waiting for your answer".
+3. You review, and press **Answer**. The agent has your comments as Markdown (each with its file,
    its line and the code it is about), or that you approved with none.
-4. When a call ends before you answer, its result says so, and the agent calls again.
+
+How the agent waits depends on its host. Where the host takes tasks, the wait runs in the
+background and the host brings the agent your answer: "A wait that runs as a task". Anywhere else
+the call itself waits, a while at a time: "How long a call waits".
 
 `open_review` takes the folder (default: the one the host started the server in), and optionally
 `base`, `head` and `title`, as `raven review` does. Asked again for the same checkout, it returns
@@ -71,12 +74,77 @@ in this repository, and it reaches an agent in two ways:
 The skill serves an agent that has only the command as well, so it is worth installing where
 `raven mcp` is not used at all.
 
+## A wait that runs as a task
+
+You may take an hour to answer. A tool call that hangs for an hour holds the agent's turn, and many
+hosts give up on it long before. The
+[MCP Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview) is the protocol's
+way out: the server answers the call at once with a task, the host asks from then on how the task
+stands, and brings the agent the result when there is one.
+
+`wait_for_review` is answered that way whenever the call says that its host takes tasks. There is
+nothing to set up on raven's side, and one server serves both kinds of host: a call that does not
+say so waits, as the next section describes. With a host that takes tasks, a review goes like
+this:
+
+1. The agent calls `open_review` and gives you the link. That stays a plain call: a task gives an
+   agent nothing until it is done, and the link must not wait.
+2. The agent calls `wait_for_review`. The call returns at once and the agent's turn is free: it can
+   go on with work that does not hang on your review, or stop. The page says "An agent is waiting
+   for your answer" all the while.
+3. You answer. The host asks once a second, has your answer with its next question, and gives it
+   to the agent, starting the agent's turn when it was idle.
+
+What else holds:
+
+- **The wait has no end of its own.** It ends with your answer, when you or the agent stop it, or
+  with the host. A call can still give it one with `timeout_seconds`: the task is then done,
+  saying that nobody has answered yet.
+- **Stopping it loses nothing.** The review stays open, and an answer you give later is kept for
+  the next call.
+- **Your comments count as sent when the host has them**: with its next question, a second or so
+  after you press the button. A host that has stopped asking leaves your answer where it is safe:
+  the page says that nobody took it, and the task hands it over when the host asks again.
+- **A wait outlives its server.** A task's id carries the id of its review. When a host comes back
+  to a task through a new `raven mcp` process (a session resumed after a restart), the wait is
+  taken up again for as long as the review is open, and an answer you gave meanwhile is there at
+  once.
+- **It can be turned off.** `raven mcp --no-tasks` says nothing of tasks, and every host's call
+  waits.
+
+### In Claude Code
+
+Claude Code takes tasks from version 2.1.304 (2.1.331 in VS Code and the desktop app), from a
+server that speaks protocol revision 2026-07-28. It asks for that revision, and `raven mcp` speaks
+it.
+
+- **In a terminal session** nothing has to be set. The wait is listed under `/tasks`, with the
+  address of the review; select it there and press `x` to stop it, or ask Claude to.
+- **In a session that a program runs** (the Agent SDK, or `claude -p` with `--input-format
+  stream-json`, which is how Paseo starts its agents), a call becomes a task only with
+  `CLAUDE_AUTO_BACKGROUND_TASKS=1` in the session's environment. Without it Claude Code does not
+  say that it takes a task for the call, and the call waits. A one-shot `claude -p "<prompt>"`
+  never gets tasks.
+- **Your answer reaches the agent as a notification** that a background task is done, not as the
+  result of its call, and Claude Code marks every such notification as not a message from you. In
+  the runs made here, agents that had been told to wait for your approval took the review's
+  approval as that. An agent may also ask you to confirm it.
+- **Quitting ends `raven mcp`**, and the page then says that nobody waits. `claude --resume`
+  asks about the task again.
+- **In a subagent**, the call waits for the answer.
+
+When a wait does not become a task where it should: Claude Code can go up to seven days without
+asking a server again that it once found on the older revision (`MCP_PROTOCOL_NEGOTIATION=auto`
+has it ask), and `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1` keeps the wait in the call.
+[Its documentation](https://code.claude.com/docs/en/mcp) has the rest. What was tried with Claude
+Code here, and what was not, is in decision 0013.
+
 ## How long a call waits
 
-`wait_for_review` waits 50 seconds unless told otherwise. That is short on purpose: the SDK's own
-client gives up on a call after 60 seconds unless its host says otherwise, and several hosts keep
-that. A wait that ends says "nobody has answered yet: call again", which every host can deal with; a
-call the host gives up on is an error.
+Where the host does not take tasks, the call itself waits: 50 seconds unless told otherwise. That
+is short on purpose: the SDK's own client gives up on a call after 60 seconds unless its host says
+otherwise, and several hosts keep that. A wait that ends says "nobody has answered yet: call
+again", which every host can deal with; a call the host gives up on is an error.
 
 Nothing is lost when a call ends, whatever ends it. The page stays open, and an answer you give
 while nobody waits is kept for the next call, as it is for the next command.
@@ -87,10 +155,10 @@ Where a host lets a call run long, one call can wait for you instead of many:
 claude mcp add raven -- raven mcp --wait 120       # calls wait two hours unless they say otherwise
 ```
 
-Claude Code's command line lets a tool call run for a long time (its limit is the
-`MCP_TOOL_TIMEOUT` setting), so a long wait suits it. An agent can also say how long in each call
-(`timeout_seconds`, up to 12 hours). To a host that asks to hear of progress, a waiting call says
-every quarter minute that it still waits.
+Claude Code lets a tool call run for a long time (its limit is the `MCP_TOOL_TIMEOUT` setting), so
+a long wait suits those of its sessions that get no tasks. An agent can also say how long in each
+call (`timeout_seconds`, up to 12 hours). To a host that asks to hear of progress, a waiting call
+says every quarter minute that it still waits.
 
 ## What it shares with `raven review`
 
@@ -100,7 +168,7 @@ The server holds no review itself. It asks the background process that the comma
 - a review opened by a tool is the page the command gives for that checkout, at the same address,
   published over your tailnet under the same setting;
 - language servers stay loaded between reviews, whoever asked for them;
-- your comments count as sent only when a call has them;
+- your comments count as sent only when a call has them, or the host of a task;
 - `raven background` lists the reviews agents opened along with the rest.
 
 ## What keeps the answer yours

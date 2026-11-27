@@ -4,53 +4,66 @@
 // result reaches the agent only when the tool ends: the link has to be in the person's hands before
 // anybody waits on it.
 //
-// The server holds no review itself. Like the command, it asks the background process (daemon.ts),
-// which serves the pages and keeps the language servers. So a review opened by a tool is the page
-// `raven review` gives for that checkout, and an answer given while nobody waits is kept for the
-// next call.
+// The wait is the long part, and it takes the shape its host can carry. To a host that takes tasks
+// (the MCP Tasks extension, tasks.ts) it is a task: the call returns at once, the agent's turn is
+// free, and the host brings the answer when the reviewer gives it. To any other host it is a call
+// that waits a while and says to ask again.
+//
+// The server holds no review itself. Like the command, it asks the background process (daemon.ts,
+// through ask.ts), which serves the pages and keeps the language servers. So a review opened by a
+// tool is the page `raven review` gives for that checkout, and an answer given while nobody waits
+// is kept for the next call.
 //
 // Beside the tools it offers a skill: the words that teach an agent to drive raven (skill.ts), for
 // hosts that take skills over MCP. A host that does not is given the same file another way.
 //
 // Standard output is the protocol's own channel: nothing here, and nothing this starts, writes to it.
 import { resolve as resolvePath } from 'node:path';
-import { McpServer } from '@modelcontextprotocol/server';
+import { CLIENT_CAPABILITIES_META_KEY, McpServer, MissingRequiredClientCapabilityError, ProtocolError, ProtocolErrorCode, type JSONRPCMessage, type ServerContext } from '@modelcontextprotocol/server';
 import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
-import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
-import { connect, ensure, hear, say, type Event, type Request } from './background.ts';
+import { answerOf, pageFor, type Answer, type Page } from './ask.ts';
 import { version } from './build-info.ts';
 import { openInBrowser } from './open.ts';
 import { SKILL_NAME, skillText } from './skill.ts';
+import { TASKS_EXTENSION, waitTasks, type TaskState, type ToolResult, type WaitTasks } from './tasks.ts';
 
 export interface McpOptions {
   /** The environment the background process is found and started in. */
   env?: Record<string, string | undefined>;
   /** The folder a call means when it names none: where the server was started. */
   cwd?: string;
-  /** How long wait_for_review waits when a call does not say, in seconds. */
+  /** How long wait_for_review waits when a call does not say, in seconds, for a host that does not take tasks. */
   waitSeconds?: number;
   /** How often a waiting call tells its caller that it still waits, in milliseconds. */
   tickMs?: number;
+  /**
+   * Whether a wait is answered with a task where the host takes one. Default: yes. With false, the
+   * server says nothing of tasks, and every wait is a call that waits.
+   */
+  asTasks?: boolean;
+  /**
+   * The waits that run as tasks. A host asks about a task in calls of their own, so the waits must
+   * outlive the server that started them where a server is made for each request; left out, this
+   * server keeps its own.
+   */
+  tasks?: WaitTasks;
 }
 
 /**
- * How long wait_for_review waits unless told otherwise. Several hosts give up on a tool call after 60
- * seconds, so the wait ends before that, with a result that says to ask again. A host that lets a
- * call run long is given a longer wait with `raven mcp --wait`.
+ * How long wait_for_review waits unless told otherwise, for a host that does not take tasks. Several
+ * hosts give up on a tool call after 60 seconds, so the wait ends before that, with a result that
+ * says to ask again. A host that lets a call run long is given a longer wait with `raven mcp --wait`.
  */
 export const DEFAULT_WAIT_SECONDS = 50;
 /** No call waits longer than this, whatever it asks for. */
 const MAX_WAIT_SECONDS = 12 * 3600;
-/** A call that asks for no wait at all still gives an answer that is ready the time to arrive. */
-const GRACE_MS = 500;
-/** Who waits, as the page says it: "An agent is waiting for your answer". */
-const WHO = 'An agent';
 
-const INSTRUCTIONS = [
+const instructions = (asTasks: boolean) => [
   'raven shows a person a review of the changes in a checkout, in their browser: the diff against its base, with code navigation, where they mark what they have read and comment on lines. Use it to ask the user to review your work.',
   '1. Call open_review for the checkout. Give the user the link it returns.',
-  '2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.',
+  `2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${asTasks ? ' On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again.' : ''}`,
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
   // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
   `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
@@ -71,87 +84,10 @@ export function skills(): Promise<SkillCatalog> {
   }));
 }
 
-type Page = Extract<Event, { event: 'session' }>;
-type Answer = Extract<Event, { event: 'answer' }>;
-
-const GONE = 'That review is not open any more: the background process has ended or closed it since. Call open_review again; the reviewer\'s marks and comments are kept.';
 const fmt = (n: number) => n.toLocaleString('en-US');
 const text = (value: string) => ({ type: 'text' as const, text: value });
 /** A failure the agent should read: what went wrong, as the tool's result. */
-const failed = (err: unknown) => ({ content: [text(err instanceof Error ? err.message : String(err))], isError: true });
-
-/** Where the page of a checkout's review is. Starts the background process when it is not running; waits for nothing. */
-async function pageFor(request: Extract<Request, { op: 'review' }>, env: Record<string, string | undefined>): Promise<{ page: Page; older: boolean }> {
-  const { socket, older } = await ensure(env);
-  try {
-    return await new Promise((resolve, reject) => {
-      hear<Event>(socket, (message) => {
-        if (message === undefined) return reject(new Error('The background process ended before it said where the review is. Call open_review again.'));
-        if (message.event === 'error') return reject(new Error(message.message));
-        if (message.event === 'session') resolve({ page: message, older });
-      });
-      say(socket, request);
-    });
-  } finally {
-    socket.destroy();
-  }
-}
-
-interface Waiting {
-  /** How long to wait, in milliseconds. */
-  ms: number;
-  /** Aborted when the caller stops waiting: it cancelled the call, or went away. */
-  signal: AbortSignal;
-  env: Record<string, string | undefined>;
-  tickMs: number;
-  /** Called every tickMs while waiting, with the seconds waited so far. */
-  tick?: (seconds: number, page: Page) => void;
-}
-
-/**
- * Waits on an open review until it is answered, the time runs out, or the caller stops waiting. With
- * no answer, nothing is lost: the connection ends, the background process knows nobody waits, and an
- * answer given later is kept for the next call.
- */
-async function answerOf(id: string, how: Waiting): Promise<{ page?: Page; answer?: Answer }> {
-  const socket = await connect(how.env);
-  if (!socket) throw new Error(GONE);
-  let timer: NodeJS.Timeout | undefined;
-  let ticker: NodeJS.Timeout | undefined;
-  let stop = () => {};
-  try {
-    return await new Promise((resolve, reject) => {
-      let page: Page | undefined;
-      const started = Date.now();
-      stop = () => resolve(page ? { page } : {});
-      if (how.signal.aborted) return stop();
-      how.signal.addEventListener('abort', stop, { once: true });
-      hear<Event>(socket, (message) => {
-        if (message === undefined) return reject(new Error(page ? 'The background process ended before the review was answered. Call open_review again; the reviewer\'s marks and comments are kept.' : GONE));
-        if (message.event === 'error') return reject(new Error(message.message));
-        if (message.event === 'session') {
-          page = message;
-          timer = setTimeout(stop, Math.max(how.ms, GRACE_MS));
-          const { tick } = how;
-          if (tick) ticker = setInterval(() => tick(Math.round((Date.now() - started) / 1000), message), how.tickMs);
-          return;
-        }
-        if (message.event === 'answer') {
-          // Only now are the comments marked as sent: this server has them, and hands them on.
-          say(socket, { op: 'ack' });
-          resolve({ ...(page ? { page } : {}), answer: message });
-        }
-      });
-      say(socket, { op: 'wait', id, who: WHO });
-    });
-  } finally {
-    clearTimeout(timer);
-    clearInterval(ticker);
-    how.signal.removeEventListener('abort', stop);
-    // Ended after what was written to it has gone out (the word that the answer arrived).
-    socket.end();
-  }
-}
+const failed = (err: unknown): ToolResult => ({ content: [text(err instanceof Error ? err.message : String(err))], isError: true });
 
 const Opened = z.object({
   review_id: z.string().describe('Names this review. Give it to wait_for_review.'),
@@ -185,31 +121,64 @@ const Answered = z.object({
   link: z.string().optional().describe('Where the review is, for as long as it is open.'),
 });
 
+const OpenInput = z.object({
+  directory: z.string().optional().describe('The repository or worktree to review, as an absolute path. Default: the folder this server was started in.'),
+  base: z.string().optional().describe('Review against this branch or commit. Default: the base of the branch\'s pull request, else the default branch.'),
+  head: z.string().optional().describe('Review this commit instead of the working tree. Default: the working tree, uncommitted work included.'),
+  title: z.string().optional().describe('A name for the review, shown on its page. Default: the pull request\'s title, else the branch.'),
+});
+
+/** The result of a wait that got its answer. */
+function answered(page: Page | undefined, answer: Answer): ToolResult {
+  const link = page ? { link: page.tailnet ?? page.url } : {};
+  if (answer.decision === 'approved') {
+    const message = 'The reviewer approved this change with no comments.';
+    return { content: [text(message)], structuredContent: { decision: 'approved', message, comments: [], ...link } };
+  }
+  const message = answer.markdown.trimEnd();
+  return {
+    content: [text(message)],
+    structuredContent: {
+      decision: 'commented', message, ...link,
+      comments: answer.comments.map((c) => ({
+        path: c.anchor.path, line: c.anchor.line, ...(c.anchor.endLine ? { end_line: c.anchor.endLine } : {}), side: c.anchor.side, body: c.body, quote: c.quote,
+        // The reviewer's own carry their name too; it is worth saying only for somebody else's.
+        ...(c.origin && c.author ? { author: c.author } : {}),
+      })),
+    },
+  };
+}
+
+/** The result of a wait that ended with nobody having answered. */
+function unanswered(page: Page | undefined): ToolResult {
+  const message = `Nobody has answered the review${page ? ` of "${page.title}"` : ''} yet. It is still open${page ? ` at ${page.tailnet ?? page.url}` : ''}. Call wait_for_review again to keep waiting: an answer given meanwhile is kept.`;
+  return { content: [text(message)], structuredContent: { decision: 'none', message, comments: [], ...(page ? { link: page.tailnet ?? page.url } : {}) } };
+}
+
+/** Does the request come from a host that takes a task for an answer? It says so on each request that has to do with one. */
+function takesTasks(ctx: ServerContext): boolean {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+  const declared = envelope?.[CLIENT_CAPABILITIES_META_KEY] as { extensions?: Record<string, unknown> } | undefined;
+  return declared?.extensions?.[TASKS_EXTENSION] !== undefined;
+}
+
 /** The server: raven's tools, answered through the background process, and its skill. One is made for each connection. */
 export async function createServer(options: McpOptions = {}): Promise<McpServer> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const waitSeconds = Math.min(options.waitSeconds ?? DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS);
   const tickMs = options.tickMs ?? 15_000;
-  const server = new McpServer({ name: 'raven', title: 'Raven', version }, { instructions: INSTRUCTIONS });
+  const asTasks = options.asTasks ?? true;
+  const tasks = options.tasks ?? waitTasks({ env, answered, unanswered, failed });
+  const server = new McpServer({ name: 'raven', title: 'Raven', version }, { instructions: instructions(asTasks) });
   (await skills()).attach(server);
 
-  server.registerTool('open_review', {
-    title: 'Open a review',
-    description: [
-      'Opens the review of a checkout for the user and returns the link to its page. The page shows the change against its base (uncommitted work included), with code navigation; the user marks what they have read and comments on lines.',
-      'Give the user the link, then call wait_for_review with the review_id to wait for their answer. Do not open the link or answer the review yourself.',
-      'Asking again for the same checkout returns the same page, with the user\'s marks and comments as they left them.',
-    ].join(' '),
-    inputSchema: z.object({
-      directory: z.string().optional().describe('The repository or worktree to review, as an absolute path. Default: the folder this server was started in.'),
-      base: z.string().optional().describe('Review against this branch or commit. Default: the base of the branch\'s pull request, else the default branch.'),
-      head: z.string().optional().describe('Review this commit instead of the working tree. Default: the working tree, uncommitted work included.'),
-      title: z.string().optional().describe('A name for the review, shown on its page. Default: the pull request\'s title, else the branch.'),
-    }),
-    outputSchema: Opened,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ directory, base, head, title }) => {
+  const WaitInput = z.object({
+    review_id: z.string().describe('The review_id that open_review returned.'),
+    timeout_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe(`How long to wait for an answer, in seconds. Default: ${waitSeconds}${asTasks ? ' for a call that waits; no limit for a wait that runs as a task' : ''}. A person may take long: where the host lets a tool call run that long, wait minutes or hours in one call.`),
+  });
+
+  const openReview = async ({ directory, base, head, title }: z.infer<typeof OpenInput>): Promise<ToolResult> => {
     try {
       const { page, older } = await pageFor({
         op: 'review', dir: resolvePath(cwd, directory ?? '.'), wait: false,
@@ -245,22 +214,23 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     } catch (err) {
       return failed(err);
     }
-  });
+  };
 
-  server.registerTool('wait_for_review', {
-    title: 'Wait for the review\'s answer',
-    description: [
-      'Waits for the user\'s answer to a review that open_review opened, and returns it: their comments as Markdown (each with its file, line and the code it is about), or approval with no comments.',
-      `It waits up to timeout_seconds (default ${waitSeconds}). When nobody has answered by then, decision is "none": the page stays open and nothing is lost, so call it again to keep waiting. An answer given while nobody waits is kept for the next call.`,
-      'Comments returned here count as sent: address each one, and say what you did about it.',
-    ].join(' '),
-    inputSchema: z.object({
-      review_id: z.string().describe('The review_id that open_review returned.'),
-      timeout_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe(`How long to wait for an answer, in seconds. Default: ${waitSeconds}. A person may take long: where the host lets a tool call run that long, wait minutes or hours in one call.`),
-    }),
-    outputSchema: Answered,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  }, async ({ review_id: id, timeout_seconds: asked }, ctx) => {
+  /** The wait as a task, for a host that takes one: answered at once, and the host asks how it stands from then on. */
+  const waitAsTask = async ({ review_id: id, timeout_seconds: asked }: z.infer<typeof WaitInput>): Promise<ToolResult> => {
+    try {
+      // A wait that runs as a task ends when it is answered or cancelled; a call can still ask for an earlier end.
+      const task = await tasks.start(id, asked === undefined ? undefined : asked * 1000);
+      // The SDK's types know no task for an answer; its encoder lets one through for a tool call.
+      return { resultType: 'task', ...task } as unknown as ToolResult;
+    } catch (err) {
+      // No review, no task: said as the tool's own result.
+      return failed(err);
+    }
+  };
+
+  /** The wait as a call that waits, for every other host: it ends after a while, saying to ask again. */
+  const waitForReview = async ({ review_id: id, timeout_seconds: asked }: z.infer<typeof WaitInput>, ctx: ServerContext): Promise<ToolResult> => {
     try {
       const seconds = Math.min(asked ?? waitSeconds, MAX_WAIT_SECONDS);
       // A caller that asked to hear of progress is told that the wait goes on: some hosts give up on a silent call.
@@ -274,44 +244,128 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
           }).catch(() => {}),
         }),
       });
-      const link = page ? { link: page.tailnet ?? page.url } : {};
-      if (!answer) {
-        const message = `Nobody has answered the review${page ? ` of "${page.title}"` : ''} yet. It is still open${page ? ` at ${page.tailnet ?? page.url}` : ''}. Call wait_for_review again to keep waiting: an answer given meanwhile is kept.`;
-        return { content: [text(message)], structuredContent: { decision: 'none' as const, message, comments: [], ...link } };
-      }
-      if (answer.decision === 'approved') {
-        const message = 'The reviewer approved this change with no comments.';
-        return { content: [text(message)], structuredContent: { decision: 'approved' as const, message, comments: [], ...link } };
-      }
-      const message = answer.markdown.trimEnd();
-      return {
-        content: [text(message)],
-        structuredContent: {
-          decision: 'commented' as const, message, ...link,
-          comments: answer.comments.map((c) => ({
-            path: c.anchor.path, line: c.anchor.line, ...(c.anchor.endLine ? { end_line: c.anchor.endLine } : {}), side: c.anchor.side, body: c.body, quote: c.quote,
-            // The reviewer's own carry their name too; it is worth saying only for somebody else's.
-            ...(c.origin && c.author ? { author: c.author } : {}),
-          })),
-        },
-      };
+      return answer ? answered(page, answer) : unanswered(page);
     } catch (err) {
       return failed(err);
     }
+  };
+
+  // The tools as hosts list them. What answers a call to one is set below, in place of the SDK's own.
+  server.registerTool('open_review', {
+    title: 'Open a review',
+    description: [
+      'Opens the review of a checkout for the user and returns the link to its page. The page shows the change against its base (uncommitted work included), with code navigation; the user marks what they have read and comments on lines.',
+      'Give the user the link, then call wait_for_review with the review_id to wait for their answer. Do not open the link or answer the review yourself.',
+      'Asking again for the same checkout returns the same page, with the user\'s marks and comments as they left them.',
+    ].join(' '),
+    inputSchema: OpenInput,
+    outputSchema: Opened,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, openReview);
+  server.registerTool('wait_for_review', {
+    title: 'Wait for the review\'s answer',
+    description: [
+      'Waits for the user\'s answer to a review that open_review opened, and returns it: their comments as Markdown (each with its file, line and the code it is about), or approval with no comments.',
+      ...(asTasks ? ['On a host that runs tools as tasks, the call comes back at once with a task, and the host brings you the answer when the user gives it: do not call again, and go on only with work that does not depend on the review.'] : []),
+      `${asTasks ? 'On any other host it' : 'It'} waits up to timeout_seconds (default ${waitSeconds}). When nobody has answered by then, decision is "none": the page stays open and nothing is lost, so call it again to keep waiting. An answer given while nobody waits is kept for the next call.`,
+      'Comments returned here count as sent: address each one, and say what you did about it.',
+    ].join(' '),
+    inputSchema: WaitInput,
+    outputSchema: Answered,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, waitForReview);
+
+  // Calls are answered here and not by the SDK's own handler, which holds every result to the tool's
+  // declared output: a task is the one answer that is not that. So the two things that handler did
+  // for these tools are done here: an unknown tool is refused, and arguments are checked.
+  const refused = (tool: string, error: z.ZodError) => failed(new Error(`Input validation error: Invalid arguments for tool ${tool}: ${z.prettifyError(error)}`));
+  server.server.setRequestHandler('tools/call', async (request, ctx) => {
+    const { name } = request.params;
+    const given = request.params.arguments ?? {};
+    if (name === 'open_review') {
+      const args = OpenInput.safeParse(given);
+      return args.success ? openReview(args.data) : refused(name, args.error);
+    }
+    if (name === 'wait_for_review') {
+      const args = WaitInput.safeParse(given);
+      if (!args.success) return refused(name, args.error);
+      // A host that takes tasks says so on each call that can become one, and only such a call is answered with one.
+      return asTasks && takesTasks(ctx) ? waitAsTask(args.data) : waitForReview(args.data, ctx);
+    }
+    throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${name} not found`);
+  });
+
+  if (!asTasks) return server;
+
+  // The Tasks extension: declared, and its three questions answered. As the extension has it, they
+  // are answered only to a host that says it takes tasks, and a task nobody knows is an error of
+  // the protocol, not a result.
+  server.server.registerCapabilities({ extensions: { [TASKS_EXTENSION]: {} } });
+  const TaskRef = z.object({ taskId: z.string() });
+  const forTasks = (ctx: ServerContext) => {
+    if (!takesTasks(ctx)) throw new MissingRequiredClientCapabilityError({ requiredCapabilities: { extensions: { [TASKS_EXTENSION]: {} } } });
+  };
+  const known = (task: TaskState | undefined): TaskState => {
+    if (!task) throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'There is no task of that id here.');
+    return task;
+  };
+  server.server.setRequestHandler('tasks/get', { params: TaskRef }, async ({ taskId }, ctx) => {
+    forTasks(ctx);
+    const task = known(await tasks.get(taskId));
+    // What a finished task carries is the tool's result as a call would have returned it on this
+    // revision, where every result says what kind it is.
+    return { ...task, ...(task.result ? { result: { resultType: 'complete', ...task.result } } : {}) };
+  });
+  server.server.setRequestHandler('tasks/cancel', { params: TaskRef }, async ({ taskId }, ctx) => {
+    forTasks(ctx);
+    known(await tasks.cancel(taskId));
+    return {};
+  });
+  // A wait asks its host for nothing, so there is never anything to answer: the task is checked to
+  // exist, and that is all. Nothing is handed over here: this answer has no room for a result. (What
+  // a host sends as answers is not looked at: the SDK takes it out of the request before this sees
+  // it, and the extension has a server pass over answers it did not ask for.)
+  server.server.setRequestHandler('tasks/update', { params: TaskRef }, async ({ taskId }, ctx) => {
+    forTasks(ctx);
+    known(tasks.peek(taskId));
+    return {};
   });
 
   return server;
 }
 
+/**
+ * Standard input and output, with one thing put right on the way out. The SDK holds every answer to
+ * a tool call to a tool's result, and gives one that has no `content` an empty one. A task is not a
+ * tool's result and has none: it leaves as the extension describes it.
+ */
+class Wire extends StdioServerTransport {
+  override send(message: JSONRPCMessage): Promise<void> {
+    const result = (message as { result?: Record<string, unknown> }).result;
+    if (result?.resultType !== 'task' || !Array.isArray(result.content) || result.content.length > 0) return super.send(message);
+    const { content: _empty, ...task } = result;
+    return super.send({ ...message, result: task } as JSONRPCMessage);
+  }
+}
+
 /** Serves the tools on standard input and output until the host goes away. */
 export function runMcp(options: McpOptions = {}): Promise<void> {
   return new Promise((resolve) => {
-    const handle = serveStdio(() => createServer(options), {
+    const env = options.env ?? process.env;
+    // One host, one process: its waits are kept here, whichever server instance a call reaches.
+    const tasks = options.tasks ?? waitTasks({ env, answered, unanswered, failed });
+    const handle = serveStdio(() => createServer({ ...options, tasks }), {
+      transport: new Wire(),
       onerror: (err) => void process.stderr.write(`raven mcp: ${err.message}\n`),
     });
+    // The host going away ends its waits: the background process then knows nobody waits.
+    const done = () => {
+      tasks.close();
+      resolve();
+    };
     // The host closing its end is how a session ends; a signal ends it too.
-    process.stdin.once('end', () => resolve());
-    process.stdin.once('close', () => resolve());
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => void handle.close().then(resolve, resolve));
+    process.stdin.once('end', done);
+    process.stdin.once('close', done);
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => void handle.close().then(done, done));
   });
 }
