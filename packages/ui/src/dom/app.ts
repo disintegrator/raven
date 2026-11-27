@@ -22,8 +22,9 @@ export interface ReviewApp {
   destroy(): void;
 }
 
-const SIZES: Array<[number, string]> = [[1, 'Half'], [4 / 3, 'Two thirds'], [2, 'Full']];
-const sizeName = (k: number) => (SIZES.find(([v]) => Math.abs(v - k) < 0.01) ?? SIZES[0]!)[1];
+/** The widths a pane can have, in half-views: how the button for each reads, and how much of the view it is. */
+const SIZES: Array<[number, string, string]> = [[1, '1/2', 'half the view'], [4 / 3, '2/3', 'two thirds of the view'], [2, '1/1', 'the whole view']];
+const sameSize = (a: number, b: number) => Math.abs(a - b) < 0.01;
 const STATUS_LETTER: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', typechange: 'T' };
 /** How a unit reads: tilde names (~package, ~imports, ~file) are labelled by their kind alone. */
 const unitName = (s: Segment) => (s.name.startsWith('~') ? s.name.slice(1) : s.name);
@@ -84,6 +85,10 @@ const ANCHOR_AT = 900;
 const OUTLINE_W = 280;
 const RAIL_W = 40;
 const OUTLINE_PREF = 'raven.outline';
+// A file is shown as its diff (the changed lines, with a few around them) or whole, with the change
+// marked in it. The choice is a pane's; the last one made is what a file opened later starts with,
+// and the browser remembers it, as it does the outline's.
+const WHOLE_PREF = 'raven.file';
 // The canvas. Every pane has a gutter on its left, where the line from the pane it was opened from
 // arrives. Lanes, one for each line of inquiry, are a view tall with a gap between them. A pane spans
 // every lane that grows from it and stays in view on each, so the pane left of any pane is the one it
@@ -114,6 +119,8 @@ interface RootPane {
   find: { open: boolean; q: string; hits: number[]; at: number };
   /** Width in half-views, as for side trips. */
   width: number;
+  /** Shows every line of its file, with the change marked in it, and not only the diff. */
+  whole: boolean;
 }
 const SVG = 'http://www.w3.org/2000/svg';
 function readOutlinePref(): boolean {
@@ -126,6 +133,20 @@ function readOutlinePref(): boolean {
 function writeOutlinePref(open: boolean) {
   try {
     localStorage.setItem(OUTLINE_PREF, open ? 'open' : 'closed');
+  } catch {
+    // No storage here: the choice lasts this session.
+  }
+}
+function readWholePref(): boolean {
+  try {
+    return localStorage.getItem(WHOLE_PREF) === 'whole';
+  } catch {
+    return false;
+  }
+}
+function writeWholePref(whole: boolean) {
+  try {
+    localStorage.setItem(WHOLE_PREF, whole ? 'whole' : 'diff');
   } catch {
     // No storage here: the choice lasts this session.
   }
@@ -193,7 +214,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     /** How this page shows it. Never saved. */
     view: {
       scope: 'all' as 'all' | 'committed',
+      /** Files that show every line for now, whatever their pane is set to: a folded run was opened in them, or find went into one. */
       expandAll: new Set<string>(),
+      /** Whether a file opened from now on shows whole: the reader's last choice. */
+      whole: readWholePref(),
       /** Show which commit last changed each existing line, and where removed code came from. */
       history: true,
       /** The anchored outline: open, or folded to a rail. */
@@ -253,7 +277,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
    */
   function makeRoot(path: string): RootPane {
     const r: RootPane = {
-      path, focusKey: '', width: 1, find: { open: false, q: '', hits: [], at: -1 },
+      path, focusKey: '', width: 1, whole: S.view.whole, find: { open: false, q: '', hits: [], at: -1 },
       el: h('section.pane.p-home', { data: { pane: 'home', root: path }, 'aria-label': 'A file of the change, the root of a tree of side trips' }),
     };
     r.el.append(h('header.pane-h'), h('main.body.main'),
@@ -828,16 +852,68 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   /** A root's header. Only the current file's root is "your place". */
   function renderRootHead(r: RootPane) {
     r.el.dataset.root = r.path;
-    $('.pane-h', r.el)!.replaceChildren(
+    fill($('.pane-h', r.el)!,
       h('span.tag'),
       h('span.ttl2.mono', { title: r.path, text: r.path ? base(r.path) : '' }),
       forksBadge(),
       h('span.sp'),
-      h('button.btn.sm.wbtn', { onclick: () => cycleWidth(null), title: 'Width of this pane (w)' }, sizeName(r.width)));
+      r.path ? showGroup(r) : null,
+      widthGroup(r.width, (w) => setWidth(null, w)));
     $('.shade-lab', r.el)!.textContent = r.path ? base(r.path) : 'your place';
     paintRootTags();
     paintForks();
   }
+  /** Is a root's file shown whole? Its pane is set to, or something folded in the file was asked for. */
+  const wholeOf = (r: RootPane) => r.whole || S.view.expandAll.has(r.path);
+  /** How much of its file a root shows: the diff, or every line. */
+  function showGroup(r: RootPane) {
+    const whole = wholeOf(r);
+    const one = (file: boolean, text: string, title: string) => h(`button${file === whole ? '.on' : ''}`, { data: { show: file ? 'file' : 'diff' }, onclick: () => void setWhole(r, file), title, 'aria-pressed': String(file === whole), text });
+    return h('div.seg.sm.vseg', { role: 'group', 'aria-label': 'How much of the file is shown' },
+      one(false, 'Diff', 'The changed lines, with the lines around them (f)'),
+      one(true, 'File', 'The whole file, with the changed lines marked in it (f)'));
+  }
+  /** A pane's three widths, as buttons: half the view, two thirds of it, all of it. */
+  function widthGroup(width: number, set: (width: number) => void) {
+    return h('div.seg.sm.wseg', { role: 'group', 'aria-label': 'Width of this pane' }, SIZES.map(([w, short, much]) =>
+      h(`button${sameSize(w, width) ? '.on' : ''}`, { data: { w: short }, onclick: () => set(w), title: `As wide as ${much} (w goes through the three widths)`, 'aria-label': capital(much), 'aria-pressed': String(sameSize(w, width)), text: short })));
+  }
+  /**
+   * Sets how a root shows its file. The choice stays with the pane as other files pass through it,
+   * and is what a file opened later starts with.
+   */
+  async function setWhole(r: RootPane, whole: boolean) {
+    r.whole = whole;
+    if (!whole) S.view.expandAll.delete(r.path);
+    S.view.whole = whole;
+    writeWholePref(whole);
+    await redrawInPlace(r);
+  }
+  /**
+   * Draws a root's file again with the reader's place kept: the line at the top of the view stays
+   * where it is, whatever was folded or unfolded above it. A line that is no longer shown hands its
+   * place to the next one that is. A reader at the very top stays at the top. With `at`, that line
+   * is put at that height instead: a folded run opens where its button was.
+   */
+  async function redrawInPlace(r: RootPane, at?: { o: number; n: number; y: number }) {
+    const main = $('.main', r.el)!;
+    if (!at && main.scrollTop > 0) {
+      const top = main.getBoundingClientRect().top;
+      // The file's header stays at the top of the view, over the code: the first line in view is the one below it.
+      const edge = Math.max(top, $('.fb-h', main)?.getBoundingClientRect().bottom ?? top);
+      const first = $$('.fb .ln', main).find((el) => el.getBoundingClientRect().bottom > edge + 1);
+      if (first) at = { o: Number(first.dataset.o) || 0, n: Number(first.dataset.n) || 0, y: first.getBoundingClientRect().top };
+    }
+    await renderHome(false, r);
+    if (!at) return;
+    const { o, n, y } = at;
+    const rows = $$('.fb .ln', main);
+    // Rows are in the file's order: the first one at or past the line, by whichever numbering both have.
+    const row = rows.find((el) => (n > 0 && Number(el.dataset.n) >= n) || (o > 0 && Number(el.dataset.o) >= o)) ?? rows.at(-1);
+    if (row) main.scrollTop += row.getBoundingClientRect().top - y;
+    keepKeys();
+  }
+
   /** Says which root is your place. Changes the tags in place: a header being clicked must not be rebuilt. */
   function paintRootTags() {
     for (const r of S.canvas.roots) {
@@ -866,16 +942,22 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     fill(main,
       h('div.crumb', { text: `File ${i + 1} of ${list.length}${S.canvas.mode === 'outline' ? ', in outline order' : ', in path order'}` }),
       current && S.view.find.open ? findBar() : null,
-      fileBlock(v, f, { home: true }),
+      fileBlock(v, f, { home: true, root: r }),
       h('div.crow', null,
         h('button.btn', { onclick: () => next(-1) }, 'Previous'),
         h('button.btn.pri', { onclick: () => void markFile(true) }, 'Mark viewed and continue'),
         h('button.btn', { onclick: () => next(1) }, 'Next'),
         h('span.muted', { style: { alignSelf: 'center' }, text: 'j and k move, v marks, h and l walk the trail' })));
+    // Where the diff folds nothing (a new file, a short one), the two ways of showing it are one.
+    const same = !Number($('.fb', main)?.dataset.folds);
+    const group = $('.pane-h .vseg', r.el);
+    group?.toggleAttribute('data-same', same);
+    if (group) group.title = same ? 'Every line of this file is in the diff: both show the same' : '';
     if (current && scrollToFocus && S.canvas.focusKey) scrollToSegment(S.canvas.focusKey, false);
   }
 
-  function fileBlock(v: FileView, f: ChangedFile, opts: { home: boolean; around?: number }): HTMLElement {
+  /** A file's code. In a root's pane (`root`) it is the diff or the whole file, as the pane is set; `around` shows the lines about one line. */
+  function fileBlock(v: FileView, f: ChangedFile, opts: { home: boolean; around?: number; root?: RootPane }): HTMLElement {
     const segs = v.segments;
     const segByKey = new Map(segs.map((s) => [s.key, s]));
     const oneSide = f.status === 'added' || f.status === 'deleted';
@@ -893,14 +975,25 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       block.append(h('div.more', { text: f.binary ? 'Binary file.' : 'This file is too large to show.' }));
       return block;
     }
-    const rows: Row[] = S.view.expandAll.has(v.path) || opts.around ? allRows(v) : diffRows(v);
+    const { root: pane } = opts;
+    const folded = opts.around ? [] : diffRows(v);
+    // The whole file keeps every row of the diff, so each line is still marked as added, removed or neither.
+    const rows: Row[] = opts.around || (pane && wholeOf(pane)) ? allRows(v) : folded;
+    if (pane) block.dataset.folds = String(folded.filter((row) => row.kind === 'gap').length);
     const visible = opts.around ? windowAround(rows as LineRow[], opts.around) : rows;
     const blamed = !!f.oldBlob && !f.binary;
     const code = h(`div.code${oneSide ? '.one' : ''}${blamed ? '.blamed' : ''}`);
     const headed = new Set<string>();
     for (const row of visible) {
       if (row.kind === 'gap') {
-        code.append(h('button.gap', { onclick: () => { S.view.expandAll.add(v.path); void renderHome(false); } }, `Show ${row.count} unchanged lines`));
+        code.append(h('button.gap', {
+          title: 'Shows the whole file',
+          onclick: (e: MouseEvent) => {
+            S.view.expandAll.add(v.path);
+            // The run opens where its button was.
+            if (pane) void redrawInPlace(pane, { o: row.oldStart, n: row.newStart, y: (e.currentTarget as HTMLElement).getBoundingClientRect().top });
+          },
+        }, `Show ${row.count} unchanged lines`));
         continue;
       }
       const seg = row.segmentKey ? segByKey.get(row.segmentKey) : undefined;
@@ -1642,19 +1735,33 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       : 'Closed 1 pane.');
   }
 
-  function cycleWidth(p: Pane | null) {
+  /** Gives a pane one of the three widths: a side trip, or with none the current file's root. */
+  function setWidth(p: Pane | null, width: number) {
     if (p) {
-      const w = S.canvas.trails.widen(homeKey(), p.id);
-      $('.pane-h .wbtn', paneEl(p.id)!)!.textContent = sizeName(w);
+      const w = S.canvas.trails.resize(homeKey(), p.id, width);
+      for (const b of $$('.pane-h .wseg button', paneEl(p.id)!)) {
+        const on = b.dataset.w === SIZES.find(([v]) => sameSize(v, w))?.[1];
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
     } else {
       const r = rootOf(S.canvas.path)!;
-      const i = SIZES.findIndex(([v]) => Math.abs(v - r.width) < 0.01);
-      r.width = SIZES[(i + 1) % SIZES.length]![0];
+      r.width = width;
       renderRootHead(r);
     }
     layout();
     reveal(p?.id ?? 'home', 'rest');
     setFocus(p?.id ?? 'home', { quiet: true });
+  }
+  /** w: the next of the three widths. */
+  function cycleWidth(p: Pane | null) {
+    const now = p ? p.width : rootOf(S.canvas.path)!.width;
+    setWidth(p, SIZES[(SIZES.findIndex(([v]) => sameSize(v, now)) + 1) % SIZES.length]![0]);
+  }
+  /** f: the current file as its diff, or whole. */
+  function toggleWhole() {
+    const r = rootOf(S.canvas.path);
+    if (r?.path) void setWhole(r, !wholeOf(r));
   }
 
   /** h and l: back to the pane this one was opened from, and on to the pane opened from it on the lane in view. */
@@ -1699,7 +1806,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       h('button.from.link', { onclick: () => setFocus(p.from), title: 'Show the pane this was opened from' }, fromLabel(p)),
       forksBadge(),
       h('span.sp'),
-      h('button.btn.sm.wbtn', { onclick: () => cycleWidth(p), title: 'Width of this pane (w)' }, sizeName(p.width)),
+      widthGroup(p.width, (w) => setWidth(p, w)),
       h('button.x', { onclick: (e: MouseEvent) => closeTrip(p.id, e.shiftKey), title: CLOSE_HINT, 'aria-label': 'Close this pane' }, '×')),
       body,
       // On the map: a card to click, with a button that closes this pane, and with Shift all that grew from it.
@@ -2231,6 +2338,15 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       openTrip({ kind: 'symbol', name: name!, path, line, side, ...(col ? { col: Number(col) } : {}), ...(q ? { qualifier: q } : {}) }, pane);
     }
   };
+  /**
+   * Keys reach the review while the focus is inside it. A button that is drawn again while it is
+   * pressed is gone when its click is over, and the focus with it, to nowhere: the review takes it
+   * back, so the keys go on working. Focus that is somewhere else is left where it is.
+   */
+  function keepKeys() {
+    const doc = root.ownerDocument;
+    if (!doc.activeElement || doc.activeElement === doc.body) root.focus({ preventScroll: true });
+  }
   const onKey = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement;
     if (e.defaultPrevented || e.isComposing || t.matches('input,textarea,select')) return;
@@ -2242,7 +2358,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       j: () => next(1), k: () => next(-1), h: () => movePane(-1), l: () => movePane(1),
       J: () => moveLane(1), K: () => moveLane(-1), m: () => toggleMap(), Enter: () => toggleMap(false),
       v: () => void markFile(false), t: () => setMode(S.canvas.mode === 'outline' ? 'files' : 'outline'),
-      '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), o: () => toggleOutline(),
+      '/': openFind, r: () => void openRules(), w: () => cycleWidth(pane), o: () => toggleOutline(), f: toggleWhole,
       // x closes the pane in focus; with Shift, what was opened from it too. Asked of the Shift key
       // itself, not of the letter's case, so that Caps Lock does not close more than was meant.
       x: () => (pane ? closeTrip(pane.id, e.shiftKey) : undefined), X: () => (pane ? closeTrip(pane.id, e.shiftKey) : undefined),
@@ -2266,6 +2382,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (e.key === 'Shift' && dooming) doom(dooming.pid, e.type === 'keydown');
   };
   root.addEventListener('click', onClick);
+  root.addEventListener('click', keepKeys);
   root.addEventListener('keydown', onKey);
   root.addEventListener('keydown', onShift);
   root.addEventListener('keyup', onShift);

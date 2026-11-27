@@ -462,6 +462,11 @@ test('a shared file opens from disk with no server: the lanes, the comments and 
   await placeOf(page).waitFor();
   assert.deepEqual(await page.$$eval('.p-home .note', (els) => els.map((e) => [e.className, e.querySelector('.note-h span')!.textContent, e.querySelector('.note-h button')?.textContent ?? null, e.lastElementChild!.textContent])),
     [['note sent theirs', 'Ada Author', null, 'Should this count sides, not squares?']]);
+  // A copy shows a file as its diff or whole as well: it carries both sides of every file it shows.
+  assert.deepEqual(await page.$$eval('.p-home .pane-h .seg', (els) => els.map((g) => [...g.querySelectorAll('button')].map((b) => `${b.textContent}${b.classList.contains('on') ? '*' : ''}`).join(' | '))), ['Diff* | File', '1/2* | 2/3 | 1/1']);
+  await page.click('.p-home .pane-h .vseg button[data-show="file"]');
+  assert.equal(await page.textContent('.p-home .pane-h .vseg button.on'), 'File');
+  await page.click('.p-home .pane-h .vseg button[data-show="diff"]');
   // What only a live review can do is not on offer.
   assert.deepEqual(await page.$$eval('.acts > .btn', (els) => els.map((e) => e.firstChild!.textContent)), ['Line history', 'Find', 'Save a copy', 'Rules', 'Comments']);
   assert.equal(await page.textContent('.acts .btn:last-child .count'), '0', 'the count is of the reader\'s own comments');

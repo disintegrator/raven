@@ -225,7 +225,7 @@ test('the outline stays pinned while panes scroll, folds to a rail, and floats o
     await p.click('.pane.trip .x');
     await p.waitForFunction(() => !document.querySelector('.pane.trip'));
     // The hint is a pane wide: widening your place pushes it into the scroll area instead of squeezing it.
-    await p.click('.p-home .pane-h .wbtn');
+    await p.click('.p-home .pane-h .wseg button[data-w="2/3"]');
     assert.ok((await box('.ghost')).width >= 500, 'the hint keeps a pane width');
     await p.click('.p-out .rail');
     assert.equal((await strip()).out, 'open');

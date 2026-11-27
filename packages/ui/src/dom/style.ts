@@ -49,6 +49,14 @@ export const STYLE = `
 .raven-root .seg{display:inline-flex;height:26px;border:1px solid var(--line2);border-radius:6px;overflow:hidden;flex:none}
 .raven-root .seg button{padding:0 11px;color:var(--fg2)}
 .raven-root .seg button.on{background:var(--s2);color:var(--fg);font-weight:600}
+.raven-root .seg button+button{border-left:1px solid var(--line2)}
+.raven-root .seg button:hover{color:var(--fg)}
+/* In a pane's header: as tall as its small buttons. */
+.raven-root .seg.sm{height:22px;font-size:12px}
+.raven-root .seg.sm button{padding:0 8px}
+.raven-root .seg.wseg button{font-family:var(--mono);font-size:11.5px;padding:0 7px}
+/* The diff of this file folds nothing: the two ways of showing it are one. */
+.raven-root .seg.vseg[data-same]{opacity:.6}
 .raven-root .count{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--s3);font-size:11px;display:inline-flex;align-items:center;justify-content:center}
 .raven-root .tag{display:inline-flex;align-items:center;height:19px;padding:0 6px;border-radius:4px;font:600 11px/1 var(--ui);background:var(--s2);color:var(--fg2);white-space:nowrap;flex:none}
 .raven-root .tag.good{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
@@ -132,7 +140,7 @@ export const STYLE = `
 .raven-root .rail:hover{background:var(--s2)}
 .raven-root .rail-btn{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:var(--fg2);font-size:15px}
 .raven-root .rail-lab{writing-mode:vertical-rl;color:var(--fg3);font-size:12px}
-.raven-root .strip[data-cols="1"] .wbtn{display:none}
+.raven-root .strip[data-cols="1"] .wseg{display:none}
 .raven-root .pane.trip{background:var(--s0)}
 .raven-root .pane.enter{animation:pr-enter 1s ease-out}
 @keyframes pr-enter{from{background-color:color-mix(in srgb,var(--accent2) 22%,var(--s0))}}

@@ -136,3 +136,6 @@ The review app holds its state in four parts (`packages/ui/src/dom/app.ts`):
 
 Only the canvas is saved. That is what makes a review look the same in Paseo's panel, in a browser
 page and in a shared file.
+
+Two choices about how a page shows things are remembered by the browser instead, for every review
+it opens: whether the outline is open, and whether files open as their diff or whole.

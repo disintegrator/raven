@@ -79,6 +79,9 @@ test('side trips form a tree: the first trip from a pane carries its line on, la
   assert.deepEqual(t.get(H).map((p) => p.id), [a.id, b.id, c.id, f.id, g.id]);
   assert.deepEqual([lane(g.id), lane(f.id)], [1, 2], 'the lanes below close up');
   assert.deepEqual([t.widen(H, a.id), t.widen(H, a.id), t.widen(H, a.id)], [4 / 3, 2, 1]);
+  // A width can be asked for by name as well: one of the three, and nothing else.
+  assert.deepEqual([t.resize(H, a.id, 2), t.resize(H, a.id, 4 / 3), t.resize(H, a.id, 5), t.resize(H, 'nobody', 2), t.get(H).find((p) => p.id === a.id)!.width], [2, 4 / 3, 4 / 3, 1, 4 / 3]);
+  t.resize(H, a.id, 1);
   t.carry(H, 'file:c.go');
   assert.deepEqual([t.get(H).length, t.get('file:c.go').length], [0, 5]);
   // A pane opened from one that is gone hangs from your place.

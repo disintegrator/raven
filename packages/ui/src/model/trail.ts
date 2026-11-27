@@ -197,6 +197,15 @@ export class Trails {
     return pane.width;
   }
 
+  /** Gives a pane one of the three widths. Any other number is left unasked: the pane keeps its width. */
+  resize(home: string, id: string, width: number): number {
+    const pane = this.get(home).find((p) => p.id === id);
+    if (!pane) return 1;
+    const known = WIDTHS.find((w) => Math.abs(w - width) < 0.01);
+    if (known !== undefined) pane.width = known;
+    return pane.width;
+  }
+
   /** Moves a tree to a new home, for the guided and classic toggle. */
   carry(from: string, to: string): void {
     const list = this.trails.get(from);

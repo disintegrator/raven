@@ -11,6 +11,13 @@ The change is cut into review units, one per changed declaration: a function, a 
 section of a document. You mark units as viewed. When the agent changes a unit you already viewed, it
 comes back as "changed since you viewed it"; everything else stays viewed.
 
+A file opens as its diff: the changed lines, with three lines around each and the rest folded away.
+**File**, in the header of the file's pane, shows the whole file instead, with every changed line
+still marked as added or removed; **Diff** folds it again, and `f` goes from one to the other. You
+keep your place: the line at the top of the view stays there. The choice stays with the pane as you
+walk the files, and files you open later start the same way. Opening one folded run shows the whole
+of that file, for that file only.
+
 Generated files are skipped, and each one says why: a `linguist-generated` rule, a "Code generated ...
 DO NOT EDIT" header, or the lockfile list. Rules are git attributes. Add `review=show` or
 `review=skip` to `.gitattributes` (shared), `.git/info/attributes` (yours, this repository) or your
@@ -25,7 +32,9 @@ on its own lane below. A pane stays in view on every line that grew from it, so 
 is always the one you came from. Press `m` for a map of every line: click a pane there to return to
 it, or its close button to close it. `h` and `l` move along a line, `J` and `K` between lines, and
 `x` closes the focused pane. A close takes one pane: what was opened from it stays and moves one step
-in. Hold Shift (`Shift+x`, or Shift with a close button) to close everything opened from it too.
+in. Hold Shift (`Shift+x`, or Shift with a close button) to close everything opened from it too. A
+pane is as wide as half the view, two thirds of it or all of it: `1/2`, `2/3` and `1/1` in its
+header, or `w` for the next width.
 
 A lookup is answered twice. A text search answers at once and is labelled approximate. The file a
 name is clicked in narrows the search: its imports, and what is written before the name, tell which
