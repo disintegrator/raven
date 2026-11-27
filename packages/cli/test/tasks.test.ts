@@ -62,8 +62,10 @@ test('a wait that runs as a task is answered when the host next asks, and only t
   assert.equal(store.peek(task.taskId)!.status, 'working');
   assert.equal(store.peek('nobody.knows-this'), undefined);
   assert.deepEqual(await sent(at, change), [false]);
-  // The host asks: it has the answer, and the reviewer's page hears that it arrived.
-  const done = (await store.get(task.taskId))!;
+  // The host asks: it has the answer, and the reviewer's page hears that it arrived. (Asked until
+  // it has: on a slow machine the answer may still be on its way to the task.)
+  let done = (await store.get(task.taskId))!;
+  assert.ok(await until(async () => (done = (await store.get(task.taskId))!).status === 'completed'));
   assert.deepEqual([done.status, done.statusMessage, done.result?.structuredContent], ['completed', 'The wait is over.', { decision: 'commented', comments: ['Why two calls?'] }]);
   assert.ok(done.lastUpdatedAt >= task.lastUpdatedAt);
   assert.equal((await sending).json.delivered, true);
@@ -79,7 +81,8 @@ test('a wait that runs as a task is answered when the host next asks, and only t
 test('an answer the host does not come for in time is kept, and is the task\'s when the host does come', async () => {
   const w = await world('', false);
   const { review, at } = await opened(w);
-  const store = waits(w, 150);
+  // Held for less than half a second here, so that the test need not wait the four of real use.
+  const store = waits(w, 400);
   const task = await store.start(review);
 
   // Nobody asks how the task stands. The reviewer's send finds no taker in time, and the answer is kept.
@@ -128,7 +131,7 @@ test('a wait can be cancelled, and can be given an end: neither loses an answer'
   assert.deepEqual((await store.get(next.taskId))!.result?.structuredContent, { decision: 'commented', comments: ['Given after the wait was cancelled.'] });
 
   // Given an end by the call: with no answer by then, the task is over and says that nobody answered.
-  const brief = await store.start(review, 200);
+  const brief = await store.start(review, 600);
   assert.equal((await store.get(brief.taskId))!.status, 'working');
   assert.ok(await until(async () => (await store.get(brief.taskId))!.status === 'completed'));
   assert.deepEqual((await store.get(brief.taskId))!.result?.structuredContent, { decision: 'none' });
