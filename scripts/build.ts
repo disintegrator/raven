@@ -1,13 +1,15 @@
 // Builds raven's release binaries: one self-contained program per platform, made by Bun from the
 // command line's source, with the browser scripts built into it. Nothing needs installing to run one.
+// Beside them go raven's LICENSE and THIRD-PARTY-NOTICES.md, the licenses of what is built in.
 //
 //   bun scripts/build.ts [--version v1.2.3] [--target linux-x64 ...] [--out dist]
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { BunPlugin } from 'bun';
 import { buildBrowserScript } from '../packages/cli/src/bundle.ts';
+import { bundledFiles, noticesFile, noticesFor } from './notices.ts';
 
 /** Release asset name → Bun's target. */
 const TARGETS = {
@@ -58,3 +60,8 @@ for (const name of targets) {
   console.log(`built ${basename(outfile)}`);
 }
 writeFileSync(join(out, 'SHA256SUMS'), `${sums.join('\n')}\n`);
+
+copyFileSync(join(root, 'LICENSE'), join(out, 'LICENSE'));
+const notices = noticesFor(root, await bundledFiles(root));
+writeFileSync(join(out, 'THIRD-PARTY-NOTICES.md'), noticesFile(notices));
+console.log(`wrote LICENSE and THIRD-PARTY-NOTICES.md (${notices.length} packages)`);

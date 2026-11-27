@@ -22,9 +22,14 @@ The repository is run with [Bun](https://bun.com). `mise.toml` pins Bun and the 
 | `raven-linux-arm64` | Linux, arm64 |
 | `raven-darwin-arm64` | macOS, Apple silicon |
 
-`SHA256SUMS` beside them holds their checksums. Each binary carries the browser scripts already
-built (the review page and the viewer inside a shared file), so it needs no Bun, no Node and no
-source files. `raven --version` prints its release; run from source it prints `dev`.
+`SHA256SUMS` beside them holds their checksums. `LICENSE` is raven's license, and
+`THIRD-PARTY-NOTICES.md` holds the license of every package built into the binaries, with its NOTICE
+file when it has one. The build lists those packages from what Bun reports having bundled, so a new
+dependency is covered once it is used, and it stops with an error if one ships no license file.
+
+Each binary carries the browser scripts already built (the review page and the viewer inside a
+shared file), so it needs no Bun, no Node and no source files. `raven --version` prints its
+release; run from source it prints `dev`.
 
 `bun run build --target linux-arm64` builds one platform; `--version` sets the release it reports.
 

@@ -87,6 +87,8 @@ jobs:
       - run: bun run build --version "ci-${GITHUB_SHA::10}"
       - name: The Linux binary runs
         run: dist/raven-linux-x64 --version
+      - name: The licenses are beside the binaries
+        run: test -s dist/LICENSE && test -s dist/THIRD-PARTY-NOTICES.md
       - name: No changed or new files
         run: scripts/porcelain.sh
 
