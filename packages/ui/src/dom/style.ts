@@ -35,6 +35,7 @@ export const STYLE = `
 .raven-root button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
 .raven-root button:focus-visible,.raven-root input:focus-visible,.raven-root select:focus-visible,.raven-root textarea:focus-visible{outline:2px solid var(--accent2);outline-offset:1px;border-radius:4px}
 .raven-root input[type=text],.raven-root select,.raven-root textarea{font:inherit;color:var(--fg);background:var(--s1);border:1px solid var(--line2);border-radius:6px;padding:5px 8px}
+.raven-root select{appearance:none;-webkit-appearance:none;padding-right:30px;background-image:linear-gradient(45deg,transparent 50%,var(--fg2) 50%),linear-gradient(135deg,var(--fg2) 50%,transparent 50%);background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;background-size:5px 5px;background-repeat:no-repeat}
 .raven-root h1,.raven-root h2,.raven-root h3,.raven-root h4,.raven-root p{margin:0}
 .raven-root .mono{font-family:var(--mono);font-size:var(--code-size)}
 .raven-root .muted{color:var(--fg2)}
