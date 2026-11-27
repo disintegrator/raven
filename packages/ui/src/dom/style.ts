@@ -72,6 +72,9 @@ export const STYLE = `
 .raven-root .basebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px;padding:6px 10px;border-radius:6px;background:color-mix(in srgb,var(--accent2) 10%,transparent);font-size:12px;line-height:1.45}
 .raven-root .basebar .btn .muted{font-size:11px}
 .raven-root .waitbar{background:color-mix(in srgb,var(--warn) 14%,transparent)}
+.raven-root .copybar .sign{margin-left:auto;display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--fg2)}
+.raven-root .copybar input{font:inherit;padding:2px 6px;border-radius:5px;border:1px solid var(--line2);background:var(--s0);color:var(--fg)}
+.raven-root .note.theirs{box-shadow:inset 2px 0 0 var(--accent2)}
 .raven-root .waitbar .btn{margin-left:auto}
 .raven-root .done{grid-row:1/-1;align-self:center;justify-self:center;display:flex;flex-direction:column;gap:6px;width:100%;max-width:60ch;padding:24px}
 .raven-root .done h1{font-size:20px;font-weight:650}

@@ -160,8 +160,8 @@ test('a change has the same key on every machine, and comments say who wrote the
   const theirs = { id: 'from-grace', anchor: { path: 'b.go', side: 'new' as const, line: 3 }, body: 'What calls this?', quote: 'func C() {}', at: '2026-11-27T09:00:00.000Z', sent: false, author: 'Grace' };
   const snapshot = { ...(await signedBy.snapshot(s.id)), id: 'snap-1' };
   snapshot.review.comments.push(theirs);
-  assert.deepEqual(await signedBy.takeIn(s.id, snapshot), { added: 1, known: 1, sameChange: true });
-  assert.deepEqual(await signedBy.takeIn(s.id, snapshot), { added: 0, known: 2, sameChange: true }, 'taken in once');
+  assert.deepEqual(await signedBy.takeIn(s.id, snapshot), { added: 1, updated: 0, known: 1, sameChange: true });
+  assert.deepEqual(await signedBy.takeIn(s.id, snapshot), { added: 0, updated: 0, known: 2, sameChange: true }, 'taken in once');
   const all = (await signedBy.reviewState(s.id)).comments;
   assert.deepEqual(all.map((c) => [c.author, c.origin, c.sent]), [['Ada Lovelace', undefined, false], ['Grace', 'snap-1', false]]);
   // Passed on to an agent, somebody else's comment says whose it is.

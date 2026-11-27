@@ -38,6 +38,10 @@ Your marks and comments are saved with the review, not with the page. The Review
 shows the same ones: both save a review under its pull request, which the command learns from GitHub
 through `gh`, and under its branch when there is none.
 
+**To hand the review to somebody**, press **Share** in the page, or run `raven share`: one file
+with the change, your comments and your side trips, which opens in any browser and can come back
+with its reader's comments (`docs/sharing.md`).
+
 ## The background process
 
 The page is not served by the command. The first `raven review` starts a background process that

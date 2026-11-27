@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handlers, type Handlers, type ReviewEngine } from '@raven/core';
 import { methods, type ChangeSetSummary, type Comment, type MethodName } from '@raven/protocol';
 import { body, HttpError, pageHeaders, pageHtml, pageScript, send } from './front.ts';
+import { shareFile } from './share.ts';
 
 export interface SessionTarget {
   dir: string;
@@ -200,6 +201,12 @@ export class ReviewSession {
     }
     if (path === '/api/send') return this.decide('comments', String(input.changeSetId ?? ''), res);
     if (path === '/api/approve') return this.decide('approval', String(input.changeSetId ?? ''), res);
+    if (path === '/api/share') {
+      // The review as one file, for the page to save on the reader's machine.
+      const t = this.target;
+      const { name, html } = await shareFile(this.engine, String(input.changeSetId ?? ''), { ...(t.title ? { title: t.title } : {}), ...(t.pullRequest ? { pullRequest: t.pullRequest } : {}) });
+      return send(res, 200, { name, html });
+    }
     if (path === '/api/take-back') {
       this.ready = undefined;
       return send(res, 200, {});

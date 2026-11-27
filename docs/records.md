@@ -1,0 +1,135 @@
+# The records raven keeps
+
+raven writes three kinds of record. Each one says what it is and which version of that it is, so
+that a later raven can read it, and an earlier raven refuses it in so many words instead of
+misreading it.
+
+| Record | `format` | Version | Where | Holds |
+|---|---|---|---|---|
+| Review log | `raven.review` | 1 | `<state>/<repository>/<review>.jsonl` | What a reviewer did: marks, comments, choices |
+| Canvas | `raven.canvas` | 1 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
+| Snapshot | `raven.snapshot` | 1 | Inside a shared file (`docs/sharing.md`) | A whole review, to hand to somebody |
+
+`<state>` is `$XDG_STATE_HOME/raven`, usually `~/.local/state/raven`. `<repository>` is the
+repository's name and a hash of its git directory, so every worktree of a repository shares its
+reviews. `<review>` is `pr-<number>` when the branch has a pull request, else `branch-<name>`: every
+host names a review the same way, so a review begun in one is carried on in another.
+
+The schemas are in `packages/protocol/src/records.ts`. This page says what they are for.
+
+## Versions
+
+- **Every record carries `format` and `version`.** A reader checks both before anything else.
+- **An older record is brought up to date when it is read**, and the file as it was is kept beside
+  it. A review log from before logs had versions is version 0: it is rewritten as version 1 the
+  first time it is read, and the original stays as `<review>.jsonl.v0.bak`.
+- **A newer record is refused, and never written over.** The reader says: "This raven.canvas record
+  is version 2, and this raven reads up to version 1. Update raven to open it." A page that could
+  not read the canvas keeps its own canvas to itself rather than save over the one it could not read.
+- **A snapshot travels with the script that draws it**, so a shared file opens the same way for as
+  long as browsers run it, whatever raven its reader has, or none. The version matters when a file
+  is read back by `raven import`.
+
+To change a record: raise its version, teach the reader to bring the version before up to date, and
+keep a test that reads a record of the old version.
+
+## The review log: `raven.review`
+
+One event a line, appended as they happen. The first line is the header:
+
+```json
+{"format":"raven.review","version":1}
+{"t":"viewed","at":"2026-11-27T09:00:00.000Z","key":"app.go#Serve","fingerprint":"07b2baa4282232c0"}
+{"t":"comment","at":"…","id":"…","anchor":{"path":"app.go","side":"new","line":41,"key":"app.go#Serve"},"body":"…","quote":"…","author":"Ada"}
+```
+
+| Event | Says |
+|---|---|
+| `viewed`, `unviewed` | A unit of the change was marked as read, with the fingerprint of what was read; or unmarked. A unit whose code changed since reads as "changed since you viewed it" |
+| `comment` | A comment was written or reworded. `author` is who wrote it; `origin` is the snapshot it came with, when it came from somebody else |
+| `comment.remove` | A comment was removed. It does not return with a shared file |
+| `sent` | These comments were given to an agent or a command |
+| `override` | A file is shown or skipped for this review only |
+| `base` | The reviewer chose another base for this review |
+
+The log is the whole truth about a review: reading it from the top gives the review as it stands.
+Nothing about where the reviewer is looking is in it.
+
+## The canvas: `raven.canvas`
+
+Where the reviewer is and went: one document, written whole each time it changes.
+
+```json
+{
+  "format": "raven.canvas", "version": 1,
+  "mode": "outline",
+  "place": "app.go",
+  "focus": "t2",
+  "roots": [{ "path": "app.go", "width": 1, "unit": "app.go#Serve" }],
+  "panes": [
+    { "id": "t1", "root": "app.go", "from": "home", "width": 1, "target": { "kind": "symbol", "name": "decide", "path": "app.go", "line": 41, "side": "new" } },
+    { "id": "t2", "root": "app.go", "from": "t1", "width": 1, "target": { "kind": "place", "path": "cert.go", "line": 188 } }
+  ]
+}
+```
+
+- `roots` are the changed files open on the canvas; `place` is the one the reviewer is in.
+- `panes` are the side trips, in the order they were opened. `from` is the pane a trip was opened
+  from, so the panes of a file form a tree: each branch is a line of inquiry.
+- A pane's `target` is what it shows: a name looked up (`symbol`), lines of a file (`place`), the
+  commits behind a declaration (`history`), or one commit (`commit`).
+
+A page puts the canvas back when it opens and saves it a moment after it changes. One canvas is kept
+for a review: with the same review open in two pages, the one that changed last is the one kept.
+
+A canvas holds no code and no answers. It can be drawn again from the repository, or from a
+snapshot, which carries the answers.
+
+## The snapshot: `raven.snapshot`
+
+A whole review in one document: what a shared file holds.
+
+| Part | Holds |
+|---|---|
+| `id` | A name for this snapshot. A reader's comments are kept under it, and a comment taken in says it came with it |
+| `made` | When, by whom (the name git signs their commits with), and with what |
+| `title`, `pullRequest` | What the review is called |
+| `change` | The change: its files, totals, base and head. The repository's folder is reduced to its name |
+| `review` | What the author had viewed, and the comments, each signed |
+| `canvas` | The canvas, as above |
+| `captures` | What the review showed |
+
+`captures` is how a snapshot stands in for a repository. The review's page draws everything by
+asking its host a small set of questions (`packages/protocol/src/methods.ts`). A snapshot holds the
+answer to each question the page would ask to draw the review as it stood, under a name made from
+the question:
+
+```
+file.get {"path":"app.go"}
+nav.lookup {"from":{"line":41,"path":"app.go","side":"new"},"name":"decide"}
+history.commit {"sha":"473cbed1…"}
+```
+
+Captured: the units of the change, the rules, both sides of every shown file with its line history,
+and for each pane on the canvas what it showed. A page that shows a snapshot asks the same
+questions and is given the same answers; a question that is not there was not part of the review,
+and the page says so. Nothing is recorded while the reviewer works: the snapshot is made by asking
+the engine, at that moment, for everything the page would ask for.
+
+A reader's own doings in a shared file (comments, marks, the canvas as they left it, their name)
+are not in the snapshot. They are kept in the reader's browser under `raven.share.<id>`, and go into
+the snapshot of a copy only when the reader saves one.
+
+## What a page keeps in mind
+
+The review app holds its state in four parts (`packages/ui/src/dom/app.ts`):
+
+| Part | Is | Kept |
+|---|---|---|
+| `data` | What the host gave: the change, its units, the review, the files read so far | Read again from the host |
+| `canvas` | Where the reviewer is and went | Saved with the review, as `raven.canvas` |
+| `view` | How this page shows it: what is expanded, the map, find, the scope | Not kept |
+| `host` | What the host says about itself: language servers, a waiting command | Asked again every few seconds |
+
+Only the canvas is saved. That is what makes a review look the same in Paseo's panel, in a browser
+page and in a shared file.

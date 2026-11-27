@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "description": "Typed contract between the review engine and any host. Zod schemas only: no Node, no React.",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./capture": "./src/capture.ts",
+    "./feedback": "./src/feedback.ts",
+    "./page": "./src/page.ts"
+  },
   "dependencies": { "zod": "^4.6.7" }
 }

@@ -68,6 +68,7 @@ const client: ReviewClient = {
   send: async () => {
     throw new Error('Nobody is waiting on this review. Copy the comments as Markdown instead.');
   },
+  share: (changeSetId) => post<{ name: string; html: string }>('/api/share', { changeSetId }),
   ...(config.answers
     ? {
         answers: {

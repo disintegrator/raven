@@ -680,14 +680,26 @@ export class ReviewEngine {
   }
 
   /**
-   * Takes the comments of a shared review into this one: what a reader wrote in it, and sent back.
-   * The author's own comments are in this review already. Returns how many were new, and whether the
-   * snapshot is of this very change (when it is not, the comments still sit at their file and line).
+   * Takes the comments of a shared review into this one: what a reader wrote in a copy and sent
+   * back, or what its author wrote, for a reader who reviews the same change. A comment that is here
+   * already is not taken twice (review/store.ts says which are added and which changed). Returns how
+   * many were added, how many changed, how many were left alone, and whether the snapshot is of this
+   * very change (when it is not, the comments still sit at their file and line).
    */
-  async takeIn(changeSetId: string, snapshot: Snapshot): Promise<{ added: number; known: number; sameChange: boolean }> {
+  async takeIn(changeSetId: string, snapshot: Snapshot): Promise<{ added: number; updated: number; known: number; sameChange: boolean }> {
     const set = this.get(changeSetId);
-    const added = await set.store.takeIn(snapshot.review.comments, snapshot.id);
-    return { added, known: snapshot.review.comments.length - added, sameChange: snapshot.change.key === set.summary.key };
+    const sameChange = snapshot.change.key === set.summary.key;
+    // A comment with no name on it is by whoever made the snapshot.
+    const by = snapshot.made.by ?? 'The author of the shared review';
+    // The code a comment is about is read here when this is the very change it was written on: a
+    // file that came from elsewhere is not taken at its word about what the code says.
+    const quoteHere = (c: Comment): string => {
+      const text = sameChange ? this.text(changeSetId, c.anchor.path, c.anchor.side) : undefined;
+      return text === undefined ? c.quote : text.split('\n').slice(c.anchor.line - 1, c.anchor.endLine ?? c.anchor.line).join('\n');
+    };
+    const comments = snapshot.review.comments.map((c) => ({ ...c, author: c.author ?? by, quote: quoteHere(c) }));
+    const { added, updated } = await set.store.takeIn(comments, snapshot.id);
+    return { added, updated, known: comments.length - added - updated, sameChange };
   }
 
   /** The name of whoever reviews here, for a snapshot to say whose review it is. */

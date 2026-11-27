@@ -4,6 +4,7 @@ import type {
   BaseOption, Canvas, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
   PreciseAnswer, ReviewState, Rule, Segment, Totals,
 } from '@raven/protocol';
+import { placeLines } from '@raven/protocol/capture';
 import type { AgentChoice, AnswerState, HostTheme, ReviewClient } from '../client.ts';
 import { allRows, diffRows, type LineRow, type Row } from '../model/rows.ts';
 import { label, Trails, type Pane, type PaneTarget } from '../model/trail.ts';
@@ -223,6 +224,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     },
   };
   const id = () => S.data.summary!.id;
+  /** False on a copy of somebody's review: what changes the review itself is not offered there. */
+  const live = !client.shared;
 
   // Skeleton: the header, then the canvas. The canvas scrolls both ways. The outline is pinned at its
   // left; the plane holds your place and every side trip, placed by the tree they form.
@@ -384,6 +387,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     const unsent = S.data.state.comments.filter((c) => !c.sent).length;
     const bases = baseBar(s);
     const waiting = waitingBar(unsent);
+    const sharedBar = copyBar();
     head.replaceChildren(
       h('div.head-top', null,
         h('div', { style: { minWidth: '0' } },
@@ -398,12 +402,17 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
           h('div.seg', { role: 'group', 'aria-label': 'View' },
             h('button' + (S.canvas.mode === 'outline' ? '.on' : ''), { onclick: () => setMode('outline'), text: 'Outline', 'aria-pressed': String(S.canvas.mode === 'outline') }),
             h('button' + (S.canvas.mode === 'files' ? '.on' : ''), { onclick: () => setMode('files'), text: 'Files', 'aria-pressed': String(S.canvas.mode === 'files') })),
-          h('button.btn', { onclick: () => toggleScope(), title: 'Switch between everything since the base (uncommitted work included) and committed work only' }, S.view.scope === 'all' ? 'Uncommitted included' : 'Committed only'),
+          live ? h('button.btn', { onclick: () => toggleScope(), title: 'Switch between everything since the base (uncommitted work included) and committed work only' }, S.view.scope === 'all' ? 'Uncommitted included' : 'Committed only') : null,
           h(`button.btn${S.view.history ? '.on' : ''}`, { onclick: () => toggleHistory(), 'aria-pressed': String(S.view.history), title: 'Show which commit last changed each existing line, and where removed code came from' }, 'Line history'),
           h('button.btn', { onclick: () => openFind(), title: 'Find in this file (/)' }, 'Find'),
-          h('button.btn.lk', { onclick: () => openServers() }, ...lookupsLabel()),
+          live ? h('button.btn.lk', { onclick: () => openServers() }, ...lookupsLabel()) : null,
+          client.share ? h('button.btn.share', {
+            onclick: () => void shareNow(),
+            title: live ? 'Save this review as one file to hand to somebody: the change, your comments and your lines of inquiry' : 'Save a copy of this file with your comments in it, to send back',
+          }, live ? 'Share' : 'Save a copy') : null,
           h('button.btn', { onclick: () => void openRules(), title: 'Rules for generated files (r)' }, 'Rules', h('span.count', { text: String(s.skipped.files), title: 'Files skipped by rules' })),
-          h('button.btn', { onclick: () => void openComments() }, 'Comments', h('span.count', { text: String(unsent), title: 'Comments not sent yet' })))),
+          h('button.btn', { onclick: () => void openComments() }, 'Comments', h('span.count', { text: String(unsent), title: live ? 'Comments not sent yet' : 'Comments of your own' })))),
+      ...(sharedBar ? [sharedBar] : []),
       ...(waiting ? [waiting] : []),
       ...(bases ? [bases] : []),
       h('div.bar', { role: 'img', 'aria-label': `${p.pct}% viewed` }, h('i', { style: { width: `${p.pct}%` } })),
@@ -581,6 +590,55 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     void watchServers();
   }
 
+  // ------------------------------------------------------------------ sharing
+  /** Saves a file to the reader's machine. */
+  function download(name: string, text: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/html' }));
+    const link = h('a', { href: url, download: name, style: { display: 'none' } });
+    root.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
+
+  let sharing = false;
+  /** Makes the file for this review as it stands and saves it; from a copy, saves the copy with the reader's comments in it. */
+  async function shareNow() {
+    const share = client.share;
+    if (!share || sharing || !S.data.summary) return;
+    sharing = true;
+    toast(live ? 'Making the file: reading every shown file and each pane on the canvas.' : 'Saving a copy.');
+    try {
+      // The file carries the canvas as it is now, not as it was last saved.
+      await saveCanvas();
+      const { name, html } = await share(id());
+      download(name, html);
+      const own = S.data.state.comments.filter((c) => !c.sent).length;
+      toast(live
+        ? `Saved ${name}. It holds the code this review shows, so send it only to those who may read that code.`
+        : `Saved ${name}${own ? ` with your ${own} comment${own === 1 ? '' : 's'}` : ''}. Send it back to whoever shared this review.`);
+    } catch (err) {
+      toast(`The file could not be made: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      sharing = false;
+    }
+  }
+
+  /** Shown on a copy of a review: whose it is, what a reader can do with it, and the name their comments are signed with. */
+  function copyBar(): HTMLElement | null {
+    const shared = client.shared;
+    if (!shared) return null;
+    const name = h('input', { type: 'text', value: shared.name() ?? '', placeholder: 'your name', 'aria-label': 'The name your comments are signed with', size: '14' });
+    name.addEventListener('change', async () => {
+      shared.setName(name.value);
+      S.data.state = await client.call('review.get', { changeSetId: id() });
+      void renderHome(false);
+    });
+    return h('div.basebar.copybar', { role: 'group', 'aria-label': 'About this copy' },
+      h('span', { text: `This is a copy of ${shared.by ? `${shared.by}'s review` : 'a review'}, as it stood on ${new Date(shared.at).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}. Read it, walk its side trips, and add comments of your own: they stay in this browser until you save a copy to send back.` }),
+      h('label.sign', null, 'Sign comments as ', name));
+  }
+
   /** How often the page asks whether a command is waiting for the review's answer. */
   const ANSWER_POLL_MS = 3000;
   let answersTimer: ReturnType<typeof setTimeout> | undefined;
@@ -650,7 +708,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     return h('div.basebar', { role: 'group', 'aria-label': 'Base of the review' },
       s.baseNote ? h('span.base-note', { text: s.baseNote }) : null,
       text ? h('span', { text }) : null,
-      others.map((o) => h('button.btn.sm', { title: `${o.ref} is ${o.why}`, onclick: () => void switchBase(o) },
+      (live ? others : []).map((o) => h('button.btn.sm', { title: `${o.ref} is ${o.why}`, onclick: () => void switchBase(o) },
         `Review against ${o.ref}`, h('span.muted', { text: counts(o.total) }))));
   }
 
@@ -758,7 +816,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         h('div.sk-top', null, h('span.fn', { title: f.path, text: f.path }), h('span.sp'), h('span.fs.a', { text: `+${f.additions}` })),
         h('div.sk-a', null,
           h('button.link', { onclick: () => openTrip({ kind: 'place', path: f.path, line: 1, label: base(f.path) }, home) }, 'Peek'),
-          h('button.link', { onclick: () => void override(f.path, 'show') }, 'Show once'))));
+          live ? h('button.link', { onclick: () => void override(f.path, 'show') }, 'Show once') : null)));
     }
     el.append(h('div.sk', null, h('button.btn.sm', { onclick: () => void openRules() }, 'Edit rules')));
     return el;
@@ -903,9 +961,22 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     return S.data.state.comments.filter((c) => c.anchor.path === path && c.anchor.side === side && (c.anchor.endLine ?? c.anchor.line) === line);
   }
 
+  /**
+   * Is this somebody else's comment? In a review, one that came with a shared copy under another
+   * name. In a copy, every comment the copy came with: the reader's own are the ones not sent.
+   */
+  const theirs = (c: Comment) => (live ? !!c.author && !!c.origin && c.author !== S.data.state.me : c.sent);
+  /** Who wrote a comment that is somebody else's. */
+  const writer = (c: Comment) => c.author ?? "The review's author";
+  /** Whose a comment is and how it stands, in a few words. */
+  function commentLabel(c: Comment): string {
+    if (theirs(c)) return `${writer(c)}${live ? (c.sent ? ', sent to the agent' : ', from a shared copy, not sent yet') : ''}`;
+    if (!live) return 'Your comment, kept in this browser';
+    return c.sent ? 'Sent to the agent' : 'Your comment, not sent yet';
+  }
   function noteEl(c: Comment) {
-    return h(`div.note${c.sent ? '.sent' : ''}`, null,
-      h('div.note-h', null, h('span', { text: c.sent ? 'Sent to the agent' : 'Your comment, not sent yet' }), h('span.sp'),
+    return h(`div.note${c.sent ? '.sent' : ''}${theirs(c) ? '.theirs' : ''}`, null,
+      h('div.note-h', null, h('span', { text: commentLabel(c) }), h('span.sp'),
         c.sent ? null : h('button.link', { onclick: () => void removeComment(c.id) }, 'Remove')),
       h('div', { text: c.body }));
   }
@@ -1432,9 +1503,16 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     renderJourney();
   }
 
+  /**
+   * In a copy: the panes its reader has just asked for. A copy holds what its author opened, so most
+   * of what a reader asks for is not in it; such a pane is taken away again with the reason, rather
+   * than left standing empty. The panes the copy came with stay, whatever they hold.
+   */
+  const asked = new Set<string>();
   function openTrip(target: PaneTarget, originEl: HTMLElement | null, section?: Pane['section']) {
     const from = originEl?.dataset.pane && originEl.dataset.pane !== 'out' ? originEl.dataset.pane : 'home';
     const { pane, existing } = S.canvas.trails.open(homeKey(), target, from, section);
+    if (!live && !existing) asked.add(pane.id);
     renderTrips();
     const el = paneEl(pane.id)!;
     if (existing) {
@@ -1605,11 +1683,21 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
   async function fillTrip(p: Pane, body: HTMLElement) {
     try {
       const t = p.target;
-      if (t.kind === 'symbol') return await fillSymbol(t, body);
-      body.replaceChildren(...(t.kind === 'place' ? await placeBody(t.path, t.line) : t.kind === 'history' ? await historyBody(t) : await commitBody(t)));
-      markOrigins();
+      if (t.kind === 'symbol') await fillSymbol(t, body);
+      else {
+        body.replaceChildren(...(t.kind === 'place' ? await placeBody(t.path, t.line) : t.kind === 'history' ? await historyBody(t) : await commitBody(t)));
+        markOrigins();
+      }
+      // It holds what was asked for: it stays, like the panes the copy came with.
+      asked.delete(p.id);
     } catch (err) {
-      body.replaceChildren(h('div.empty', { text: `Could not load this: ${err instanceof Error ? err.message : String(err)}` }));
+      const why = err instanceof Error ? err.message : String(err);
+      // In a copy the usual reason is no fault: the reader asks for what its author never opened, and the copy says so.
+      if (asked.delete(p.id)) {
+        closeTrip(p.id);
+        return toast(why);
+      }
+      body.replaceChildren(h('div.empty', { text: live ? `Could not load this: ${why}` : why }));
     }
   }
 
@@ -1921,7 +2009,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       out.push(h('section.sec', null, fileBlock(v, f, { home: false, around: line }), moveButton(path, line)));
       return out;
     }
-    const r = await client.call('text.read', { changeSetId: id(), path, start: Math.max(1, line - 12), end: line + 40 });
+    const r = await client.call('text.read', { changeSetId: id(), path, ...placeLines(line) });
     out.push(h('section.sec', null, h('div.pv', null, plainCode(path, r.start, r.lines, line)), h('p.muted.fs', { text: `Lines ${r.start} to ${r.start + r.lines.length - 1} of ${r.total}. This file is not part of the change; it is shown read-only.` })));
     return out;
   }
@@ -1968,7 +2056,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         h('td.mono', { text: r.pattern }),
         h('td', null, h(`span.tag${r.attribute === 'review' ? (r.value === 'show' ? '.good' : '.warn') : '.gen'}`, { text: `${r.attribute}${r.value === 'set' ? '' : r.value === 'unset' ? ' (unset)' : `=${r.value}`}` })),
         h('td', null, scopeName[r.scope] ?? r.scope, h('div.muted.mono', { text: `${r.file}:${r.line}` })),
-        h('td', null, r.scope === 'mine' || r.scope === 'global' ? h('button.link', { onclick: async () => { await client.call('rules.remove', { dir: client.dir, scope: r.scope as 'mine' | 'global', line: r.line }); closeSheet(); await load(); void openRules(); } }, 'Remove') : null))));
+        h('td', null, live && (r.scope === 'mine' || r.scope === 'global') ? h('button.link', { onclick: async () => { await client.call('rules.remove', { dir: client.dir, scope: r.scope as 'mine' | 'global', line: r.line }); closeSheet(); await load(); void openRules(); } }, 'Remove') : null))));
     const pattern = h('input', { type: 'text', placeholder: 'server/gen/**   or   *.snap', 'aria-label': 'Pattern' });
     const value = h('select', { 'aria-label': 'What the rule says' }, h('option', { value: 'skip', text: 'Skip in reviews' }), h('option', { value: 'show', text: 'Always show' }));
     const scope = h('select', { 'aria-label': 'Where the rule lives' }, h('option', { value: 'mine', text: 'Yours, this repository' }), h('option', { value: 'global', text: 'Yours, every repository' }));
@@ -1985,8 +2073,10 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       s.rulesDelta.length ? h('div.box.warn', { text: `This change edits .gitattributes. If its edits applied, ${s.rulesDelta.length} files would change: ${s.rulesDelta.slice(0, 5).map((d) => `${base(d.path)} (${d.withChange})`).join(', ')}${s.rulesDelta.length > 5 ? ', …' : ''}.` }) : h('span'),
       h('h3', { text: 'Rules in effect, strongest first' }),
       rules.length ? table : h('p.muted', { text: 'No rules mention review or linguist-generated.' }),
-      h('h3', { text: 'Add a rule' }),
-      h('div.form', null, pattern, value, scope, h('button.btn.pri', { onclick: () => void add() }, 'Add rule')),
+      ...(live ? [
+        h('h3', { text: 'Add a rule' }),
+        h('div.form', null, pattern, value, scope, h('button.btn.pri', { onclick: () => void add() }, 'Add rule')),
+      ] : [h('p.muted', { style: { marginTop: '8px' }, text: 'These are the rules as they applied when this review was shared.' })]),
       h('p.muted', { style: { marginTop: '8px' }, text: 'Your rules go to .git/info/attributes (this repository, every worktree) or your global attributes file. To share one, add the same line to .gitattributes in a pull request; it takes effect once it reaches the base branch.' }),
       h('h3', { text: `Skipped in this change (${skipped().length})` }),
       h('table.rt', null, ...skipped().map((f) => h('tr', null, h('td.mono', { text: f.path }), h('td.muted', { text: describe(f.decidedBy) })))));
@@ -2007,10 +2097,22 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       toast(`Sent ${n} comment${n === 1 ? '' : 's'} to the agent.`);
     };
     const list = all.length ? h('div', null, all.map((c) => h('div.cm', null,
-      h('div.where', null, h('span', { text: `${c.anchor.path}:${c.anchor.line}${c.anchor.side === 'old' ? ' (removed code)' : ''}` }), c.sent ? h('span.tag', { text: 'sent' }) : h('span.tag.warn', { text: 'not sent' })),
+      h('div.where', null, h('span', { text: `${c.anchor.path}:${c.anchor.line}${c.anchor.side === 'old' ? ' (removed code)' : ''}` }),
+        theirs(c) ? h('span.tag', { text: writer(c) }) : null,
+        !live ? (theirs(c) ? null : h('span.tag.good', { text: 'yours' })) : c.sent ? h('span.tag', { text: 'sent' }) : h('span.tag.warn', { text: 'not sent' })),
       c.quote ? h('pre.mono', { style: { margin: '4px 0', whiteSpace: 'pre-wrap', color: 'var(--fg2)' }, text: c.quote }) : null,
       h('div', { text: c.body })))) : h('p', { text: 'No comments yet. Hover a line and press the + beside its number.' });
     const copy = () => void navigator.clipboard?.writeText(markdown).then(() => toast('Copied as Markdown.'), () => toast('Copy is not available here.'));
+    if (!live) {
+      const n = comments.length;
+      return openSheet('Comments', list,
+        h('p.muted', { text: n
+          ? `Your ${n === 1 ? 'comment is' : `${n} comments are`} kept in this browser. To send ${n === 1 ? 'it' : 'them'} back, save a copy of this file with ${n === 1 ? 'it' : 'them'} in it, or copy ${n === 1 ? 'it' : 'them'} as text.`
+          : 'To comment, hover a line and press the + beside its number. Your comments stay in this browser until you save a copy to send back.' }),
+        h('div.crow', null,
+          h('button.btn.pri', { disabled: !n, onclick: () => { closeSheet(); void shareNow(); } }, n ? `Save a copy with my ${n === 1 ? 'comment' : `${n} comments`}` : 'Save a copy'),
+          h('button.btn', { disabled: !n, onclick: copy }, 'Copy as Markdown')));
+    }
     const answers = client.answers;
     if (answers) {
       // A command can ask for this review's answer: the comments not sent yet, or approval with none.

@@ -27,6 +27,12 @@ Commands
                              process that the command starts: it keeps the page, and the language
                              servers, between commands, and ends when nothing has needed it for a while
   background [status|stop]   How the background process stands and which reviews it has open, or stop it
+  share [DIRECTORY] [--out <file>]
+                             Save the review as one file to hand to somebody: the change, your comments
+                             and your lines of inquiry, with the code they show. It opens in any
+                             browser, with no repository and no server, and its reader can comment.
+                             Saved where you are, or in Downloads when you are inside the repository
+  import <file> [DIRECTORY]  Take the comments a reader wrote in a shared file into your review
   serve [--port 4173]        Open the review in a browser and keep it open, with nobody waiting on it
   nav <path>:<line>[:<col>] <name>
                              Look a name up where it is written: by text search at once, then by the
@@ -56,6 +62,7 @@ const { values, positionals } = parseArgs({
     open: { type: 'boolean' },
     pr: { type: 'boolean' },
     background: { type: 'boolean' },
+    out: { type: 'string' },
     wait: { type: 'string' },
     dir: { type: 'string', default: process.cwd() },
     base: { type: 'string' },
@@ -235,6 +242,59 @@ async function main() {
           ...(values.pr === false ? { pullRequests: false } : {}),
           ...(values.background === false ? { background: false } : {}),
         });
+        return;
+      }
+      case 'share': {
+        const { targetFor } = await import('@raven/core');
+        const { shareFile, writeShare } = await import('./share.ts');
+        const { isAbsolute, join: joinPath, relative, resolve: resolvePath } = await import('node:path');
+        const { existsSync, realpathSync } = await import('node:fs');
+        const { homedir, tmpdir } = await import('node:os');
+        const t = await targetFor(rest[0] ?? values.dir!, { ...(values.base ? { base: values.base, baseReason: 'the base given with --base' } : {}), ...(values.pr === false ? { pullRequests: false } : {}) });
+        // The same review the page and Paseo show: its comments and its canvas are the ones kept with it.
+        const s = await engine.open({ dir: t.dir, ...(t.base ? { base: t.base, ...(t.baseReason ? { baseReason: t.baseReason } : {}) } : {}), head: values.head ?? 'WORKTREE', ...(t.reviewId ? { reviewId: t.reviewId } : {}) });
+        const file = await shareFile(engine, s.id, { title: values.title ?? t.title, ...(t.pullRequest ? { pullRequest: t.pullRequest } : {}) });
+        // A file saved inside the repository would turn up in the change it is about, and in a commit
+        // made without looking. So when the command is run in there with no place given, the file
+        // goes to the Downloads folder, or failing that among the temporary files; and a place that
+        // was given, and is inside, is said to be.
+        const real = (dir: string) => { try { return realpathSync(dir); } catch { return dir; } };
+        const within = (dir: string) => { const rel = relative(real(t.dir), real(dir)); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)); };
+        const downloads = joinPath(homedir(), 'Downloads');
+        const path = values.out ? resolvePath(values.out) : joinPath(!within(process.cwd()) ? process.cwd() : existsSync(downloads) ? downloads : tmpdir(), file.name);
+        const inRepository = within(resolvePath(path, '..'));
+        await writeShare(path, file.html);
+        const { review, canvas } = file.snapshot;
+        if (values.json) return print({ file: path, bytes: Buffer.byteLength(file.html), files: s.shown.files, comments: review.comments.length, panes: canvas.panes.length, inRepository });
+        const count = (n: number, one: string, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
+        console.log([
+          `Saved ${tildePath(path)} (${formatBytes(Buffer.byteLength(file.html))}).`,
+          `It holds both sides of ${count(s.shown.files, 'shown file')}, ${review.comments.length ? count(review.comments.length, 'comment') : 'no comments'} and ${canvas.panes.length ? `${count(canvas.panes.length, 'side trip')} from ${count(new Set(canvas.panes.map((p) => p.root)).size, 'file')}` : 'no side trips'}.`,
+          'That is source code: send the file only to those who may read it. It opens in a browser, and its reader can comment; "raven import <file>" takes their comments into this review.',
+          ...(inRepository ? ['The file is inside the repository: it will show in the change as a new file, and be committed with the rest, until it is moved.'] : []),
+        ].join('\n'));
+        return;
+      }
+      case 'import': {
+        const [from, dir] = rest;
+        if (!from) throw new Error('Usage: raven import <file> [DIRECTORY]');
+        const { targetFor } = await import('@raven/core');
+        const { readShare } = await import('./share.ts');
+        const snapshot = await readShare(from);
+        const t = await targetFor(dir ?? values.dir!, { ...(values.base ? { base: values.base, baseReason: 'the base given with --base' } : {}), ...(values.pr === false ? { pullRequests: false } : {}) });
+        const s = await engine.open({ dir: t.dir, ...(t.base ? { base: t.base, ...(t.baseReason ? { baseReason: t.baseReason } : {}) } : {}), head: values.head ?? 'WORKTREE', ...(t.reviewId ? { reviewId: t.reviewId } : {}) });
+        const taken = await engine.takeIn(s.id, snapshot);
+        if (values.json) return print(taken);
+        const state = await engine.reviewState(s.id);
+        const writers = [...new Set(state.comments.filter((c) => c.origin === snapshot.id && !c.sent && c.author && c.author !== state.me).map((c) => c.author!))];
+        const count = (n: number, one: string, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
+        const took = [...(taken.added ? [count(taken.added, 'new comment')] : []), ...(taken.updated ? [`${count(taken.updated, 'comment')} that changed since you last took ${taken.updated === 1 ? 'it' : 'them'} in`] : [])];
+        console.log([
+          took.length
+            ? `Took in ${took.join(' and ')}${writers.length ? `, from ${writers.join(' and ')}` : ''}. ${taken.added + taken.updated === 1 ? 'It is' : 'They are'} in the review now, not sent yet.`
+            : 'There was nothing new in that file: every comment in it is in the review already, or you removed it here.',
+          ...(taken.sameChange ? [] : ['The change has moved on since that file was made, so a comment may sit beside other code than it was written about.']),
+        ].join('\n'));
         return;
       }
       case 'background': {

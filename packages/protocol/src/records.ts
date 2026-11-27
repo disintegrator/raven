@@ -8,6 +8,7 @@
 //                   canvas, and what the panes showed. It opens with no repository and no server.
 import { z } from 'zod';
 import { ChangeSetSummary, Comment, ViewedState } from './model.ts';
+import { snapshotRecord } from './page.ts';
 
 /** A record written by a newer raven than this one. It is not read, and never written over. */
 export class NewerFormat extends Error {
@@ -123,32 +124,22 @@ export const Snapshot = z.object({
   canvas: Canvas,
   /**
    * What the review showed: the answer to each call the page makes to draw it, under captureKey of
-   * the call. Both sides of every shown file, and what each pane on the canvas showed. A call that is
+   * the call (capture.ts). Both sides of every shown file, and what each pane on the canvas showed. A call that is
    * not here was not part of the review when it was shared.
    */
   captures: z.record(z.string(), z.unknown()),
 });
 export type Snapshot = z.infer<typeof Snapshot>;
 
-/** Parts of a call that do not change what it asks: which open change it names, how long to wait, the folder on that machine. */
-const NOT_ASKED = new Set(['changeSetId', 'wait', 'dir']);
-
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  if (typeof value === 'object' && value !== null) {
-    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
+/**
+ * The snapshot a file holds: a shared review's page (page.ts), or the snapshot's JSON on its own.
+ * Throws with a sentence for the person when the file is neither, when it does not hold what a
+ * snapshot holds, or when a newer raven than this one made it.
+ */
+export function readSnapshot(text: string): Snapshot {
+  const record = snapshotRecord(text);
+  if (versionOf(record, SNAPSHOT_FORMAT, SNAPSHOT_VERSION) === undefined) throw new Error('This file is not a shared review: it holds no snapshot.');
+  const parsed = Snapshot.safeParse(record);
+  if (!parsed.success) throw new Error(`This shared review cannot be read: "${parsed.error.issues[0]?.path.join('.') || 'the snapshot'}" is not what a snapshot holds there.`);
+  return parsed.data;
 }
-
-/** The name an answer is kept under in a snapshot: the method, and what was asked of it. */
-export function captureKey(method: string, input: unknown): string {
-  const asked = typeof input === 'object' && input !== null
-    ? Object.fromEntries(Object.entries(input as Record<string, unknown>).filter(([k]) => !NOT_ASKED.has(k)))
-    : {};
-  return `${method} ${stable(asked)}`;
-}
-
-/** The lines a place pane reads of a file that is not part of the change: some before the line, more after. */
-export const placeLines = (line: number): { start: number; end: number } => ({ start: Math.max(1, line - 12), end: line + 40 });

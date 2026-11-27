@@ -56,6 +56,8 @@ export class ReviewStore {
   private loaded?: Promise<void>;
   private readonly viewed = new Map<string, string>();
   private readonly comments = new Map<string, Comment>();
+  /** Comments the reviewer removed here: one of these does not return with a share. */
+  private readonly removed = new Set<string>();
   private readonly overrides = new Map<string, 'show' | 'skip'>();
   private base: { ref: string; over?: string } | undefined;
   private writes: Promise<void> = Promise.resolve();
@@ -144,10 +146,16 @@ export class ReviewStore {
         const before = this.comments.get(e.id);
         const author = e.author ?? before?.author;
         const origin = e.origin ?? before?.origin;
-        this.comments.set(e.id, { id: e.id, anchor: e.anchor, body: e.body, quote: e.quote, at: e.at, sent: before?.sent ?? false, ...(author ? { author } : {}), ...(origin ? { origin } : {}) });
+        // One taken in from a share is new to whoever the comments go to, also when it replaces an earlier wording.
+        const sent = e.origin ? false : before?.sent ?? false;
+        this.comments.set(e.id, { id: e.id, anchor: e.anchor, body: e.body, quote: e.quote, at: e.at, sent, ...(author ? { author } : {}), ...(origin ? { origin } : {}) });
+        this.removed.delete(e.id);
         break;
       }
-      case 'comment.remove': this.comments.delete(e.id); break;
+      case 'comment.remove':
+        this.comments.delete(e.id);
+        this.removed.add(e.id);
+        break;
       case 'override': e.value ? this.overrides.set(e.path, e.value) : this.overrides.delete(e.path); break;
       case 'sent': for (const id of e.ids) { const c = this.comments.get(id); if (c) c.sent = true; } break;
       case 'base': this.base = e.ref ? { ref: e.ref, ...(e.over ? { over: e.over } : {}) } : undefined; break;
@@ -192,24 +200,37 @@ export class ReviewStore {
   }
 
   async upsertComment(input: { id?: string; anchor: CommentAnchor; body: string; quote: string; author?: string }): Promise<Comment> {
+    await this.load();
     const id = input.id ?? randomUUID();
-    await this.record({ t: 'comment', at: new Date().toISOString(), id, anchor: input.anchor, body: input.body, quote: input.quote, ...(input.author ? { author: input.author } : {}) });
+    // The name given is for a new comment. An edit keeps who wrote it: the reviewer may reword what a reader sent back.
+    const author = this.comments.get(id)?.author ?? input.author;
+    await this.record({ t: 'comment', at: new Date().toISOString(), id, anchor: input.anchor, body: input.body, quote: input.quote, ...(author ? { author } : {}) });
     return this.comments.get(id)!;
   }
 
   /**
-   * Takes in comments that came back with a shared review, each as its author wrote it. One that is
-   * here already (the same comment, by its id) is left as it is. Returns how many were new.
+   * Takes in comments that came with a shared review, each as its writer wrote it. The same comment
+   * is known by its id:
+   *   - one that is not here is added;
+   *   - one that came with a share before, and that its writer has changed since, is taken as it now reads;
+   *   - the reviewer's own are never changed from outside, and one the reviewer removed here stays removed.
+   * What is taken in counts as not sent. Returns how many were added and how many changed.
    */
-  async takeIn(comments: Comment[], origin: string): Promise<number> {
+  async takeIn(comments: Comment[], origin: string): Promise<{ added: number; updated: number }> {
     await this.load();
-    const fresh = comments.filter((c) => !this.comments.has(c.id));
-    if (fresh.length) {
-      await this.record(...fresh.map((c): Event => ({
-        t: 'comment', at: c.at, id: c.id, anchor: c.anchor, body: c.body, quote: c.quote, ...(c.author ? { author: c.author } : {}), origin,
-      })));
+    const events: Event[] = [];
+    let added = 0;
+    let updated = 0;
+    for (const c of comments) {
+      if (this.removed.has(c.id)) continue;
+      const here = this.comments.get(c.id);
+      if (!here) added++;
+      else if (here.origin && Date.parse(c.at) > Date.parse(here.at) && (c.body !== here.body || c.anchor.path !== here.anchor.path || c.anchor.side !== here.anchor.side || c.anchor.line !== here.anchor.line || c.anchor.endLine !== here.anchor.endLine)) updated++;
+      else continue;
+      events.push({ t: 'comment', at: c.at, id: c.id, anchor: c.anchor, body: c.body, quote: c.quote, ...(c.author ? { author: c.author } : {}), origin });
     }
-    return fresh.length;
+    if (events.length) await this.record(...events);
+    return { added, updated };
   }
 
   async removeComment(id: string): Promise<void> {

@@ -41,11 +41,17 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
       put('nav.lookup', { name: t.name, from }, await engine.lookup(changeSetId, t.name, from));
       let precise: PreciseAnswer = await engine.precise(changeSetId, t.name, from, 10_000);
       for (const end = Date.now() + PRECISE_WAIT_MS; precise.status === 'pending' && Date.now() < end; ) precise = await engine.precise(changeSetId, t.name, from, 10_000);
-      if (precise.status === 'pending') precise = { status: 'unavailable', note: 'The language server was still reading the project when this review was shared, so this is the text-search answer.' };
+      // Why no server answered is about this machine (its settings, its folders, what is installed): the reader is told only that none did.
+      if (precise.status !== 'ready') {
+        precise = { status: 'unavailable', note: precise.status === 'pending'
+          ? 'The language server was still reading the project when this review was shared, so this is the text-search answer.'
+          : 'No language server answered this when the review was shared, so this is the text-search answer.' };
+      }
       put('nav.precise', { name: t.name, from }, precise);
     } else if (t.kind === 'place') {
       // A file of the change is drawn from both its sides, shown or not; any other from the lines around the place.
-      if (inChange.has(t.path)) file(t.path);
+      const f = inChange.get(t.path);
+      if (f && (f.newBlob || f.oldBlob)) file(t.path);
       else {
         const lines = placeLines(t.line);
         put('text.read', { path: t.path, ...lines }, await engine.read(changeSetId, t.path, lines.start, lines.end));
@@ -70,7 +76,8 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
     ...(about.pullRequest ? { pullRequest: about.pullRequest } : {}),
     // The folder the repository is in on this machine is nobody else's business: its name is kept.
     change: { ...summary, repoRoot: basename(summary.repoRoot) },
-    review: { viewed: state.viewed, comments: state.comments, overrides: state.overrides },
+    // Every comment says who wrote it: the reviewer's own are signed here, as they leave.
+    review: { viewed: state.viewed, comments: state.comments.map((c) => (c.author || !by ? c : { ...c, author: by })), overrides: state.overrides },
     canvas,
     captures,
   };

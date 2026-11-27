@@ -25,6 +25,25 @@ export interface ReviewClient {
    * that send comments to an agent of their own (Paseo) leave it out.
    */
   readonly answers?: Answers;
+  /**
+   * Makes a file that holds the review as it stands, to hand to somebody: the change, the comments
+   * and the canvas, with the code they show. Resolves with the file's name and its contents. Hosts
+   * that cannot make one leave it out.
+   */
+  share?(changeSetId: string): Promise<{ name: string; html: string }>;
+  /** Set when the page shows a copy of somebody's review (a shared file), not a review under way. */
+  readonly shared?: Shared;
+}
+
+/** A copy of a review, opened by a reader. */
+export interface Shared {
+  /** Whose review it is. */
+  by?: string;
+  /** When the copy was made. */
+  at: string;
+  /** The name the reader's own comments are signed with, once they have given one. */
+  name(): string | undefined;
+  setName(name: string): void;
 }
 
 /** Where an answer stands. `who` starts a sentence: "The command that opened this review". */

@@ -3,3 +3,4 @@
 export * from './client.ts';
 export * from './model/rows.ts';
 export * from './model/trail.ts';
+export * from './snapshot/client.ts';
