@@ -85,9 +85,9 @@ export const STYLE = `
 .raven-root .copybar input{font:inherit;padding:2px 6px;border-radius:5px;border:1px solid var(--line2);background:var(--s0);color:var(--fg)}
 .raven-root .note.theirs{box-shadow:inset 2px 0 0 var(--accent2)}
 .raven-root .waitbar .btn{margin-left:auto}
-.raven-root .done{grid-row:1/-1;align-self:center;justify-self:center;display:flex;flex-direction:column;gap:6px;width:100%;max-width:60ch;padding:24px}
-.raven-root .done h1{font-size:20px;font-weight:650}
-.raven-root .done p{line-height:1.55}
+.raven-root .finished{grid-row:1/-1;align-self:center;justify-self:center;display:flex;flex-direction:column;gap:6px;width:100%;max-width:60ch;padding:24px}
+.raven-root .finished h1{font-size:20px;font-weight:650}
+.raven-root .finished p{line-height:1.55}
 .raven-root .base-note{flex-basis:100%;color:var(--warn)}
 .raven-root .bar{display:flex;gap:2px;height:6px;margin-top:9px;border-radius:3px;overflow:hidden;background:var(--s2)}
 .raven-root .bar i{display:block;background:var(--accent)}

@@ -79,9 +79,9 @@ test('the page says somebody is waiting, takes the comments as the answer, and c
   await shot(page, 'answer-2-sheet');
 
   await page.locator('.sheet .crow button', { hasText: 'Send 1 comment' }).click();
-  await page.waitForSelector('.done');
-  assert.equal(await page.textContent('.done h1'), 'Sent 1 comment');
-  assert.match((await page.textContent('.done'))!, /The command that opened this review has it, and this review is closed\..*You can close this tab\./);
+  await page.waitForSelector('.finished');
+  assert.equal(await page.textContent('.finished h1'), 'Sent 1 comment');
+  assert.match((await page.textContent('.finished'))!, /The command that opened this review has it, and this review is closed\..*You can close this tab\./);
   assert.equal(await page.locator('.head, .sheet, .toast').count(), 0, 'nothing of the review is left to press');
   await shot(page, 'answer-3-closed');
   const answer = await served.answer;
@@ -97,8 +97,8 @@ test('approval with no comments is one press in the answer sheet', { skip }, asy
   const { page, served } = await open(true);
   await page.click('.waitbar button');
   await page.locator('.sheet .crow button', { hasText: 'Approve with no comments' }).click();
-  await page.waitForSelector('.done');
-  assert.equal(await page.textContent('.done h1'), 'Approved with no comments');
+  await page.waitForSelector('.finished');
+  assert.equal(await page.textContent('.finished h1'), 'Approved with no comments');
   assert.deepEqual(await served.answer, { decision: 'approved' });
   await page.close();
 });
@@ -150,7 +150,7 @@ test('with the background process, the page stays across commands and shows when
   await page.locator('.sheet .crow button', { hasText: /^Send 1 comment$/ }).click();
   await page.waitForFunction(() => /Sent 1 comment to a command\./.test(document.querySelector('.toast')?.textContent ?? ''));
   assert.match((await first.done).out, /Why twice\?/);
-  assert.equal(await page.locator('.done').count(), 0);
+  assert.equal(await page.locator('.finished').count(), 0);
   await barGone();
   assert.equal(await page.textContent('.btn:has-text("Comments") .count'), '0', 'nothing is left unsent');
   await shot(page, 'answer-5-stays');

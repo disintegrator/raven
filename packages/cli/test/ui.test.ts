@@ -141,6 +141,10 @@ test('marking viewed moves progress, and the toggle keeps your place', { skip },
   assert.equal(await page.getAttribute('.fr.cur', 'data-file'), `${T}certificate.go`);
   assert.ok(await page.$eval(`.fr.cur`, (el) => el.classList.contains('done')));
   await page.keyboard.press('t');
+  // A viewed row keeps its layout: kind, name and counts stay on one line.
+  const viewed = await page.$$eval('.p-out .fr.done, .p-out .dl.done', (els) => els.map((el) => getComputedStyle(el).flexDirection));
+  assert.ok(viewed.length > 0, 'a viewed row in the outline');
+  assert.deepEqual([...new Set(viewed)], ['row']);
 });
 
 test('the rules sheet lists rules and every skipped file with its reason', { skip }, async () => {

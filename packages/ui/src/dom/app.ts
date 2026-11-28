@@ -707,7 +707,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     clearTimeout(toastTimer);
     sheet = null;
     serversSheet = undefined;
-    root.replaceChildren(h('div.done', { role: 'status' }, h('h1', { text: title }), h('p', { text }), h('p.muted', { text: 'You can close this tab.' })));
+    root.replaceChildren(h('div.finished', { role: 'status' }, h('h1', { text: title }), h('p', { text }), h('p.muted', { text: 'You can close this tab.' })));
   }
 
   /**
