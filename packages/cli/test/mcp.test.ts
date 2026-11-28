@@ -12,7 +12,7 @@ import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { GONE } from '../src/ask.ts';
-import { createServer, DEFAULT_WAIT_SECONDS } from '../src/mcp.ts';
+import { createServer, DEFAULT_WAIT_SECONDS, type ReviewLink } from '../src/mcp.ts';
 import { TASKS_EXTENSION } from '../src/tasks.ts';
 import { call, raven, repository, stopWorlds, until, world, type World } from './world.ts';
 
@@ -32,11 +32,24 @@ const MODERN = '2026-07-28';
  * 2025 revisions; with `modern`, it speaks the 2026-07-28 revision, which opens differently and
  * carries more with each request. The same tools serve both.
  */
-async function host(w: World, cwd: string, tickMs = 15_000, modern = false): Promise<Client> {
-  const client = new Client({ name: 'raven-test-host', version: '1.0.0' }, modern ? { versionNegotiation: { mode: { pin: MODERN } } } : {});
+async function host(w: World, cwd: string, tickMs = 15_000, modern = false, shows?: (url: string, message: string) => 'accept' | 'decline' | 'cancel'): Promise<Client> {
+  const client = new Client({ name: 'raven-test-host', version: '1.0.0' }, {
+    ...(modern ? { versionNegotiation: { mode: { pin: MODERN } } } : {}),
+    // A host that can show the person a link says so, and shows it when a server asks.
+    ...(shows ? { capabilities: { elicitation: { url: {} } } } : {}),
+  });
+  if (shows) {
+    client.setRequestHandler('elicitation/create', async (request) => {
+      const params = request.params as { mode?: string; url?: string; message: string };
+      assert.equal(params.mode, 'url');
+      return { action: shows(params.url!, params.message) };
+    });
+  }
   if (modern) {
     // In this process still: the server's own handler takes the place of the network.
-    const handler = createMcpHandler(() => createServer({ env: w.env, cwd, tickMs }));
+    // A server is made for each request; as in `raven mcp`, what one request leaves for the next is shared.
+    const links = new Map<string, ReviewLink>();
+    const handler = createMcpHandler(() => createServer({ env: w.env, cwd, tickMs, links }));
     await client.connect(new StreamableHTTPClientTransport(new URL('http://raven.test/mcp'), { fetch: (input, init) => handler.fetch(new Request(input as string | URL, init)) }));
     assert.equal(client.getNegotiatedProtocolVersion(), MODERN);
   } else {
@@ -47,7 +60,7 @@ async function host(w: World, cwd: string, tickMs = 15_000, modern = false): Pro
   clients.push(client);
   return client;
 }
-interface Opened { review_id: string; link: string; local_url: string; tailnet_url?: string; title: string; base?: string; head?: string; files?: number; additions?: number; deletions?: number; already_open: boolean; browser_opened: boolean; notes: string[] }
+interface Opened { review_id: string; link: string; local_url: string; tailnet_url?: string; title: string; base?: string; head?: string; files?: number; additions?: number; deletions?: number; already_open: boolean; browser_opened: boolean; notes: string[]; next: string }
 interface Answered { decision: 'commented' | 'approved' | 'none'; message: string; comments: Array<Record<string, unknown>>; link?: string }
 const textOf = (result: { content: Array<{ type: string; text?: string }> }) => result.content.map((c) => c.text ?? '').join('\n');
 /** Where a page is, taken from its link: what the calls a page makes need. */
@@ -85,7 +98,7 @@ test('the server says what it is for, and offers two tools that say how they go 
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
   const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
-  assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Give the user the link, then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
+  assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Write the link in your reply to the user \(they see your reply, not tool results\), then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
   assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
   assert.deepEqual((opens.inputSchema as { required?: string[] }).required ?? [], [], 'a call with nothing means the folder the server was started in');
   assert.deepEqual(opens.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -155,6 +168,8 @@ test('open_review gives the page of a checkout, and the same page when asked aga
     [opened.link, undefined, 'Count twice', 'base', 'the working tree', 1, 2, 0, false, false, []],
   );
   assert.equal(at.base, `/r/${opened.review_id}`, 'the id names the page');
+  // What to do next is in the record too: some hosts show an agent the record and not the text.
+  assert.equal(opened.next, `Write this link in your reply to the user now, on a line of its own, and say the review is waiting for them there: they see your reply, not this result. Only then call wait_for_review with review_id "${opened.review_id}". Do not open the link or answer the review yourself.`);
   assert.equal(textOf(result), [
     'The review of "Count twice" is open: 1 file, +2 -0 against base.',
     'Give the user this link, and tell them the review is waiting for them there:',
@@ -256,9 +271,47 @@ for (const modern of [false, true]) test(`an answer is not lost when the caller 
   const quiet = await client.callTool({ name: 'wait_for_review', arguments: { review_id: opened.review_id, timeout_seconds: 1 } }, { onprogress: (p) => heard.push(p) });
   assert.equal((quiet.structuredContent as unknown as Answered).decision, 'none');
   assert.ok(heard.length >= 3, `told several times in a second: ${heard.length}`);
-  assert.ok(heard.every((p) => p.message === 'Waiting for the review of "feature" to be answered.' && p.total !== undefined && p.progress <= p.total));
+  assert.ok(heard.every((p) => p.message === `Waiting for the review of "feature" to be answered, at ${opened.link}` && p.total !== undefined && p.progress <= p.total));
   assert.deepEqual(heard.map((p) => p.progress), [...heard.map((p) => p.progress)].sort((a, b) => a - b), 'the seconds waited never go back');
 });
+
+for (const modern of [false, true]) {
+  test(`a host that can show a link is asked to show the review's, once, before the first wait (${modern ? '2026-07-28' : '2025'} revision)`, async () => {
+    const w = await world('', false);
+    const repo = repository();
+    const shown: Array<{ url: string; message: string }> = [];
+    const client = await host(w, repo.dir, 15_000, modern, (url, message) => {
+      shown.push({ url, message });
+      return 'accept';
+    });
+    const { opened } = await open(client, { base: 'base', title: 'Count twice' });
+    assert.deepEqual(shown, [], 'opening shows nothing: the agent is to give the link first');
+
+    // The first wait has the host show the link, then waits as ever.
+    assert.equal((await wait(client, opened.review_id, 0)).answered.decision, 'none');
+    assert.deepEqual(shown, [{ url: opened.link, message: 'Your review of "Count twice" is waiting for you at this page. Your comments, or your approval, go back to the agent.' }]);
+    // Once: the next wait, and a review opened again, do not show it again.
+    await wait(client, opened.review_id, 0);
+    await open(client, { base: 'base' });
+    await wait(client, opened.review_id, 0);
+    assert.equal(shown.length, 1);
+
+    // A person who declines the link still has their review: the wait goes on, and the answer comes back.
+    const other = repository();
+    const declining = await host(w, other.dir, 15_000, modern, () => 'decline');
+    const second = await open(declining, { base: 'base' });
+    const waiting = wait(declining, second.opened.review_id, 30);
+    const at = pageAt(second.opened.link);
+    await until(async () => (await state(at)).waiting === true);
+    await call(at, '/api/send', { changeSetId: await write(at, 'Name this better.') });
+    assert.equal((await waiting).answered.decision, 'commented');
+
+    // A host that cannot show a link is never asked.
+    const plain = await host(w, repository().dir, 15_000, modern);
+    const third = await open(plain, { base: 'base' });
+    assert.equal((await wait(plain, third.opened.review_id, 0)).answered.decision, 'none');
+  });
+}
 
 test('a review that is gone, and a call that is not one, are said as the tool\'s result', async () => {
   const w = await world('', false);

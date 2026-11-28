@@ -9,6 +9,11 @@
 // free, and the host brings the answer when the reviewer gives it. To any other host it is a call
 // that waits a while and says to ask again.
 //
+// The link is the one thing the person must have before any of that. The agent is told to hand it
+// on, in the result and not only in its text, since some hosts show an agent the result's record
+// alone. And where the host can show a link itself (a URL elicitation), the first wait on a review
+// asks it to, so the person has the link whatever the agent does.
+//
 // The server holds no review itself. Like the command, it asks the background process (daemon.ts,
 // through ask.ts), which serves the pages and keeps the language servers. So a review opened by a
 // tool is the page `raven review` gives for that checkout, and an answer given while nobody waits
@@ -19,7 +24,7 @@
 //
 // Standard output is the protocol's own channel: nothing here, and nothing this starts, writes to it.
 import { resolve as resolvePath } from 'node:path';
-import { CLIENT_CAPABILITIES_META_KEY, McpServer, MissingRequiredClientCapabilityError, ProtocolError, ProtocolErrorCode, type JSONRPCMessage, type ServerContext } from '@modelcontextprotocol/server';
+import { CLIENT_CAPABILITIES_META_KEY, inputRequired, McpServer, MissingRequiredClientCapabilityError, ProtocolError, ProtocolErrorCode, type InputRequiredResult, type JSONRPCMessage, type ServerContext } from '@modelcontextprotocol/server';
 import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
@@ -49,7 +54,23 @@ export interface McpOptions {
    * server keeps its own.
    */
   tasks?: WaitTasks;
+  /**
+   * The links of the reviews opened through this process, for the host to show. Like the waits, they
+   * must outlive the server that opened them; left out, this server keeps its own.
+   */
+  links?: Map<string, ReviewLink>;
 }
+
+/** A review's link, kept from open_review for the wait that follows. */
+export interface ReviewLink {
+  link: string;
+  title: string;
+  /** Whether the person has it already: a browser here opened it, or the host was asked to show it. */
+  shown: boolean;
+}
+
+/** Names the host's answer to the request to show a review's link, in the retried call. */
+const LINK_REQUEST = 'review_link';
 
 /**
  * How long wait_for_review waits unless told otherwise, for a host that does not take tasks. Several
@@ -104,6 +125,7 @@ const Opened = z.object({
   already_open: z.boolean().describe('True when the review was open before this call: this is the same page as before.'),
   browser_opened: z.boolean().describe('True when the page was also opened in a browser on the machine raven runs on.'),
   notes: z.array(z.string()).describe('Things worth telling the user about how the page is served.'),
+  next: z.string().describe('What to do now, before anything else.'),
 });
 
 const Answered = z.object({
@@ -162,6 +184,16 @@ function takesTasks(ctx: ServerContext): boolean {
   return declared?.extensions?.[TASKS_EXTENSION] !== undefined;
 }
 
+/**
+ * Can the host show the person a link (a URL elicitation)? A host of the 2026-07-28 revision says so
+ * on each request; one of the 2025 revisions said so once, when it connected.
+ */
+function showsLinks(ctx: ServerContext, connected: { elicitation?: { url?: unknown } } | undefined): boolean {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+  const declared = (envelope?.[CLIENT_CAPABILITIES_META_KEY] ?? connected) as { elicitation?: { url?: unknown } } | undefined;
+  return declared?.elicitation?.url !== undefined;
+}
+
 /** The server: raven's tools, answered through the background process, and its skill. One is made for each connection. */
 export async function createServer(options: McpOptions = {}): Promise<McpServer> {
   const env = options.env ?? process.env;
@@ -170,6 +202,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
   const tickMs = options.tickMs ?? 15_000;
   const asTasks = options.asTasks ?? true;
   const tasks = options.tasks ?? waitTasks({ env, answered, unanswered, failed });
+  const links = options.links ?? new Map<string, ReviewLink>();
   const server = new McpServer({ name: 'raven', title: 'Raven', version }, { instructions: instructions(asTasks) });
   (await skills()).attach(server);
 
@@ -188,6 +221,9 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
       // As the command does: a page that was open already is where the reviewer is, and one that is
       // published is meant for another machine than this one.
       const opening = !page.existing && !page.tailnet && openInBrowser(page.url, env);
+      // Kept for the wait, which may ask the host to show it. Asking again for the same review keeps what was shown.
+      links.set(page.id, { link, title: page.title, shown: opening || (links.get(page.id)?.shown ?? false) });
+      const next = `Write this link in your reply to the user now, on a line of its own, and say the review is waiting for them there: they see your reply, not this result. Only then call wait_for_review with review_id "${page.id}". Do not open the link or answer the review yourself.`;
       const s = page.summary;
       const notes = [
         ...page.notes,
@@ -208,7 +244,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
           review_id: page.id, link, local_url: page.url, ...(page.tailnet ? { tailnet_url: page.tailnet } : {}),
           title: page.title, ...(page.pullRequest ? { pull_request: page.pullRequest } : {}),
           ...(s ? { base: s.base, head: s.head, files: s.files, additions: s.additions, deletions: s.deletions } : {}),
-          already_open: page.existing, browser_opened: opening, notes,
+          already_open: page.existing, browser_opened: opening, notes, next,
         },
       };
     } catch (err) {
@@ -229,6 +265,28 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     }
   };
 
+  /**
+   * Before the first wait on a review, a host that can show the person a link is asked to show this
+   * one, so they have it whatever the agent said. The host shows it, and calls again with the
+   * person's answer (on the 2025 revisions the SDK asks the host itself, and calls this again).
+   * Whatever they answered, the wait then goes on: a declined link is still the review's page, and
+   * the agent was told to give it too. Each review's link is asked about once.
+   */
+  const showLink = (id: string, ctx: ServerContext): InputRequiredResult | undefined => {
+    if (ctx.mcpReq.inputResponses?.[LINK_REQUEST] !== undefined) return undefined;
+    const review = links.get(id);
+    if (!review || review.shown || !showsLinks(ctx, server.server.getClientCapabilities())) return undefined;
+    review.shown = true;
+    return inputRequired({
+      inputRequests: {
+        [LINK_REQUEST]: inputRequired.elicitUrl({
+          url: review.link,
+          message: `Your review of "${review.title}" is waiting for you at this page. Your comments, or your approval, go back to the agent.`,
+        }),
+      },
+    });
+  };
+
   /** The wait as a call that waits, for every other host: it ends after a while, saying to ask again. */
   const waitForReview = async ({ review_id: id, timeout_seconds: asked }: z.infer<typeof WaitInput>, ctx: ServerContext): Promise<ToolResult> => {
     try {
@@ -240,7 +298,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
         ...(token === undefined ? {} : {
           tick: (waited: number, on: Page) => void ctx.mcpReq.notify({
             method: 'notifications/progress',
-            params: { progressToken: token, progress: waited, total: Math.max(seconds, waited), message: `Waiting for the review of "${on.title}" to be answered.` },
+            params: { progressToken: token, progress: waited, total: Math.max(seconds, waited), message: `Waiting for the review of "${on.title}" to be answered, at ${on.tailnet ?? on.url}` },
           }).catch(() => {}),
         }),
       });
@@ -255,7 +313,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     title: 'Open a review',
     description: [
       'Opens the review of a checkout for the user and returns the link to its page. The page shows the change against its base (uncommitted work included), with code navigation; the user marks what they have read and comments on lines.',
-      'Give the user the link, then call wait_for_review with the review_id to wait for their answer. Do not open the link or answer the review yourself.',
+      'Write the link in your reply to the user (they see your reply, not tool results), then call wait_for_review with the review_id to wait for their answer. Do not open the link or answer the review yourself.',
       'Asking again for the same checkout returns the same page, with the user\'s marks and comments as they left them.',
     ].join(' '),
     inputSchema: OpenInput,
@@ -289,6 +347,8 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     if (name === 'wait_for_review') {
       const args = WaitInput.safeParse(given);
       if (!args.success) return refused(name, args.error);
+      const showing = showLink(args.data.review_id, ctx);
+      if (showing) return showing;
       // A host that takes tasks says so on each call that can become one, and only such a call is answered with one.
       return asTasks && takesTasks(ctx) ? waitAsTask(args.data) : waitForReview(args.data, ctx);
     }
@@ -354,7 +414,8 @@ export function runMcp(options: McpOptions = {}): Promise<void> {
     const env = options.env ?? process.env;
     // One host, one process: its waits are kept here, whichever server instance a call reaches.
     const tasks = options.tasks ?? waitTasks({ env, answered, unanswered, failed });
-    const handle = serveStdio(() => createServer({ ...options, tasks }), {
+    const links = options.links ?? new Map<string, ReviewLink>();
+    const handle = serveStdio(() => createServer({ ...options, tasks, links }), {
       transport: new Wire(),
       onerror: (err) => void process.stderr.write(`raven mcp: ${err.message}\n`),
     });

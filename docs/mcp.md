@@ -49,6 +49,29 @@ the call itself waits, a while at a time: "How long a call waits".
 `base`, `head` and `title`, as `raven review` does. Asked again for the same checkout, it returns
 the same page, with your marks and comments as you left them.
 
+## Getting the link to you
+
+The agent is meant to write the link in its reply before it waits. `open_review` says so in its
+text, and again in the `next` field of its record, because Claude Code shows an agent a result's
+record and not its text. Agents still skip it: in a run of Claude Code without a terminal (as Paseo
+starts it), Haiku and Opus both went straight from `open_review` to `wait_for_review`, and gave the
+link only after the wait. Each progress message of a waiting call names the link too.
+
+Where the host can show you a link itself, raven does not rely on the agent. Before the first wait
+on a review, `wait_for_review` asks the host to show you its link (a URL elicitation: on the
+2026-07-28 revision an `input_required` result, on the 2025 revisions an `elicitation/create`
+request that the SDK sends). The host calls again with your answer, and the wait goes on, whatever
+you answered. Each review's link is shown once, and not at all when the page already opened in a
+browser on this machine.
+
+| Host | What you see |
+|---|---|
+| Claude Code in a terminal | A dialog with the link: **Open in browser**, **I'm done, continue** or **Decline**. Continue, and the wait goes on (as a task) |
+| opencode | A dialog with the link: open or copy it, confirm, and submit |
+| Claude Code without a terminal, and Paseo | Nothing: the request is declined at once, and the wait goes on |
+
+The dialog holds the agent's call until you answer it, and while it is up it takes the keyboard.
+
 ## The skill
 
 The tools say what they do. The skill says how to drive raven with them, and with the command where
@@ -158,7 +181,7 @@ claude mcp add raven -- raven mcp --wait 120       # calls wait two hours unless
 Claude Code lets a tool call run for a long time (its limit is the `MCP_TOOL_TIMEOUT` setting), so
 a long wait suits those of its sessions that get no tasks. An agent can also say how long in each
 call (`timeout_seconds`, up to 12 hours). To a host that asks to hear of progress, a waiting call
-says every quarter minute that it still waits.
+says every quarter minute that it still waits, and where.
 
 ## What it shares with `raven review`
 
