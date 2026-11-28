@@ -1,8 +1,8 @@
 ---
 name: raven
-description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever raven, its tools (open_review, wait_for_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
+description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, describe_review, add_inquiry) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
 license: MIT
-compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review) or as the raven command in a shell.
+compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, describe_review, add_inquiry) or as the raven command in a shell. Explaining a change needs the tools.
 ---
 
 # Driving raven
@@ -14,9 +14,13 @@ answer, and the answer comes back to you: their comments, or approval with none.
 Your part is small and has an order: open the review, put its link in the user's hands, wait, then
 act on what they said.
 
+You can also write to them there. Asked how something works in the change, you answer in the review
+itself, as notes on the code that they walk through: "Explaining a change" below.
+
 ## Two ways in
 
-- **Tools.** When your host offers `open_review` and `wait_for_review`, use them.
+- **Tools.** When your host offers `open_review` and `wait_for_review`, use them. `describe_review`
+  and `add_inquiry` come with them, for explaining a change.
 - **The command.** Otherwise run `raven` in a shell.
 
 Both lead to the same review. There is one page for a checkout, whoever asks, and the user's marks
