@@ -22,7 +22,7 @@ const route = getRouteApi('/');
 
 type Named = Extract<PaneTarget, { kind: 'symbol' }>;
 /** Where the pane stands with the precise answer: being asked for (and what is said meanwhile), arrived, or not coming (and why). */
-type Asking = { state: 'asking'; text: string } | { state: 'done' } | { state: 'none'; note?: string; own?: string };
+type Asking = { state: 'asking'; text: string } | { state: 'done' } | { state: 'none'; note?: string; own?: string; fault?: boolean };
 
 export function SymbolBody({ target, from }: { target: Named; from: From }) {
   const { client } = useReviewContext();
@@ -40,7 +40,7 @@ export function SymbolBody({ target, from }: { target: Named; from: From }) {
   const asking: Asking =
     !answer || answer.status === 'pending'
       ? { state: 'asking', text: answer ? `asking ${answer.server ?? 'the language server'}${answer.note ? `: ${answer.note}` : ''}` : 'asking the language server' }
-      : { state: 'none', ...(answer.note ? { note: answer.note } : {}), ...(answer.own ? { own: answer.own } : {}) };
+      : { state: 'none', ...(answer.note ? { note: answer.note } : {}), ...(answer.own ? { own: answer.own } : {}), ...(answer.fault ? { fault: true } : {}) };
   return <SymbolView target={target} result={lookup.data} asking={asking} from={from} />;
 }
 
@@ -84,6 +84,18 @@ function SymbolView({ target, result: r, asking, from }: { target: Named; result
         ) : null}
         {precise ? (
           r.gaps?.length ? <Box>{`${r.server ?? 'The language server'} could not answer part of this. ${r.gaps.join('; ')}`}</Box> : null
+        ) : asking.state === 'none' && asking.note && asking.fault ? (
+          <>
+            {/* Something to put right, so it is not said in passing: its own box, in the colour of a warning. */}
+            <div role="alert" data-fault="" {...stylex.props(styles.box, styles.fault)}>
+              <strong {...stylex.props(styles.faultTitle)}>No precise answer: the language server could not give one</strong>
+              <p {...stylex.props(styles.faultWhy)}>{asking.note}</p>
+              <Button size="small" aria-label={`See the language servers, for ${label(target)}`} onClick={() => void navigate({ search: (s) => ({ ...s, sheet: 'servers' as const }) })} style={styles.decide}>
+                Open Lookups
+              </Button>
+            </div>
+            {o ? null : <Box>{found}</Box>}
+          </>
         ) : asking.state === 'none' && asking.note ? (
           <Box>
             {o ? asking.note : `${found} ${asking.note}`}
@@ -184,5 +196,12 @@ const styles = stylex.create({
     lineHeight: 1.5,
   },
   decide: { marginTop: 6 },
+  fault: {
+    borderColor: color.warn,
+    borderLeftWidth: 3,
+    backgroundColor: `color-mix(in srgb, ${color.warn} 14%, transparent)`,
+  },
+  faultTitle: { display: 'block', color: color.warn, fontSize: 13 },
+  faultWhy: { marginTop: 4, fontFamily: font.mono, fontSize: font.codeSize, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   muted: { color: color.textMuted },
 });

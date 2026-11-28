@@ -474,7 +474,8 @@ export class ReviewEngine {
       entries.delete(key);
       const err = entry.error;
       const note = err instanceof Unavailable ? err.message : `The language server could not answer: ${err instanceof Error ? err.message : String(err)}`;
-      return { status: 'unavailable', note, ...server, ...(err instanceof Unavailable && err.own ? { own: err.own } : {}) };
+      const fault = err instanceof Unavailable ? err.fault : true;
+      return { status: 'unavailable', note, ...server, ...(err instanceof Unavailable && err.own ? { own: err.own } : {}), ...(fault ? { fault } : {}) };
     }
     const doing = entry.session ? entry.session.busy() : 'Starting';
     return { status: 'pending', ...server, ...(doing ? { note: doing } : {}) };

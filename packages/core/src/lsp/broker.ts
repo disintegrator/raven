@@ -23,10 +23,16 @@ export class Unavailable extends Error {
    * not been allowed: the program's name ("tsc"). Allowing them would make the lookup work.
    */
   readonly own: string | undefined;
-  constructor(message: string, own?: string) {
+  /**
+   * Set when a server that should have answered could not: it is not installed, would not start or
+   * keeps stopping. Something for the person to put right, where the other reasons are how things are.
+   */
+  readonly fault: boolean;
+  constructor(message: string, own?: string, fault = false) {
     super(message);
     this.name = 'Unavailable';
     this.own = own;
+    this.fault = fault;
   }
 }
 
@@ -174,7 +180,7 @@ export class Broker {
     if (live?.running) return { session: live, language, spec };
     const refusal = this.refused.get(key);
     if (refusal) {
-      if (refusal.until > Date.now()) throw new Unavailable(refusal.reason, refusal.own);
+      if (refusal.until > Date.now()) throw new Unavailable(refusal.reason, refusal.own, !refusal.own);
       this.refused.delete(key);
     }
     let start = this.starting.get(key);
@@ -187,7 +193,7 @@ export class Broker {
 
   private refuse(key: string, spec: ServerSpec, folder: string, kind: Refusal['kind'], reason: string, forMs: number, own?: string): Unavailable {
     this.refused.set(key, { name: spec.name, folder, kind, reason, until: Date.now() + forMs, ...(own ? { own } : {}) });
-    return new Unavailable(reason, own);
+    return new Unavailable(reason, own, !own);
   }
 
   /**

@@ -115,13 +115,18 @@ test('with no server to ask, the pane says why and keeps the text-search answer'
   const page = await open({}, (s) => { s.lsp.servers[0]!.commands = [['gopls-that-is-not-installed']]; });
   await page.locator('[data-place] [data-name="Measure"]').first().click();
   const measure = trip(page, 'Measure');
-  await measure.locator('[data-info]').filter({ hasText: /was not found on the PATH/ }).waitFor({ timeout: 10_000 });
+  // A server that should have answered and could not is something to put right: a warning of its own, with the way to the servers.
+  const fault = measure.getByRole('alert');
+  await fault.filter({ hasText: /was not found on the PATH/ }).waitFor({ timeout: 10_000 });
   assert.equal((await tags(measure))[0], 'approximate: text search');
   assert.equal(await measure.locator('[data-asking]').count(), 0);
   assert.match(
-    (await measure.locator('[data-info]').textContent())!,
-    /Found by searching the text.*gopls-that-is-not-installed was not found on the PATH\. Install it, or give a full path as command under \[lsp\.servers\.go\]/,
+    (await fault.textContent())!,
+    /No precise answer: the language server could not give one.*gopls-that-is-not-installed was not found on the PATH\. Install it, or give a full path as command under \[lsp\.servers\.go\]/,
   );
+  assert.match((await measure.locator('[data-info]').textContent())!, /^Found by searching the text/);
+  await fault.getByRole('button', { name: /See the language servers/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   await lookupsSay(page, /text search/);
   await page.close();
 });

@@ -320,6 +320,11 @@ export const PreciseAnswer = z.object({
    * have not been allowed: the program's name ("tsc"). Allowing them (lsp.trust) makes the lookup work.
    */
   own: z.string().optional(),
+  /**
+   * unavailable, because a server that should have answered could not: it is not installed, would
+   * not start, keeps stopping or gave an error. Something to put right, and shown as such.
+   */
+  fault: z.boolean().optional(),
 });
 export type PreciseAnswer = z.infer<typeof PreciseAnswer>;
 

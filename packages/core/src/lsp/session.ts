@@ -107,7 +107,9 @@ export class Session {
     // started still holds the output open.
     const gone = (code: number | null, signal: NodeJS.Signals | null) => {
       const how = signal ? `was stopped by ${signal}` : `exited with code ${code}`;
-      const said = this.stderr.at(-1);
+      // The last few lines, not the last alone: a tool that starts the server for us (mise) ends on a
+      // line about itself, and says what went wrong above it.
+      const said = this.stderr.slice(-5).join(' ').slice(0, 500);
       this.end(`${basename(init.command.bin)} ${how}${said ? `: ${said}` : ''}`);
     };
     this.child.on('exit', (code, signal) => {
