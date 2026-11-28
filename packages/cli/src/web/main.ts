@@ -22,7 +22,7 @@ function unreachable() {
   const box = document.createElement('div');
   box.id = 'raven-gone';
   box.setAttribute('role', 'alert');
-  box.style.cssText = 'position:fixed;inset:auto 16px 16px 16px;z-index:1000;max-width:60ch;margin:0 auto;padding:12px 14px;border-radius:8px;background:#2b2118;color:#f3e8dc;font:14px/1.5 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.4)';
+  box.style.cssText = 'position:fixed;inset:auto 16px 16px 16px;z-index:1000;max-width:60ch;margin:0 auto;padding:12px 14px;background:#2b2118;color:#f3e8dc;font:14px/1.5 system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.4)';
   const text = document.createElement('p');
   text.style.margin = '0 0 8px';
   text.textContent = 'This review cannot be reached. If its command has ended, run it again for a new link: your marks and your comments are kept.';

@@ -60,8 +60,8 @@ export const STYLE = `
 .raven-root .seg.wseg button{font-family:var(--mono);font-size:11.5px;padding:0 7px}
 /* The diff of this file folds nothing: the two ways of showing it are one. */
 .raven-root .seg.vseg[data-same]{opacity:.6}
-.raven-root .count{min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--s3);font-size:11px;display:inline-flex;align-items:center;justify-content:center}
-.raven-root .tag{display:inline-flex;align-items:center;height:19px;padding:0 6px;border-radius:4px;font:600 11px/1 var(--ui);background:var(--s2);color:var(--fg2);white-space:nowrap;flex:none}
+.raven-root .count{min-width:18px;height:18px;padding:0 5px;background:var(--s3);font-size:11px;display:inline-flex;align-items:center;justify-content:center}
+.raven-root .tag{display:inline-flex;align-items:center;height:19px;padding:0 6px;font:600 11px/1 var(--ui);background:var(--s2);color:var(--fg2);white-space:nowrap;flex:none}
 .raven-root .tag.good{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}
 .raven-root .tag.warn{background:color-mix(in srgb,var(--warn) 20%,transparent);color:var(--warn)}
 .raven-root .tag.asking{background:transparent;box-shadow:inset 0 0 0 1px var(--line2);font-weight:500;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;display:inline-block;line-height:19px}
@@ -80,7 +80,7 @@ export const STYLE = `
   .raven-root .acts{margin-left:0;justify-content:flex-start;overflow-x:auto;scrollbar-width:none}
   .raven-root .cap{flex-wrap:wrap}
 }
-.raven-root .basebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px;padding:6px 10px;border-radius:6px;background:color-mix(in srgb,var(--accent2) 10%,transparent);font-size:12px;line-height:1.45}
+.raven-root .basebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px;padding:6px 10px;background:color-mix(in srgb,var(--accent2) 10%,transparent);font-size:12px;line-height:1.45}
 .raven-root .basebar .btn .muted{font-size:11px}
 .raven-root .waitbar{background:color-mix(in srgb,var(--warn) 14%,transparent)}
 .raven-root .copybar .sign{margin-left:auto;display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--fg2)}
@@ -91,7 +91,7 @@ export const STYLE = `
 .raven-root .finished h1{font-size:20px;font-weight:650}
 .raven-root .finished p{line-height:1.55}
 .raven-root .base-note{flex-basis:100%;color:var(--warn)}
-.raven-root .bar{display:flex;gap:2px;height:6px;margin-top:9px;border-radius:3px;overflow:hidden;background:var(--s2)}
+.raven-root .bar{display:flex;gap:2px;height:6px;margin-top:9px;overflow:hidden;background:var(--s2)}
 .raven-root .bar i{display:block;background:var(--accent)}
 .raven-root .cap{display:flex;justify-content:space-between;gap:14px;color:var(--fg2);font-size:12px;margin-top:4px}
 .raven-root .journey{display:flex;align-items:center;gap:6px;margin-top:7px;overflow-x:auto;white-space:nowrap;font-size:12px}
@@ -114,7 +114,7 @@ export const STYLE = `
 /* A pane's wrapper is as tall as the lanes it spans. The pane sticks to the top of the view inside it,
    so on every line that grows from a pane, that pane stays in sight on the left. */
 .raven-root .span{position:absolute}
-.raven-root .span>.pane{position:sticky;top:0;height:var(--vh,100%);border:1px solid var(--line2);border-radius:8px;overflow:hidden}
+.raven-root .span>.pane{position:sticky;top:0;height:var(--vh,100%);border:1px solid var(--line2);overflow:hidden}
 .raven-root .plane>.pane.ghost{position:absolute}
 .raven-root .pane.p-out{flex:0 0 var(--ow,280px);height:var(--vh,100%);position:sticky;left:0;top:0;z-index:7;border-right:1px solid var(--line)}
 .raven-root .links{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}
@@ -125,10 +125,10 @@ export const STYLE = `
 .raven-root .shade{display:none}
 .raven-root.map .shade{display:grid;place-items:center;position:absolute;inset:0;z-index:6;cursor:zoom-in;background:color-mix(in srgb,var(--s0) 30%,transparent)}
 .raven-root.map .shade:hover{background:color-mix(in srgb,var(--accent2) 16%,transparent)}
-.raven-root .shade-lab{max-width:92%;padding:.35em .7em;border:1px solid var(--line2);border-radius:.45em;background:var(--s0);color:var(--fg);font:600 calc(14px / var(--scale,1))/1.3 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.raven-root .shade-lab{max-width:92%;padding:.35em .7em;border:1px solid var(--line2);background:var(--s0);color:var(--fg);font:600 calc(14px / var(--scale,1))/1.3 var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .raven-root.map .span>.pane.focus{outline:calc(2px / var(--scale,1)) solid var(--accent2)}
 /* On the map a wrapper shows as a band: how far down the lines that grew from its pane reach. */
-.raven-root.map .span{border-radius:8px;background:color-mix(in srgb,var(--fg3) 12%,transparent)}
+.raven-root.map .span{background:color-mix(in srgb,var(--fg3) 12%,transparent)}
 .raven-root .shade-x{display:none}
 .raven-root.map .shade-x{display:grid;place-items:center;position:absolute;top:calc(8px / var(--scale,1));right:calc(8px / var(--scale,1));width:calc(24px / var(--scale,1));height:calc(24px / var(--scale,1));border:calc(1px / var(--scale,1)) solid var(--line2);border-radius:calc(6px / var(--scale,1));background:var(--s0);color:var(--fg2);font:calc(16px / var(--scale,1))/1 var(--ui);cursor:pointer}
 .raven-root.map .shade-x:hover{background:var(--bad);border-color:var(--bad);color:var(--s0)}
@@ -156,7 +156,7 @@ export const STYLE = `
 .raven-root .main{padding:12px 18px 80px}
 /* Stands where the first side trip will open, as wide as a pane. */
 .raven-root .plane>.pane.ghost{border:0;background:none;display:grid;place-items:center start;padding:20px 28px}
-.raven-root .ghost div{max-width:36ch;padding:14px 16px;border:1px dashed var(--line2);border-radius:10px;color:var(--fg2);line-height:1.55}
+.raven-root .ghost div{max-width:36ch;padding:14px 16px;border:1px dashed var(--line2);color:var(--fg2);line-height:1.55}
 .raven-root .x{width:22px;height:22px;border-radius:6px;display:inline-grid;place-items:center;color:var(--fg2);font-size:16px;flex:none}
 .raven-root .x:hover{background:var(--s2);color:var(--fg)}
 
@@ -186,8 +186,8 @@ export const STYLE = `
 .raven-root .sk-a{display:flex;gap:10px;font-size:12px;margin-top:1px}
 
 .raven-root .crumb{color:var(--fg2);font-size:12px;margin-bottom:6px}
-.raven-root .fb{border:1px solid var(--line2);border-radius:8px;margin-bottom:12px;background:var(--s0)}
-.raven-root .fb-h{display:flex;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid var(--line);background:var(--s0);min-height:34px;position:sticky;top:-12px;z-index:2;border-radius:7px 7px 0 0}
+.raven-root .fb{border:1px solid var(--line2);margin-bottom:12px;background:var(--s0)}
+.raven-root .fb-h{display:flex;align-items:center;gap:8px;padding:5px 10px;border-bottom:1px solid var(--line);background:var(--s0);min-height:34px;position:sticky;top:-12px;z-index:2}
 .raven-root .path{display:flex;font-family:var(--mono);font-size:var(--code-size);white-space:nowrap;min-width:0}
 .raven-root .path .dir{color:var(--fg3);overflow:hidden;text-overflow:ellipsis;min-width:0}
 .raven-root .path b{flex:none}
@@ -229,7 +229,7 @@ export const STYLE = `
 @keyframes pr-flash{from{background-color:color-mix(in srgb,var(--accent2) 45%,transparent)}}
 .raven-root .cbtn{position:absolute;left:calc(var(--lane,0px) + 3px);top:1px;width:17px;height:17px;border-radius:4px;background:var(--accent);color:var(--on-accent);font:600 13px/17px var(--ui);text-align:center;opacity:0}
 .raven-root .ln:hover .cbtn,.raven-root .cbtn:focus-visible{opacity:1}
-.raven-root .id{cursor:pointer;border-radius:2px}
+.raven-root .id{cursor:pointer}
 .raven-root .id:hover{background:color-mix(in srgb,var(--accent2) 24%,transparent);text-decoration:underline;text-underline-offset:3px}
 .raven-root .id.on{background:color-mix(in srgb,var(--accent2) 24%,transparent)}
 .raven-root .tok-keyword,.raven-root .tok-operatorKeyword,.raven-root .tok-modifier,.raven-root .tok-controlKeyword{color:var(--k)}
@@ -238,10 +238,10 @@ export const STYLE = `
 .raven-root .tok-number,.raven-root .tok-bool,.raven-root .tok-null,.raven-root .tok-atom,.raven-root .tok-literal,.raven-root .tok-propertyName{color:var(--n)}
 .raven-root .tok-definition{color:var(--f)}
 .raven-root .tok-typeName,.raven-root .tok-className,.raven-root .tok-namespace{color:var(--t)}
-.raven-root .note,.raven-root .composer{margin:4px 0 6px calc(104px + var(--lane,0px));max-width:min(74ch,calc(100% - 120px));padding:7px 10px;border:1px solid var(--line2);border-radius:6px;background:var(--s1);font-family:var(--ui);font-size:13px;white-space:normal;line-height:1.45}
+.raven-root .note,.raven-root .composer{margin:4px 0 6px calc(104px + var(--lane,0px));max-width:min(74ch,calc(100% - 120px));padding:7px 10px;border:1px solid var(--line2);background:var(--s1);font-family:var(--ui);font-size:13px;white-space:normal;line-height:1.45}
 .raven-root .note.sent{opacity:.7}
 /* A note that explains the code: written into the review, by an agent or anybody. It is no comment. */
-.raven-root .expl{margin:4px 0 6px calc(104px + var(--lane,0px));max-width:min(78ch,calc(100% - 120px));padding:7px 10px;border-radius:6px;background:color-mix(in srgb,var(--note) 9%,var(--s0));box-shadow:inset 3px 0 0 var(--note);font-family:var(--ui);font-size:13px;line-height:1.5;white-space:normal}
+.raven-root .expl{margin:4px 0 6px calc(104px + var(--lane,0px));max-width:min(78ch,calc(100% - 120px));padding:7px 10px;background:color-mix(in srgb,var(--note) 9%,var(--s0));box-shadow:inset 3px 0 0 var(--note);font-family:var(--ui);font-size:13px;line-height:1.5;white-space:normal}
 .raven-root .code.one .expl{margin-left:calc(72px + var(--lane,0px))}
 .raven-root .fb>.expl,.raven-root .body>.expl{margin:8px 10px;max-width:78ch}
 .raven-root .expl-h{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fg2);margin-bottom:3px}
@@ -249,7 +249,7 @@ export const STYLE = `
 .raven-root .expl-h>*{flex:none;white-space:nowrap}.raven-root .expl-h>span:nth-child(2){flex:0 1 auto}.raven-root .expl-h>.sp{flex:1}
 .raven-root .tag.exp{background:color-mix(in srgb,var(--note) 22%,transparent);color:var(--note)}
 .raven-root .expl p+p{margin-top:6px}
-.raven-root .expl code,.raven-root .iq-s code{font-family:var(--mono);font-size:.92em;padding:0 3px;border-radius:3px;background:var(--s2)}
+.raven-root .expl code,.raven-root .iq-s code{font-family:var(--mono);font-size:.92em;padding:0 3px;background:var(--s2)}
 .raven-root .expl-w{color:var(--warn);font-size:12px;margin-bottom:3px}
 .raven-root .expl.stale .expl-b{opacity:.75}
 .raven-root .expl-f{display:flex;gap:14px;margin-top:5px;font-size:12px}
@@ -268,10 +268,10 @@ export const STYLE = `
 .raven-root .sy{padding:12px 14px 2px}
 .raven-root .sy-name{font:600 15px/1.3 var(--mono);word-break:break-all}
 .raven-root .sy-tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
-.raven-root .sig{margin:10px 0 0;padding:6px 10px;border-radius:0 6px 6px 0;box-shadow:inset 2px 0 0 var(--accent2);background:var(--s1);font:var(--code-size)/var(--code-line) var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}
+.raven-root .sig{margin:10px 0 0;padding:6px 10px;box-shadow:inset 2px 0 0 var(--accent2);background:var(--s1);font:var(--code-size)/var(--code-line) var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}
 .raven-root .doc{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;max-width:72ch;color:var(--fg2);max-height:9em;overflow:auto}
 .raven-root .srv .why td{border-top:0;padding-top:0;color:var(--fg2);font-size:12px;line-height:1.5}
-.raven-root .eg{margin:6px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:6px;background:var(--s1);font:12px/1.5 var(--mono);overflow:auto;white-space:pre}
+.raven-root .eg{margin:6px 0 0;padding:10px 12px;border:1px solid var(--line);background:var(--s1);font:12px/1.5 var(--mono);overflow:auto;white-space:pre}
 .raven-root ul.plain{margin:4px 0 0;padding-left:18px}
 .raven-root .small{font-size:12px;line-height:1.5}
 .raven-root .box.ask p{margin:0 0 6px}
@@ -294,7 +294,7 @@ export const STYLE = `
 .raven-root .hist.folded .hist-h{opacity:.6}
 .raven-root .hist.cur{box-shadow:inset 3px 0 0 var(--accent2);padding-left:9px}
 .raven-root .sec .hist summary{padding:2px 0 0;font-weight:400}
-.raven-root .hdiff{margin-top:4px;border:1px solid var(--line);border-radius:6px;overflow:auto;background:var(--s0);font:var(--code-size)/var(--code-line) var(--mono)}
+.raven-root .hdiff{margin-top:4px;border:1px solid var(--line);overflow:auto;background:var(--s0);font:var(--code-size)/var(--code-line) var(--mono)}
 .raven-root .hdiff>div{white-space:pre-wrap;overflow-wrap:anywhere;padding:0 8px}
 .raven-root .hdiff .ha{background:var(--add-bg)}
 .raven-root .hdiff .hd{background:var(--del-bg)}
@@ -308,13 +308,13 @@ export const STYLE = `
 .raven-root .loc.open{background:color-mix(in srgb,var(--accent2) 18%,transparent)}
 .raven-root .where{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;color:var(--fg2)}
 .raven-root .txt{display:block;margin-top:1px;font-family:var(--mono);font-size:var(--code-size);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.raven-root .pv{margin:6px 0 8px;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--s0)}
-.raven-root .box{margin:8px 0;padding:8px 10px;border-radius:6px;font-size:12px;line-height:1.5}
+.raven-root .pv{margin:6px 0 8px;border:1px solid var(--line);overflow:hidden;background:var(--s0)}
+.raven-root .box{margin:8px 0;padding:8px 10px;font-size:12px;line-height:1.5}
 .raven-root .box.warn{background:color-mix(in srgb,var(--warn) 16%,transparent)}
 .raven-root .box.info{background:var(--s1);border:1px solid var(--line)}
 
 .raven-root .scrim{position:absolute;inset:0;z-index:60;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:16px}
-.raven-root .sheet{width:min(860px,100%);max-height:88%;overflow:auto;background:var(--s0);border:1px solid var(--line2);border-radius:10px;box-shadow:var(--shadow);padding:16px 18px 18px}
+.raven-root .sheet{width:min(860px,100%);max-height:88%;overflow:auto;background:var(--s0);border:1px solid var(--line2);box-shadow:var(--shadow);padding:16px 18px 18px}
 .raven-root .sheet-h{display:flex;align-items:center;gap:12px;margin-bottom:8px}
 .raven-root .sheet-h h2{font-size:16px;font-weight:650}
 .raven-root .sheet h3{font-size:13px;font-weight:600;margin:14px 0 6px}
@@ -324,8 +324,8 @@ export const STYLE = `
 .raven-root .rt th{font-size:12px;font-weight:600;color:var(--fg2);border-top:0}
 .raven-root .form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .raven-root .form input[type=text]{flex:1 1 240px;font-family:var(--mono);font-size:12px}
-.raven-root .cm{border:1px solid var(--line2);border-radius:8px;padding:8px 10px;margin-bottom:8px}
-.raven-root .toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:80;max-width:min(680px,92%);padding:8px 14px;border-radius:8px;background:var(--fg);color:var(--s0);line-height:1.4;box-shadow:var(--shadow)}
+.raven-root .cm{border:1px solid var(--line2);padding:8px 10px;margin-bottom:8px}
+.raven-root .toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:80;max-width:min(680px,92%);padding:8px 14px;background:var(--fg);color:var(--s0);line-height:1.4;box-shadow:var(--shadow)}
 .raven-root .empty{padding:40px 20px;color:var(--fg2);text-align:center;line-height:1.6}
 @media (prefers-reduced-motion:reduce){.raven-root *{animation:none!important}}
 `;
