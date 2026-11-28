@@ -5,7 +5,7 @@ import {
   ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,
   PullRequestInfo, ReviewState, Rule, RuleValue, Segment,
 } from './model.ts';
-import { Canvas, Snapshot } from './records.ts';
+import { Canvas, Inquiry, Snapshot } from './records.ts';
 
 const ChangeSetRef = z.object({ changeSetId: z.string() });
 
@@ -50,6 +50,34 @@ export const methods = {
     input: z.object({ changeSetId: z.string(), title: z.string().optional(), pullRequest: z.number().int().optional() }),
     output: Snapshot,
   },
+  /** The lines of inquiry written out for this review, each stop saying whether its lines have changed since. */
+  'notes.get': { input: ChangeSetRef, output: z.object({ inquiries: z.array(Inquiry) }) },
+  /**
+   * Writes a line of inquiry out, or writes one again: the one of the same title is replaced. Every
+   * stop must name a file that is there and lines that it has; one that does not is refused, by name.
+   */
+  'notes.put': {
+    input: z.object({
+      changeSetId: z.string(), title: z.string().min(1).max(200), summary: z.string().max(4000).optional(), author: z.string().max(80).optional(),
+      stops: z.array(z.object({
+        path: z.string().min(1), line: z.number().int().positive().optional(), endLine: z.number().int().positive().optional(), body: z.string().min(1).max(4000),
+      })).min(1).max(40),
+    }),
+    output: Inquiry,
+  },
+  /**
+   * Adds one note, by whoever reviews here: to the line of inquiry named by its id, or to the one
+   * of this title, which is begun when there is none.
+   */
+  'notes.add': {
+    input: z.object({
+      changeSetId: z.string(), inquiry: z.string().optional(), title: z.string().min(1).max(200).optional(),
+      stop: z.object({ path: z.string().min(1), line: z.number().int().positive().optional(), endLine: z.number().int().positive().optional(), body: z.string().min(1).max(4000) }),
+    }),
+    output: Inquiry,
+  },
+  /** Removes a line of inquiry, or with `stop` one note of it. One left with no note goes with its last. */
+  'notes.remove': { input: z.object({ changeSetId: z.string(), id: z.string(), stop: z.string().optional() }), output: z.object({}) },
   'comment.upsert': {
     input: z.object({ changeSetId: z.string(), id: z.string().optional(), anchor: CommentAnchor, body: z.string().min(1) }),
     output: Comment,

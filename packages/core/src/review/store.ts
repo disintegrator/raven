@@ -12,8 +12,8 @@ import { appendFile, copyFile, mkdir, readFile, rename, writeFile } from 'node:f
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import {
-  Canvas, CANVAS_FORMAT, CANVAS_VERSION, emptyCanvas, REVIEW_LOG_FORMAT, REVIEW_LOG_VERSION, versionOf,
-  type Comment, type CommentAnchor, type ReviewState, type Segment, type ViewedState,
+  Canvas, CANVAS_FORMAT, CANVAS_VERSION, emptyCanvas, Notes, NOTES_FORMAT, NOTES_VERSION, REVIEW_LOG_FORMAT, REVIEW_LOG_VERSION, versionOf,
+  type Comment, type Inquiry, type CommentAnchor, type ReviewState, type Segment, type ViewedState,
 } from '@raven/protocol';
 
 type Event =
@@ -63,11 +63,43 @@ export class ReviewStore {
   private writes: Promise<void> = Promise.resolve();
   /** Where the reviewer is and went: a record of its own, beside the log. */
   readonly canvasFile: string;
+  /** What was written to explain the change: a record of its own as well. */
+  readonly notesFile: string;
 
   constructor(commonDir: string, reviewId: string, root = stateRoot()) {
     const name = join(root, repoSlug(commonDir), reviewId.replace(/[^\w.-]/g, '_'));
     this.file = `${name}.jsonl`;
     this.canvasFile = `${name}.canvas.json`;
+    this.notesFile = `${name}.notes.json`;
+  }
+
+  /**
+   * The lines of inquiry written out for this review. Read from the file each time: an agent's host
+   * writes them through another process than the one a page asks. None when nothing is kept, or
+   * what is kept is not notes; a record from a newer raven is refused, and so never written over.
+   */
+  async inquiries(): Promise<Inquiry[]> {
+    if (!existsSync(this.notesFile)) return [];
+    let record: unknown;
+    try {
+      record = JSON.parse(await readFile(this.notesFile, 'utf8'));
+    } catch {
+      return [];
+    }
+    if (versionOf(record, NOTES_FORMAT, NOTES_VERSION) === undefined) return [];
+    const parsed = Notes.safeParse(record);
+    return parsed.success ? parsed.data.inquiries : [];
+  }
+
+  /** Changes the notes, one change after another. */
+  async changeInquiries(change: (inquiries: Inquiry[]) => Inquiry[]): Promise<void> {
+    const done = this.writes.then(async () => {
+      const inquiries = change(await this.inquiries());
+      await writeWhole(this.notesFile, `${JSON.stringify({ format: NOTES_FORMAT, version: NOTES_VERSION, inquiries }, null, 1)}\n`);
+    });
+    // A change that is refused is refused to whoever asked for it: the next one still goes through.
+    this.writes = done.catch(() => {});
+    await done;
   }
 
   private load(): Promise<void> {

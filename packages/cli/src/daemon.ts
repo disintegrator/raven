@@ -196,6 +196,24 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           say(socket, { event: 'session', ...info(entry), existing: true, ...(entry.session.target.pullRequest ? { pullRequest: entry.session.target.pullRequest } : {}), ...about, notes: [] });
         })();
       }
+      if (message.op === 'describe') {
+        const entry = byId.get(message.id);
+        if (!entry) return say(socket, { event: 'error', message: 'That review is not open any more: the background process has ended or closed it since. Ask for it again.' });
+        entry.session.lastActive = Date.now();
+        return void entry.session.describe().then(
+          (change) => say(socket, { event: 'described', change, ...info(entry) }),
+          (err: unknown) => say(socket, { event: 'error', message: err instanceof Error ? err.message : String(err) }),
+        );
+      }
+      if (message.op === 'inquiry') {
+        const entry = byId.get(message.id);
+        if (!entry) return say(socket, { event: 'error', message: 'That review is not open any more: the background process has ended or closed it since. Ask for it again.' });
+        entry.session.lastActive = Date.now();
+        return void entry.session.putInquiry(message.inquiry).then(
+          (inquiry) => say(socket, { event: 'inquiry', inquiry, ...info(entry) }),
+          (err: unknown) => say(socket, { event: 'error', message: err instanceof Error ? err.message : String(err) }),
+        );
+      }
       if (message.op !== 'review') return say(socket, { event: 'error', message: 'That is not something the background process does.' });
       void (async () => {
         const repo = await openRepo(message.dir);

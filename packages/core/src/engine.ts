@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { stat } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
+  Inquiry, NoteStop,
   BaseOption, Canvas, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer,
   LspStatus, NavResult, PreciseAnswer, PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Snapshot, Totals,
 } from '@raven/protocol';
@@ -736,6 +737,92 @@ export class ReviewEngine {
     await set.store.setBase(ref === hostBase ? null : ref, hostBase);
     this.sets.delete(changeSetId);
     return this.open(set.target);
+  }
+
+  /** The lines a note is about, as the file reads now; undefined when the file or the lines are not there. */
+  private async noteLines(set: OpenChangeSet, stop: { path: string; line?: number; endLine?: number }): Promise<string | undefined> {
+    const text = await this.headText(set, stop.path).catch(() => undefined);
+    if (text === undefined) return undefined;
+    if (stop.line === undefined) return '';
+    const lines = text.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    const end = stop.endLine ?? stop.line;
+    return stop.line <= lines.length && end <= lines.length ? lines.slice(stop.line - 1, end).join('\n') : undefined;
+  }
+
+  /** The lines of inquiry written out for this review. A stop whose lines no longer read as they did is marked. */
+  async inquiries(changeSetId: string): Promise<Inquiry[]> {
+    const set = this.get(changeSetId);
+    const kept = await set.store.inquiries();
+    return Promise.all(kept.map(async (inquiry) => ({
+      ...inquiry,
+      stops: await Promise.all(inquiry.stops.map(async (stop) => {
+        const now = await this.noteLines(set, stop);
+        return now === undefined || (stop.line !== undefined && now !== stop.quote) ? { ...stop, stale: true } : stop;
+      })),
+    })));
+  }
+
+  /**
+   * Writes a line of inquiry out; one of the same title is replaced. Each stop is checked against
+   * the repository as it stands, and the first that names a file or lines that are not there is
+   * refused by name, so whoever wrote it can put it right.
+   */
+  async putInquiry(changeSetId: string, input: { title: string; summary?: string | undefined; author?: string | undefined; stops: Array<{ path: string; line?: number | undefined; endLine?: number | undefined; body: string }> }): Promise<Inquiry> {
+    const set = this.get(changeSetId);
+    const stops: NoteStop[] = [];
+    for (const [i, s] of input.stops.entries()) stops.push(await this.noteStop(set, s, `Stop ${i + 1}`));
+    const title = input.title.trim();
+    const summary = input.summary?.trim();
+    const inquiry: Inquiry = { id: randomUUID().slice(0, 8), title, ...(summary ? { summary } : {}), author: input.author?.trim() || (await this.me(set.repo)) || 'Somebody', at: new Date().toISOString(), stops };
+    await set.store.changeInquiries((all) => {
+      const at = all.findIndex((q) => q.title === title);
+      // Written again, it keeps its place and its name among the others.
+      if (at < 0) return [...all, inquiry];
+      inquiry.id = all[at]!.id;
+      return all.map((q, k) => (k === at ? inquiry : q));
+    });
+    return inquiry;
+  }
+
+  /** A stop as it is kept: its place checked against the repository as it stands, and the lines it is about read. */
+  private async noteStop(set: OpenChangeSet, s: { path: string; line?: number | undefined; endLine?: number | undefined; body: string }, name: string): Promise<NoteStop> {
+    const where = `${name} (${s.path}${s.line ? `:${s.line}` : ''})`;
+    if (s.endLine !== undefined && (s.line === undefined || s.endLine < s.line)) throw new Error(`${where}: endLine needs a line, and comes after it.`);
+    const stop = { path: s.path.replace(/^\.\//, ''), ...(s.line !== undefined ? { line: s.line } : {}), ...(s.endLine !== undefined && s.endLine !== s.line ? { endLine: s.endLine } : {}) };
+    const quote = await this.noteLines(set, stop);
+    if (quote === undefined) throw new Error(`${where}: ${(await this.headText(set, stop.path).then(() => true, () => false)) ? 'the file has no such lines' : 'there is no such file in the repository as it stands'}. Paths are from the repository's root.`);
+    return { id: randomUUID().slice(0, 8), ...stop, body: s.body.trim(), ...(stop.line !== undefined ? { quote } : {}) };
+  }
+
+  /**
+   * Adds one note by whoever reviews here, signed with the name git signs their commits with: to
+   * the line of inquiry of this id, else to the one of this title, begun when there is none.
+   */
+  async addNote(changeSetId: string, input: { inquiry?: string; title?: string; stop: { path: string; line?: number | undefined; endLine?: number | undefined; body: string } }): Promise<Inquiry> {
+    const set = this.get(changeSetId);
+    const author = (await this.me(set.repo)) ?? 'The reviewer';
+    const stop = { ...(await this.noteStop(set, input.stop, 'The note')), author };
+    const title = input.title?.trim() || 'Notes';
+    let out: Inquiry | undefined;
+    await set.store.changeInquiries((all) => {
+      const at = all.findIndex((q) => (input.inquiry ? q.id === input.inquiry : q.title === title));
+      if (input.inquiry && at < 0) throw new Error('That line of inquiry is not in this review any more.');
+      out = at < 0
+        ? { id: randomUUID().slice(0, 8), title, author, at: new Date().toISOString(), stops: [stop] }
+        : { ...all[at]!, at: new Date().toISOString(), stops: [...all[at]!.stops, stop] };
+      return at < 0 ? [...all, out] : all.map((q, k) => (k === at ? out! : q));
+    });
+    return out!;
+  }
+
+  /** Removes a line of inquiry, or one note of it; one left with no note goes too. */
+  async removeInquiry(changeSetId: string, id: string, stop?: string): Promise<void> {
+    await this.get(changeSetId).store.changeInquiries((all) => all.flatMap((q) => {
+      if (q.id !== id) return [q];
+      const stops = stop ? q.stops.filter((s) => s.id !== stop) : [];
+      return stops.length ? [{ ...q, stops }] : [];
+    }));
   }
 
   /** Adds or edits a comment. The quoted code is taken from the change, so it reads even after edits. */

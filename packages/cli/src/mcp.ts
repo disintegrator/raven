@@ -28,7 +28,7 @@ import { CLIENT_CAPABILITIES_META_KEY, inputRequired, McpServer, MissingRequired
 import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
-import { answerOf, pageFor, type Answer, type Page } from './ask.ts';
+import { answerOf, describe, inquire, pageFor, WHO, type Answer, type Page } from './ask.ts';
 import { version } from './build-info.ts';
 import { openInBrowser } from './open.ts';
 import { SKILL_NAME, skillText } from './skill.ts';
@@ -86,6 +86,7 @@ const instructions = (asTasks: boolean) => [
   '1. Call open_review for the checkout. Give the user the link it returns.',
   `2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${asTasks ? ' On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again.' : ''}`,
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
+  'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a few sentences and the places in the code that show it, each with a note. They walk it in the review. It asks nothing of them: do not wait for an answer to it.',
   // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
   `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
 ].join('\n');
@@ -141,6 +142,41 @@ const Answered = z.object({
     author: z.string().optional().describe('Who wrote it, when it was not the reviewer: somebody the review was shared with.'),
   })),
   link: z.string().optional().describe('Where the review is, for as long as it is open.'),
+});
+
+const InquiryInput = z.object({
+  review_id: z.string().describe('The review_id that open_review returned.'),
+  title: z.string().min(1).max(200).describe('The question this answers, as the user would ask it: "How a certificate is renewed". Writing one of the same title again replaces it.'),
+  summary: z.string().max(4000).optional().describe('The answer in a few sentences: what the stops add up to. Shown above them.'),
+  stops: z.array(z.object({
+    path: z.string().describe('A file, from the repository\'s root. Any file as it stands in the checkout, changed or not.'),
+    line: z.number().int().positive().optional().describe('The first line the note is about. Leave it out for a note about the file as a whole.'),
+    end_line: z.number().int().positive().optional().describe('The last line, when the note is about more than one.'),
+    note: z.string().min(1).max(4000).describe('What to see here and why it matters to the question. Plain text; put names from the code in backticks.'),
+  })).min(1).max(40).describe('The places that show it, in the order to read them: where it starts, then what that calls or changes.'),
+});
+const DescribeInput = z.object({ review_id: z.string().describe('The review_id that open_review returned.') });
+const DescribedOut = z.object({
+  title: z.string(),
+  base: z.string().describe('What the change is reviewed against.'),
+  head: z.string().describe('What is reviewed: "the working tree", or a commit.'),
+  files: z.array(z.object({
+    path: z.string(), status: z.string(), additions: z.number().int(), deletions: z.number().int(),
+    skipped: z.boolean().optional().describe('True when a rule leaves the file out of the review: generated code, a lockfile.'),
+    units: z.array(z.object({ name: z.string(), kind: z.string(), lines: z.tuple([z.number().int(), z.number().int()]).optional().describe('First and last line in the file as it stands; absent for a declaration the change removed.') })).describe('The changed declarations: what the review shows the user, one at a time.'),
+  })),
+  more_files: z.number().int().optional().describe('How many more files the change has than are listed here.'),
+  inquiries: z.array(z.object({ title: z.string(), author: z.string(), stops: z.number().int() })).describe('The lines of inquiry already written into this review.'),
+  link: z.string(),
+});
+/** No more files than this are listed: a larger change is described by its largest files. */
+const DESCRIBE_FILES = 300;
+const Inquired = z.object({
+  inquiry_id: z.string(),
+  title: z.string(),
+  stops: z.number().int(),
+  link: z.string().describe('The review\'s page, where the user walks it.'),
+  message: z.string(),
 });
 
 const OpenInput = z.object({
@@ -308,6 +344,45 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     }
   };
 
+  const describeReview = async ({ review_id: id }: z.infer<typeof DescribeInput>): Promise<ToolResult> => {
+    try {
+      const said = await describe(id, env);
+      const { base, head, inquiries } = said.change;
+      const all = [...said.change.files].sort((a, b) => Number(!!a.skipped) - Number(!!b.skipped) || b.additions + b.deletions - (a.additions + a.deletions));
+      const files = all.slice(0, DESCRIBE_FILES);
+      const lines = [
+        `The review of "${said.title}" compares ${head} against ${base}: ${all.length} file${all.length === 1 ? '' : 's'}.`,
+        ...files.map((f) => `${f.path} (${f.status}, +${f.additions} -${f.deletions}${f.skipped ? ', skipped by a rule' : ''})${f.units.length ? `: ${f.units.map((u) => `${u.name}${u.lines ? ` ${u.lines[0]}-${u.lines[1]}` : ' (removed)'}`).join(', ')}` : ''}`),
+        ...(all.length > files.length ? [`And ${all.length - files.length} more files, each smaller than these.`] : []),
+        ...(inquiries.length ? [`Lines of inquiry already written: ${inquiries.map((q) => `"${q.title}" by ${q.author}`).join(', ')}.`] : []),
+      ];
+      return {
+        content: [text(lines.join('\n'))],
+        structuredContent: {
+          title: said.title, base, head, files: files.map((f) => ({ ...f, ...(f.skipped ? { skipped: true } : {}) })),
+          ...(all.length > files.length ? { more_files: all.length - files.length } : {}), inquiries, link: said.tailnet ?? said.url,
+        },
+      };
+    } catch (err) {
+      return failed(err);
+    }
+  };
+
+  const addInquiry = async ({ review_id: id, title, summary, stops }: z.infer<typeof InquiryInput>): Promise<ToolResult> => {
+    try {
+      const said = await inquire(id, {
+        title, ...(summary ? { summary } : {}), author: WHO,
+        stops: stops.map((s) => ({ path: s.path, ...(s.line !== undefined ? { line: s.line } : {}), ...(s.end_line !== undefined ? { endLine: s.end_line } : {}), body: s.note })),
+      }, env);
+      const link = said.tailnet ?? said.url;
+      const n = said.inquiry.stops.length;
+      const message = `"${said.inquiry.title}" is in the review of "${said.title}" as a line of inquiry with ${n} stop${n === 1 ? '' : 's'}. Tell the user it is there to walk, under "Lines of inquiry" in the outline of the review's page: ${link}. It explains and asks nothing of them: there is no answer to wait for.`;
+      return { content: [text(message)], structuredContent: { inquiry_id: said.inquiry.id, title: said.inquiry.title, stops: n, link, message } };
+    } catch (err) {
+      return failed(err);
+    }
+  };
+
   // The tools as hosts list them. What answers a call to one is set below, in place of the SDK's own.
   server.registerTool('open_review', {
     title: 'Open a review',
@@ -333,6 +408,29 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, waitForReview);
 
+  server.registerTool('describe_review', {
+    title: 'What a review holds',
+    description: [
+      'Says what a review that open_review opened holds: what it compares, its files, and for each file the changed declarations with their lines in the file as it stands.',
+      'Call it before add_inquiry, to write about the change the user sees and to point at lines that are there. It reads the checkout again each time, so call it again after you change code.',
+    ].join(' '),
+    inputSchema: DescribeInput,
+    outputSchema: DescribedOut,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, describeReview);
+  server.registerTool('add_inquiry', {
+    title: 'Explain the change as a line of inquiry',
+    description: [
+      'Writes an explanation into a review that open_review opened, for the user to walk there: a question, its answer in a few sentences, and the places in the code that show it, each with a note. Use it when the user asks how something works in a change, or to guide them through your own work before they review it.',
+      'Read the code first, and give real paths and line numbers of the checkout as it stands: a stop whose file or lines are not there is refused, and the result says which.',
+      'A stop with no line is a note about that file as a whole. Stops are read in the order given. Writing one of the same title again replaces it.',
+      'This explains; it is not a review comment and asks nothing of the user. Do not wait for an answer to it.',
+    ].join(' '),
+    inputSchema: InquiryInput,
+    outputSchema: Inquired,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, addInquiry);
+
   // Calls are answered here and not by the SDK's own handler, which holds every result to the tool's
   // declared output: a task is the one answer that is not that. So the two things that handler did
   // for these tools are done here: an unknown tool is refused, and arguments are checked.
@@ -343,6 +441,14 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     if (name === 'open_review') {
       const args = OpenInput.safeParse(given);
       return args.success ? openReview(args.data) : refused(name, args.error);
+    }
+    if (name === 'describe_review') {
+      const args = DescribeInput.safeParse(given);
+      return args.success ? describeReview(args.data) : refused(name, args.error);
+    }
+    if (name === 'add_inquiry') {
+      const args = InquiryInput.safeParse(given);
+      return args.success ? addInquiry(args.data) : refused(name, args.error);
     }
     if (name === 'wait_for_review') {
       const args = WaitInput.safeParse(given);

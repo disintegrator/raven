@@ -1,6 +1,6 @@
 # The records raven keeps
 
-raven writes three kinds of record. Each one says what it is and which version of that it is, so
+raven writes four kinds of record. Each one says what it is and which version of that it is, so
 that a later raven can read it, and an earlier raven refuses it in so many words instead of
 misreading it.
 
@@ -8,6 +8,7 @@ misreading it.
 |---|---|---|---|---|
 | Review log | `raven.review` | 1 | `<state>/<repository>/<review>.jsonl` | What a reviewer did: marks, comments, choices |
 | Canvas | `raven.canvas` | 1 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
+| Notes | `raven.notes` | 1 | `<state>/<repository>/<review>.notes.json` | What was written to explain the change |
 | Snapshot | `raven.snapshot` | 1 | Inside a shared file (`docs/sharing.md`) | A whole review, to hand to somebody |
 
 `<state>` is `$XDG_STATE_HOME/raven`, usually `~/.local/state/raven`. `<repository>` is the
@@ -87,6 +88,32 @@ for a review: with the same review open in two pages, the one that changed last 
 
 A canvas holds no code and no answers. It can be drawn again from the repository, or from a
 snapshot, which carries the answers.
+
+## The notes: `raven.notes`
+
+What somebody wrote to explain the change: lines of inquiry, each a question, an answer, and the
+places that show it. One document, written whole each time it changes.
+
+```json
+{
+  "format": "raven.notes", "version": 1,
+  "inquiries": [{
+    "id": "3f9a12c0", "title": "How a certificate is renewed", "summary": "…", "author": "An agent", "at": "…",
+    "stops": [
+      { "id": "a1b2c3d4", "path": "cert.go", "line": 188, "endLine": 201, "body": "…", "quote": "…" },
+      { "id": "e5f6a7b8", "path": "cert.go", "body": "…", "author": "Ada" }
+    ]
+  }]
+}
+```
+
+- A stop is about lines of a file as it stands (the new side of the diff), or about the file as a
+  whole when it has no `line`. Any file of the repository, changed or not.
+- `quote` is what the lines said when the note was written. When they no longer say that, the note
+  is given out as `stale`: it is kept, and says that the code has changed since.
+- `author` on an inquiry is who began it; on a stop, who wrote that note when it was somebody else.
+- Notes are apart from the review log on purpose. The log is what the reviewer did, and its
+  comments are what an agent is sent. A note explains, and is never sent.
 
 ## The snapshot: `raven.snapshot`
 

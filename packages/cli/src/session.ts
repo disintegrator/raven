@@ -9,7 +9,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handlers, type Handlers, type ReviewEngine } from '@raven/core';
-import { methods, type ChangeSetSummary, type Comment, type MethodName } from '@raven/protocol';
+import { methods, type ChangeSetSummary, type Comment, type Inquiry, type MethodName } from '@raven/protocol';
+import type { Described, InquiryInput } from './background.ts';
 import { body, HttpError, pageHeaders, pageHtml, pageScript, send } from './front.ts';
 import { shareFile } from './share.ts';
 
@@ -100,6 +101,30 @@ export class ReviewSession {
     });
     this.changeSet = summary.id;
     return summary;
+  }
+
+  /** What this review holds, as the checkout stands now. */
+  async describe(): Promise<Described> {
+    await this.opened;
+    const summary = await this.open(undefined);
+    const units = new Map<string, Described['files'][number]['units']>();
+    for (const s of this.engine.segments(summary.id)) {
+      const list = units.get(s.path) ?? [];
+      list.push({ name: s.name, kind: s.kind, ...(s.head ? { lines: s.head } : {}) });
+      units.set(s.path, list);
+    }
+    return {
+      base: summary.baseRef, head: summary.worktree ? 'the working tree' : summary.head,
+      files: summary.files.map((f) => ({ path: f.path, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.disposition === 'skipped' ? { skipped: true as const } : {}), units: units.get(f.path) ?? [] })),
+      inquiries: (await this.engine.inquiries(summary.id)).map((q) => ({ title: q.title, author: q.author, stops: q.stops.length })),
+    };
+  }
+
+  /** Writes a line of inquiry out in this review, checked against the checkout as it stands now. */
+  async putInquiry(input: InquiryInput): Promise<Inquiry> {
+    await this.opened;
+    const { id } = await this.open(undefined);
+    return this.engine.putInquiry(id, input);
   }
 
   /**

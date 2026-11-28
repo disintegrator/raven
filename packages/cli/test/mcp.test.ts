@@ -4,7 +4,8 @@
 // standard input and output, as a host does. That is also where a wait that runs as a task is
 // tried on the wire; tasks.test.ts tries the waits themselves.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client, CLIENT_CAPABILITIES_META_KEY, InMemoryTransport, StreamableHTTPClientTransport, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
@@ -91,12 +92,12 @@ test('the server says what it is for, and offers two tools that say how they go 
   const w = await world('', false);
   const client = await host(w, repository().dir);
   assert.equal(client.getServerVersion()?.name, 'raven');
-  assert.match(client.getInstructions() ?? '', /^raven shows a person a review of the changes in a checkout, in their browser.*\n1\. Call open_review.*\n2\. Call wait_for_review.*\n.*Never open the link or answer the review yourself\.\nThe skill "raven" that this server offers \(the resource skill:\/\/raven\/SKILL\.md\) says the rest:/s);
+  assert.match(client.getInstructions() ?? '', /^raven shows a person a review of the changes in a checkout, in their browser.*\n1\. Call open_review.*\n2\. Call wait_for_review.*\n.*Never open the link or answer the review yourself\.\nTo explain a change to the user.*\nThe skill "raven" that this server offers \(the resource skill:\/\/raven\/SKILL\.md\) says the rest:/s);
 
   assert.match(client.getInstructions() ?? '', /\n2\. Call wait_for_review .* call it again\. On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again\.\n/);
 
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
+  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry']);
   const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
   assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Write the link in your reply to the user \(they see your reply, not tool results\), then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
   assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
@@ -349,7 +350,7 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
     if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
     else assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review']);
+    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry']);
     // The skill comes over the same wire.
     const offered = new SkillsClient(client);
     assert.equal((await offered.read((await offered.list()).skills[0]!)).text, skillInRepo());
@@ -504,6 +505,80 @@ test('to a host that takes tasks the wait is a task: answered at once, asked abo
   assert.ok(await until(async () => (await state(at)).waiting === true));
   await client.close();
   assert.ok(await until(async () => (await state(at)).waiting === false));
+});
+
+test('add_inquiry writes an explanation into an open review, checked against the checkout, and asks for no answer', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const client = await host(w, repo.dir);
+  const { opened } = await open(client, { base: 'base' });
+  const at = pageAt(opened.link);
+  const change = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  const kept = async () => ((await call(at, '/api/rpc/notes.get', { changeSetId: change })).json as { inquiries: Array<{ id: string; title: string; summary?: string; author: string; stops: Array<{ id: string; path: string; line?: number; endLine?: number; body: string; quote?: string; stale?: boolean }> }> }).inquiries;
+  const add = (args: Record<string, unknown>) => client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, ...args } });
+
+  const tool = (await client.listTools()).tools.find((t) => t.name === 'add_inquiry')!;
+  assert.match(tool.description ?? '', /^Writes an explanation into a review that open_review opened.*This explains; it is not a review comment and asks nothing of the user\. Do not wait for an answer to it\.$/s);
+  assert.match(client.getInstructions() ?? '', /\nTo explain a change to the user .* call open_review, then describe_review .* and call add_inquiry/);
+
+  // What the review holds, to write about: its files, and the changed declarations with their lines.
+  const described = await client.callTool({ name: 'describe_review', arguments: { review_id: opened.review_id } });
+  assert.ok(!described.isError, textOf(described));
+  assert.deepEqual(described.structuredContent, {
+    title: 'feature', base: 'base', head: 'the working tree', link: opened.link, inquiries: [],
+    files: [{ path: 'a.go', status: 'modified', additions: 2, deletions: 0, units: [{ name: 'Two', kind: 'func', lines: [5, 5] }] }],
+  });
+  assert.equal(textOf(described), 'The review of "feature" compares the working tree against base: 1 file.\na.go (modified, +2 -0): Two 5-5');
+  assert.deepEqual([(await client.callTool({ name: 'describe_review', arguments: { review_id: 'never-opened' } })).isError, (await client.listTools()).tools.find((t) => t.name === 'describe_review')!.annotations?.readOnlyHint], [true, true]);
+
+  // Three stops: lines of a changed file, a file as a whole, and a file the change did not touch.
+  const first = await add({ title: 'How Two counts', summary: 'It calls `One` twice.', stops: [
+    { path: 'a.go', line: 5, note: '`Two` adds `One` to itself.' },
+    { path: './a.go', note: 'The whole package is this file.' },
+    { path: 'go.mod', line: 1, end_line: 1, note: 'The module it belongs to.' },
+  ] });
+  assert.ok(!first.isError, textOf(first));
+  const said = first.structuredContent as { inquiry_id: string; title: string; stops: number; link: string; message: string };
+  assert.deepEqual([said.title, said.stops, said.link], ['How Two counts', 3, opened.link]);
+  assert.match(said.message, /^"How Two counts" is in the review of "feature" as a line of inquiry with 3 stops\. Tell the user it is there to walk, .* there is no answer to wait for\.$/);
+  const [q] = await kept();
+  assert.deepEqual([q!.id, q!.title, q!.summary, q!.author], [said.inquiry_id, 'How Two counts', 'It calls `One` twice.', 'An agent']);
+  assert.deepEqual(q!.stops.map((s) => [s.path, s.line, s.endLine, s.body, s.quote, s.stale]), [
+    ['a.go', 5, undefined, '`Two` adds `One` to itself.', 'func Two() int { return One() + One() }', undefined],
+    ['a.go', undefined, undefined, 'The whole package is this file.', undefined, undefined],
+    ['go.mod', 1, undefined, 'The module it belongs to.', 'module example.test/app', undefined],
+  ]);
+  // Nobody waits, and nothing is to be answered: an explanation is no comment.
+  assert.deepEqual([await state(at), ((await call(at, '/api/rpc/review.get', { changeSetId: change })).json as { comments: unknown[] }).comments], [{ waiting: false, who: 'A command' }, []]);
+
+  // Written again under the same title, it is replaced, and keeps its name; another title is another one.
+  await add({ title: 'How Two counts', stops: [{ path: 'a.go', line: 3, note: 'It starts at `One`.' }] });
+  await add({ title: 'Where the module is named', stops: [{ path: 'go.mod', note: 'Here.' }] });
+  assert.deepEqual((await kept()).map((x) => [x.id, x.title, x.stops.length]), [[said.inquiry_id, 'How Two counts', 1], [(await kept())[1]!.id, 'Where the module is named', 1]]);
+
+  // A stop that is not there is refused by name, and nothing is kept of that call.
+  for (const [stops, why] of [
+    [[{ path: 'a.go', line: 3, note: 'fine' }, { path: 'nowhere.go', line: 1, note: 'x' }], 'Stop 2 (nowhere.go:1): there is no such file in the repository as it stands. Paths are from the repository\'s root.'],
+    [[{ path: 'a.go', line: 400, note: 'x' }], 'Stop 1 (a.go:400): the file has no such lines. Paths are from the repository\'s root.'],
+    [[{ path: 'a.go', end_line: 4, note: 'x' }], 'Stop 1 (a.go): endLine needs a line, and comes after it.'],
+    [[{ path: '../outside', note: 'x' }], 'Stop 1 (../outside): there is no such file in the repository as it stands. Paths are from the repository\'s root.'],
+  ] as const) {
+    const refused = await add({ title: 'Refused', stops });
+    assert.deepEqual([refused.isError, textOf(refused)], [true, why]);
+  }
+  assert.equal((await kept()).length, 2);
+  const none = await client.callTool({ name: 'add_inquiry', arguments: { review_id: 'never-opened', title: 'x', stops: [{ path: 'a.go', note: 'x' }] } });
+  assert.deepEqual([none.isError, textOf(none)], [true, GONE]);
+
+  // The reviewer's own note, through the page: on the agent's line of inquiry, under their own name. Git knows none here, so it is "The reviewer".
+  const added = (await call(at, '/api/rpc/notes.add', { changeSetId: change, inquiry: said.inquiry_id, stop: { path: 'a.go', line: 5, body: 'Mine.' } })).json as { author: string; stops: Array<{ body: string; author?: string }> };
+  assert.deepEqual([added.author, added.stops.map((s) => [s.body, s.author])], ['An agent', [['It starts at `One`.', undefined], ['Mine.', 'The reviewer']]]);
+  await call(at, '/api/rpc/notes.remove', { changeSetId: change, id: said.inquiry_id, stop: (await kept())[0]!.stops[1]!.id });
+
+  // The code moves on: a note about lines that no longer read the same says so.
+  writeFileSync(join(repo.dir, 'a.go'), 'package app\n\nfunc One() int { return 2 }\n\nfunc Two() int { return One() + One() }\n');
+  const moved = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  assert.deepEqual(((await call(at, '/api/rpc/notes.get', { changeSetId: moved })).json as { inquiries: Array<{ stops: Array<{ stale?: boolean }> }> }).inquiries.map((x) => x.stops.map((s) => s.stale ?? false)), [[true], [false]]);
 });
 
 test('raven mcp --no-tasks has every host wait in the call, and says nothing of tasks', async () => {

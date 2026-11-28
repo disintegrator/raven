@@ -64,6 +64,17 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
       if (commit.pr) put('history.pullRequest', { number: commit.pr }, await engine.pullRequest(changeSetId, commit.pr).catch(() => ({ unavailable: 'it could not be read when this review was shared' })));
     }
   };
+  // The lines of inquiry written out for the review, and the place of each stop, so that a reader can walk them.
+  const inquiries = await engine.inquiries(changeSetId);
+  put('notes.get', {}, { inquiries });
+  const stop = async (path: string, line: number): Promise<void> => {
+    const f = inChange.get(path);
+    if (f && (f.newBlob || f.oldBlob)) return file(path);
+    const lines = placeLines(line);
+    put('text.read', { path, ...lines }, await engine.read(changeSetId, path, lines.start, lines.end));
+  };
+  await Promise.all(inquiries.flatMap((q) => q.stops).map((s) => stop(s.path, s.line ?? 1).catch(() => {})));
+
   // A pane that cannot be read now (its file has gone since) is left out: the page says it is not part of the share.
   await Promise.all(canvas.panes.map((p) => pane(p).catch(() => {})));
 

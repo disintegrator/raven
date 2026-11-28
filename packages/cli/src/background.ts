@@ -11,7 +11,29 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateRoot } from '@raven/core';
 import { compiled, version } from './build-info.ts';
-import type { Comment } from '@raven/protocol';
+import type { Comment, Inquiry } from '@raven/protocol';
+
+/** A review as an agent needs to know it to write about it: what it compares, its files, and the units of each. */
+export interface Described {
+  base: string;
+  head: string;
+  files: Array<{
+    path: string; status: string; additions: number; deletions: number;
+    /** Left out of the review by a rule (generated code, a lockfile): it has no units. */
+    skipped?: true;
+    /** The changed declarations, each with its lines in the file as it stands. */
+    units: Array<{ name: string; kind: string; lines?: [number, number] }>;
+  }>;
+  inquiries: Array<{ title: string; author: string; stops: number }>;
+}
+
+/** A line of inquiry as whoever writes it gives it: a title, what it adds up to, and the places that show it. */
+export interface InquiryInput {
+  title: string;
+  summary?: string;
+  author?: string;
+  stops: Array<{ path: string; line?: number; endLine?: number; body: string }>;
+}
 
 export type Request =
   | {
@@ -23,6 +45,10 @@ export type Request =
   }
   /** Waits for the answer of a review that is open already: the one a session message named with this id. */
   | { op: 'wait'; id: string; who?: string }
+  /** Writes a line of inquiry out in a review that is open already, for its reader to walk. */
+  | { op: 'inquiry'; id: string; inquiry: InquiryInput }
+  /** What an open review holds: its files and their units, and what has been written to explain it. */
+  | { op: 'describe'; id: string }
   /** The command has the answer it was sent. */
   | { op: 'ack' }
   | { op: 'status' }
@@ -45,6 +71,8 @@ export type Event =
   | { event: 'answer'; decision: 'commented'; markdown: string; comments: Comment[] }
   | { event: 'answer'; decision: 'approved' }
   | { event: 'status'; pid: number; port: number; fingerprint: string; startedAt: string; sessions: SessionInfo[]; published?: string; unpublished?: string }
+  | ({ event: 'inquiry'; inquiry: Inquiry } & SessionInfo)
+  | ({ event: 'described'; change: Described } & SessionInfo)
   | { event: 'stopping' }
   | { event: 'error'; message: string };
 

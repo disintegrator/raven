@@ -65,12 +65,15 @@ function keyLookup(segments: Segment[], side: 'head' | 'base') {
   return (line: number) => spans.find((s) => line >= s.from && line <= s.to)?.key;
 }
 
-/** Rows with unchanged runs folded, keeping `context` lines around each change. */
-export function diffRows(view: FileView, context = 3): Row[] {
+/**
+ * Rows with unchanged runs folded, keeping `context` lines around each change. `also` names other
+ * lines to keep, with the lines around them: ones that something is said about.
+ */
+export function diffRows(view: FileView, context = 3, also?: (row: LineRow) => boolean): Row[] {
   const rows = allRows(view);
   const keep = Array.from({ length: rows.length }, () => false);
   rows.forEach((r, idx) => {
-    if (r.type === 'context') return;
+    if (r.type === 'context' && !also?.(r)) return;
     for (let k = Math.max(0, idx - context); k <= Math.min(rows.length - 1, idx + context); k++) keep[k] = true;
   });
   const out: Row[] = [];

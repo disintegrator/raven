@@ -66,6 +66,13 @@ folded. Clicking a pull request number opens its commit: the message, who wrote 
 changed, and the pull request's description, which is fetched from GitHub with the `gh` command and
 cached. The Line history button in the header turns the lane off.
 
+Lines of inquiry can be written out to explain the change: a question, its answer in a few
+sentences, and the places in the code that show it, each with a note. They are listed at the top of
+the outline; click one to walk it as a line of panes, each note under the lines it is about. An
+agent writes them through raven's MCP server, when asked how something works. You add your own
+with **Keep as a note** where you would write a comment. A note explains: it is not a comment, and
+is never sent. One whose lines have changed since says so.
+
 Comments sit under their line. Send them to an agent in the workspace, with file and line context, or
 copy them as Markdown.
 

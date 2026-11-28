@@ -2,7 +2,27 @@
 // review's page is, and what its answer is. What `raven mcp` builds on (mcp.ts for a call that
 // waits, tasks.ts for a wait that runs as a task). The command line asks the same process in its
 // own way (review.ts), since it also has things to print while it waits.
-import { connect, ensure, hear, say, type Event, type Request } from './background.ts';
+import { connect, ensure, hear, say, type Event, type InquiryInput, type Request } from './background.ts';
+
+/** One question about a review that is open already, and its one answer. */
+async function once<K extends Event['event']>(request: Request, kind: K, env: Record<string, string | undefined>): Promise<Extract<Event, { event: K }>> {
+  const socket = await connect(env);
+  if (!socket) throw new Error(GONE);
+  try {
+    return await new Promise((resolve, reject) => {
+      hear<Event>(socket, (message) => {
+        if (message === undefined) return reject(new Error(ENDED));
+        if (message.event === 'error') return reject(new Error(message.message.startsWith('That review is not open any more') ? GONE : message.message));
+        if (message.event === kind) resolve(message as Extract<Event, { event: K }>);
+      });
+      say(socket, request);
+    });
+  } finally {
+    socket.destroy();
+  }
+}
+/** What an open review holds. */
+export const describe = (id: string, env: Record<string, string | undefined>) => once({ op: 'describe', id }, 'described', env);
 
 /** A review's page, as the background process describes it. */
 export type Page = Extract<Event, { event: 'session' }>;
@@ -32,6 +52,9 @@ export async function pageFor(request: Extract<Request, { op: 'review' }>, env: 
     socket.destroy();
   }
 }
+
+/** Writes a line of inquiry out in an open review. Says where the review's page is, for whoever reads it. */
+export const inquire = (id: string, inquiry: InquiryInput, env: Record<string, string | undefined>) => once({ op: 'inquiry', id, inquiry }, 'inquiry', env);
 
 export interface Waiting {
   /** How long to wait, in milliseconds. */

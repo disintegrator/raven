@@ -121,8 +121,11 @@ test('a snapshot holds the change, the review, the canvas and what each pane sho
     captureKey('text.read', { path: 'go.mod', ...placeLines(1) }),
     captureKey('history.lines', { path: 'shape.go', start: 3, end: 5 }),
     captureKey('history.commit', { sha: repo.first }),
+    // The lines of inquiry written out for the review: none here.
+    captureKey('notes.get', {}),
   ];
   assert.deepEqual(Object.keys(snapshot.captures).sort(), expected.sort());
+  assert.deepEqual(snapshot.captures[captureKey('notes.get', {})], { inquiries: [] });
   assert.deepEqual(snapshot.captures[captureKey('file.get', { path: 'square.go' })], JSON.parse(JSON.stringify(e.file(id, 'square.go'))));
   const view = snapshot.captures[captureKey('file.get', { path: 'shape.go' })] as FileView;
   assert.equal(view.newText, SHAPE);

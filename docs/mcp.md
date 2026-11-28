@@ -30,6 +30,8 @@ The host starts `raven mcp` itself, so `raven` must be on the host's `PATH` (see
 |---|---|
 | `open_review` | Opens the review of a checkout and returns the link to its page |
 | `wait_for_review` | Waits for your answer to an open review, and returns it |
+| `describe_review` | Says what an open review holds: its files, and the changed declarations with their lines |
+| `add_inquiry` | Writes an explanation into an open review, for you to walk there |
 
 They are two because a tool's result reaches the agent only when the tool ends: the link has to be
 in your hands before anybody waits on it. A review goes like this:
@@ -48,6 +50,8 @@ the call itself waits, a while at a time: "How long a call waits".
 `open_review` takes the folder (default: the one the host started the server in), and optionally
 `base`, `head` and `title`, as `raven review` does. Asked again for the same checkout, it returns
 the same page, with your marks and comments as you left them.
+
+The last two are for explaining a change, not for reviewing it: "Having a change explained" below.
 
 ## Getting the link to you
 
@@ -71,6 +75,37 @@ browser on this machine.
 | Claude Code without a terminal, and Paseo | Nothing: the request is declined at once, and the wait goes on |
 
 The dialog holds the agent's call until you answer it, and while it is up it takes the keyboard.
+
+## Having a change explained
+
+Ask the agent a question about the change: "explain to me how renewal works in this PR". It answers
+in the review itself, as a line of inquiry: the answer in a few sentences, and the places in the code
+that show it, each with a note.
+
+1. The agent calls `open_review`, and gives you the link if you do not have it.
+2. It calls `describe_review` to learn what the review compares, its files, and the changed
+   declarations with their lines; then it reads the code.
+3. It calls `add_inquiry` with a title (your question), a summary (the answer), and the stops in the
+   order to read them. A stop is a file and its lines, with a note; with no line, the note is about
+   the file as a whole. A file the change did not touch can be a stop.
+4. The page says that a line of inquiry was written, and lists it at the top of the outline. Click
+   it to walk it: its stops open as a line of panes, each with its note under the lines it is about.
+   **Next stop** and **Previous stop** on a note lead along.
+
+What holds:
+
+- **It explains, and asks nothing.** A note is not a comment. It is never sent, never counts as
+  viewed, and is no part of the review's answer. The agent does not wait for anything after writing.
+- **Every stop is checked.** One that names a file or lines that are not in the checkout is refused,
+  and the agent is told which, so it can put it right.
+- **Notes are signed.** An agent's say "An agent". You can add your own: write on a line as for a
+  comment and press **Keep as a note**. Yours carry the name git signs your commits with, go on the
+  line of inquiry you are walking, or on one of your own called "Notes", and are not sent to anybody.
+- **They stay when the code moves on.** A note whose lines no longer read as they did is kept, and
+  says that the lines have changed since.
+- **Written again, an inquiry is replaced.** The agent can refine one by writing it again under the
+  same title. **Remove** on a note, or "Remove it from this review" in the outline, takes them away.
+- **They go with a shared file**, with the code each stop shows.
 
 ## The skill
 
@@ -203,7 +238,7 @@ agent reads from the terminal.
 
 ## Not offered
 
-Only the review is offered: no tool reads a change or looks a name up through the language
-servers. Each tool a server offers costs room in every session of every agent, and those would need
+The review, and explaining it, are offered. `describe_review` says what the review holds; beyond
+that no tool reads a change or looks a name up through the language servers. Each tool a server offers costs room in every session of every agent, and those would need
 the background process to answer the engine's calls, so that an agent's lookups share the servers
 the pages use. Decision 0011 has the reasoning.

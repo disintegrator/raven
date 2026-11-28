@@ -118,6 +118,8 @@ export function snapshotClient(snapshot: Snapshot, keep: Keep, tools: SnapshotTo
         return captured('nav.precise', input) ?? { status: 'unavailable', note: 'A shared review holds the answers its author looked up, and no language server.' };
       case 'lsp.status':
         return { enabled: false, servers: [], budget: 0, used: 0, settings: { file: '', exists: false, problems: [] }, trust: { allowed: false, repository: snapshot.change.repoRoot } };
+      case 'notes.get':
+        return captured(method, input) ?? { inquiries: [] };
       case 'history.pullRequest':
         return captured(method, input) ?? { unavailable: 'it was not read in the review that was shared' };
       case 'history.blame':

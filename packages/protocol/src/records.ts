@@ -4,6 +4,7 @@
 //
 //   raven.review    what a reviewer did: marks, comments, choices. A log, one event a line.
 //   raven.canvas    where a reviewer is and went: the files open, the panes, the lines of inquiry.
+//   raven.notes     what was written to explain the change: lines of inquiry, each a list of notes.
 //   raven.snapshot  a whole review in one document, to hand to somebody: the change, the review, the
 //                   canvas, and what the panes showed. It opens with no repository and no server.
 import { z } from 'zod';
@@ -96,6 +97,50 @@ export const Canvas = z.object({
 export type Canvas = z.infer<typeof Canvas>;
 
 export const emptyCanvas = (): Canvas => ({ format: CANVAS_FORMAT, version: CANVAS_VERSION, mode: 'outline', focus: 'home', roots: [], panes: [] });
+
+// ------------------------------------------------------------------ the notes
+
+/**
+ * One stop on a line of inquiry: a note about some lines of a file as it stands (the head side), or
+ * about the file as a whole when it names no line. Any file of the repository, changed or not.
+ */
+export const NoteStop = z.object({
+  id: z.string(),
+  path: z.string(),
+  line: z.number().int().positive().optional(),
+  endLine: z.number().int().positive().optional(),
+  /** The note: plain text, with `code` in backticks. */
+  body: z.string(),
+  /** Who wrote this note, when it was not whoever wrote the line of inquiry it is on. */
+  author: z.string().optional(),
+  /** The lines the note was written about, so it can be told when they have changed since. */
+  quote: z.string().optional(),
+  /** Said when the notes are read, never kept: the lines no longer read as they did when the note was written. */
+  stale: z.boolean().optional(),
+});
+export type NoteStop = z.infer<typeof NoteStop>;
+
+/**
+ * A line of inquiry somebody wrote out to explain the change: a question, an answer to it in a few
+ * sentences, and the places that show it, in the order to read them. It explains; it asks for
+ * nothing, and is never part of the review's answer.
+ */
+export const Inquiry = z.object({
+  id: z.string(),
+  title: z.string(),
+  /** About the change as a whole: what the stops add up to. */
+  summary: z.string().optional(),
+  /** Who wrote it: "An agent", or a name. */
+  author: z.string(),
+  at: z.string(),
+  stops: z.array(NoteStop),
+});
+export type Inquiry = z.infer<typeof Inquiry>;
+
+export const NOTES_FORMAT = 'raven.notes';
+export const NOTES_VERSION = 1;
+export const Notes = z.object({ format: z.literal(NOTES_FORMAT), version: z.literal(NOTES_VERSION), inquiries: z.array(Inquiry) });
+export type Notes = z.infer<typeof Notes>;
 
 // ------------------------------------------------------------------ the snapshot
 

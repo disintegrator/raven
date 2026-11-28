@@ -1,7 +1,7 @@
 // The review app: header, a sideways strip of panes (outline, your place, side trips), sheets.
 // Plain DOM so any web host can mount it. Host specifics come in through ReviewClient and HostTheme.
 import type {
-  BaseOption, Canvas, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, LineHistory, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
+  BaseOption, Canvas, ChangedFile, Comment, CommitDetail, DecidedBy, FileBlame, FileView, HistoryEntry, Inquiry, LineHistory, NoteStop, LspServer, LspStatus, NavLoc, NavOutside, NavResult,
   PreciseAnswer, ReviewState, Rule, Segment, Totals,
 } from '@raven/protocol';
 import { placeLines } from '@raven/protocol/capture';
@@ -197,6 +197,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       views: new Map<string, Promise<FileView>>(),
       tokens: new Map<string, Tok[][]>(),
       blames: new Map<string, Promise<FileBlame>>(),
+      /** The lines of inquiry written out to explain the change: by an agent, through its host. */
+      inquiries: [] as Inquiry[],
     },
     /** Where the reviewer is and went. Saved with the review (see canvasDocument). */
     canvas: {
@@ -236,6 +238,8 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       /** How many lanes all trees take together. */
       lanes: 1,
       find: { open: false, q: '', hits: [] as number[], at: -1 },
+      /** The line of inquiry being walked: the outline shows what it says. */
+      inquiry: '',
       shelfOpen: false,
       error: '',
       /** The review has been answered and its host has gone: nothing more is asked or drawn. */
@@ -359,6 +363,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       S.data.state = state;
       S.data.views.clear();
       S.data.blames.clear();
+      S.data.inquiries = await client.call('notes.get', { changeSetId: id() }).then((r) => r.inquiries, () => []);
       S.data.tokens.clear();
       // The first time, the canvas is put back as it was kept with the review: the files that were
       // open, the side trips from each, and where the reviewer was.
@@ -396,6 +401,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       // Started now, so the project is read by the time a name is looked up.
       void watchServers(true);
       void watchAnswers();
+      void watchNotes();
     } catch (err) {
       S.view.error = err instanceof Error ? err.message : String(err);
     }
@@ -683,6 +689,126 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     if (!S.view.done) answersTimer = setTimeout(() => void watchAnswers(), ANSWER_POLL_MS);
   }
 
+  // ------------------------------------------------------------------ lines of inquiry, written out
+  // Somebody (an agent, through its host) can write an explanation of the change into the review: a
+  // question, its answer in a few sentences, and the places that show it, each with a note. The page
+  // shows a note wherever its lines are shown, lists the inquiries in the outline, and walks one as
+  // a line of panes. A note explains; it is no comment, and never part of the review's answer.
+  const NOTES_POLL_MS = 5000;
+  let notesTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Asks every little while whether anything was written; a copy of a review has what it came with. */
+  async function watchNotes() {
+    clearTimeout(notesTimer);
+    if (!live || S.view.done || !S.data.summary) return;
+    const change = S.data.summary.id;
+    try {
+      const { inquiries } = await client.call('notes.get', { changeSetId: change });
+      if (S.data.summary?.id === change && JSON.stringify(inquiries) !== JSON.stringify(S.data.inquiries)) {
+        const known = new Set(S.data.inquiries.map((q) => `${q.id} ${q.at}`));
+        const fresh = inquiries.filter((q) => !known.has(`${q.id} ${q.at}`));
+        S.data.inquiries = inquiries;
+        showNotes();
+        if (fresh.length) toast(`${fresh.at(-1)!.author} wrote out a line of inquiry: "${fresh.at(-1)!.title}". It is at the top of the outline.`);
+      }
+    } catch {
+      // Asked again below.
+    }
+    if (!S.view.done) notesTimer = setTimeout(() => void watchNotes(), NOTES_POLL_MS);
+  }
+  /** Draws again everything that shows notes: the outline, each open file, each pane on a place. */
+  function showNotes() {
+    renderOutline();
+    for (const r of S.canvas.roots) if (r.path) void redrawInPlace(r);
+    for (const r of S.canvas.roots) {
+      for (const p of S.canvas.trails.get(keyOf(r.path))) {
+        const body = p.target.kind === 'place' ? $('.body', paneEls.get(p.id)) : null;
+        if (body) void fillTrip(p, body);
+      }
+    }
+  }
+  /** Every note about a file, each with the inquiry it is a stop of and its number there. */
+  const notesOf = (path: string) => S.data.inquiries.flatMap((q) => q.stops.flatMap((stop, i) => (stop.path === path ? [{ q, stop, i }] : [])));
+  /** Text with `names` from the code set as code, a paragraph for each block of it. */
+  const prose = (body: string) => body.split(/\n\s*\n/).map((para) => h('p', null, para.split('`').map((part, i) => (i % 2 ? h('code', { text: part }) : part))));
+  /** A note, under the lines it is about. */
+  function explEl(q: Inquiry, stop: NoteStop, i: number) {
+    const lines = stop.line === undefined ? 'this file' : stop.endLine ? `lines ${stop.line} to ${stop.endLine}` : `line ${stop.line}`;
+    return h(`div.expl${stop.stale ? '.stale' : ''}`, { data: { stop: stop.id } },
+      h('div.expl-h', null,
+        h('span.tag.exp', { text: 'explained' }),
+        h('span', { title: q.title, text: `${q.title}, ${i + 1} of ${q.stops.length}: ${lines}` }),
+        h('span.sp'),
+        h('span.muted', { text: stop.author ?? q.author }),
+        live ? h('button.link', { title: 'Remove this note', onclick: () => void removeInquiry(q, stop.id) }, 'Remove') : null),
+      stop.stale ? h('div.expl-w', { text: stop.line === undefined ? 'This file has gone since this was written.' : 'These lines have changed since this was written.' }) : null,
+      h('div.expl-b', null, prose(stop.body)),
+      q.stops.length > 1 ? h('div.expl-f', null,
+        i > 0 ? h('button.link', { onclick: () => walk(q, i - 1) }, 'Previous stop') : null,
+        i < q.stops.length - 1 ? h('button.link', { onclick: () => walk(q, i + 1) }, 'Next stop') : null) : null);
+  }
+  /**
+   * Walks a line of inquiry: lays its stops out as one line of panes, in their order, and goes to
+   * one of them. A first stop in a file of the change makes that file your place; every other stop
+   * is a pane opened from the stop before it. Walked again, the panes that are open are gone back to.
+   */
+  function walk(q: Inquiry, at = 0) {
+    const first = q.stops[0];
+    if (!first) return;
+    const rooted = fileOf(first.path)?.disposition === 'shown';
+    if (rooted && first.path !== S.canvas.path) goFile(first.path);
+    S.view.inquiry = q.id;
+    let from = 'home';
+    const panes: string[] = [];
+    for (const [i, stop] of q.stops.entries()) {
+      if (i === 0 && rooted) { panes.push('home'); continue; }
+      const { pane, existing } = S.canvas.trails.open(homeKey(), { kind: 'place', path: stop.path, line: stop.line ?? 1 }, from);
+      if (!live && !existing) asked.add(pane.id);
+      from = pane.id;
+      panes.push(pane.id);
+    }
+    renderOutline();
+    renderTrips();
+    const pid = panes[Math.min(at, panes.length - 1)]!;
+    setFocus(pid);
+    const stop = q.stops[Math.min(at, q.stops.length - 1)]!;
+    if (pid === 'home') void renderHome(false).then(() => { if (stop.line) flash(stop.path, stop.line); else $('.main', home)!.scrollTop = 0; });
+    savePosition();
+  }
+  /** Takes a line of inquiry out of the review, or one note of it. */
+  async function removeInquiry(q: Inquiry, stop?: string) {
+    await client.call('notes.remove', { changeSetId: id(), id: q.id, ...(stop ? { stop } : {}) });
+    S.data.inquiries = (await client.call('notes.get', { changeSetId: id() })).inquiries;
+    showNotes();
+  }
+  /** Where a note of the reviewer's own goes: the line of inquiry being walked, else one of their own, called Notes. */
+  const notesHome = () => S.data.inquiries.find((q) => q.id === S.view.inquiry);
+  async function addNote(path: string, line: number, body: string) {
+    const to = notesHome();
+    const q = await client.call('notes.add', { changeSetId: id(), ...(to ? { inquiry: to.id } : {}), stop: { path, line, body } });
+    S.data.inquiries = (await client.call('notes.get', { changeSetId: id() })).inquiries;
+    S.view.inquiry = q.id;
+    showNotes();
+  }
+  /** The inquiries, at the top of the outline. The one being walked says what it adds up to and lists its stops. */
+  function inquiryList(): Array<HTMLElement | null> {
+    if (!S.data.inquiries.length) return [];
+    return [
+      h('div.grp', null, h('span', { text: 'Lines of inquiry' }), h('span.n', { text: String(S.data.inquiries.length) })),
+      ...S.data.inquiries.flatMap((q) => {
+        const open = S.view.inquiry === q.id;
+        return [
+          h(`button.iq${open ? '.cur' : ''}`, { data: { inquiry: q.id }, title: `Walk it: its ${q.stops.length} stop${q.stops.length === 1 ? '' : 's'} open as a line of panes`, onclick: () => walk(q) },
+            h('span.fn', { text: q.title }), h('span.fs.muted', { text: `${q.stops.length} stop${q.stops.length === 1 ? '' : 's'}` })),
+          open ? h('div.iq-b', null,
+            h('div.muted.fs', { text: `Begun by ${q.author}. It explains; it asks nothing of anybody.` }),
+            q.summary ? h('div.iq-s', null, prose(q.summary)) : null,
+            h('ol.iq-l', null, q.stops.map((stop, i) => h('li', null, h(`button.link${stop.stale ? '.stale' : ''}`, { title: stop.body, onclick: () => walk(q, i) }, `${base(stop.path)}${stop.line ? `:${stop.line}` : ''}`)))),
+            live ? h('button.link', { onclick: () => void removeInquiry(q) }, 'Remove it from this review') : null) : null,
+        ];
+      }),
+    ];
+  }
+
   /** Shown when a command is waiting for the review's answer, or an answer waits for a command: what stands, and what to do. */
   function waitingBar(unsent: number): HTMLElement | null {
     const a = S.host.answer;
@@ -704,6 +830,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
     clearInterval(canvasWatch);
     clearTimeout(serversTimer);
     clearTimeout(answersTimer);
+    clearTimeout(notesTimer);
     clearTimeout(toastTimer);
     sheet = null;
     serversSheet = undefined;
@@ -792,6 +919,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         h('span.sp'),
         h('span.muted.fs', { text: `${shown().length} files` }),
         h('button.x.fold', { title: 'Hide the outline (o)', 'aria-label': 'Hide the outline', onclick: () => toggleOutline(false) }, '«')));
+      items.push(...inquiryList());
       if (S.canvas.mode === 'outline') {
         items.push(h('p.note2', { text: 'Grouped by package, largest change first; tests after the code they test. An agent-written guide will replace this order.' }));
         for (const g of groups()) {
@@ -976,7 +1104,11 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       return block;
     }
     const { root: pane } = opts;
-    const folded = opts.around ? [] : diffRows(v);
+    const notes = notesOf(v.path);
+    // A line that something is said about is shown with the diff, like a changed one.
+    const noted = (row: LineRow) => row.newLine !== undefined && notes.some(({ stop }) => stop.line !== undefined && row.newLine! >= stop.line && row.newLine! <= (stop.endLine ?? stop.line));
+    for (const { q, stop, i } of notes) if (stop.line === undefined) block.append(explEl(q, stop, i));
+    const folded = opts.around ? [] : diffRows(v, 3, notes.length ? noted : undefined);
     // The whole file keeps every row of the diff, so each line is still marked as added, removed or neither.
     const rows: Row[] = opts.around || (pane && wholeOf(pane)) ? allRows(v) : folded;
     if (pane) block.dataset.folds = String(folded.filter((row) => row.kind === 'gap').length);
@@ -1002,6 +1134,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         code.append(segHeader(seg));
       }
       code.append(lineEl(v, row, opts.home, undefined, oneSide));
+      if (row.type !== 'remove') for (const { q, stop, i } of notes) if (stop.line !== undefined && (stop.endLine ?? stop.line) === row.newLine) code.append(explEl(q, stop, i));
       if (opts.home) for (const c of commentsAt(v.path, row)) code.append(noteEl(c));
     }
     block.append(code);
@@ -1092,6 +1225,15 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
         box.replaceWith(noteEl(c));
         renderHead();
       } }, 'Add comment'),
+      // A note explains the code to whoever reads the review; it is not sent to anybody. On the old side there is nothing to explain: notes are about the code as it stands.
+      live && side === 'new' ? h('button.btn.asnote', {
+        title: notesHome() ? `Keep this as a note on "${notesHome()!.title}": it explains, and is not sent to anybody` : 'Keep this as a note of your own: it explains, and is not sent to anybody',
+        onclick: async () => {
+          const body = ta.value.trim();
+          if (!body) return void ta.focus();
+          await addNote(path, line, body).catch((err: unknown) => toast(err instanceof Error ? err.message : String(err)));
+        },
+      }, 'Keep as a note') : null,
       h('button.btn', { onclick: () => box.remove() }, 'Cancel')));
     row.after(box);
     ta.focus();
@@ -2151,7 +2293,15 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       return out;
     }
     const r = await client.call('text.read', { changeSetId: id(), path, ...placeLines(line) });
-    out.push(h('section.sec', null, h('div.pv', null, plainCode(path, r.start, r.lines, line)), h('p.muted.fs', { text: `Lines ${r.start} to ${r.start + r.lines.length - 1} of ${r.total}. This file is not part of the change; it is shown read-only.` })));
+    const code = plainCode(path, r.start, r.lines, line);
+    // What is said about this file: about all of it above the code, about lines under the last of them.
+    const said = notesOf(path);
+    for (const { q, stop, i } of said) {
+      const under = stop.line === undefined ? undefined : code.children[(stop.endLine ?? stop.line) - r.start];
+      if (stop.line === undefined) out.push(explEl(q, stop, i));
+      else if (under) under.after(explEl(q, stop, i));
+    }
+    out.push(h('section.sec', null, h('div.pv', null, code), h('p.muted.fs', { text: `Lines ${r.start} to ${r.start + r.lines.length - 1} of ${r.total}. This file is not part of the change; it is shown read-only.` })));
     return out;
   }
 
@@ -2451,6 +2601,7 @@ export function mountReview(container: HTMLElement, client: ReviewClient, initia
       // What changed in the last moment is not lost.
       void saveCanvas();
       clearTimeout(snapTimer);
+      clearTimeout(notesTimer);
       clearTimeout(toastTimer);
       root.remove();
     },

@@ -96,6 +96,32 @@ their approval (a commit, a push, a merge), ask again: the same call brings back
 which shows them what changed since they last looked. If nothing waits on it, report what you did
 and let them decide whether to look again.
 
+## Explaining a change
+
+When the user asks how something works in a change ("explain how X works in this PR", "walk me
+through what you did"), write the answer into the review as a line of inquiry: the answer in a few
+sentences, and the places in the code that show it, each with a note. They walk it there, stop by
+stop, with the code in front of them. This needs the tools.
+
+1. Call `open_review` for the checkout, and give the user the link.
+2. Call `describe_review` with the `review_id`. It says what the review compares, its files, and
+   the changed declarations with their lines.
+3. Read the code. An explanation is only as good as your reading of it.
+4. Call `add_inquiry`: a `title` that is the user's question, a `summary` that answers it, and the
+   `stops` in the order to read them: where it starts, then what that calls or changes. A stop is a
+   file and its lines with a `note`; with no line, the note is about the file as a whole. A file
+   the change did not touch can be a stop too.
+5. Tell the user it is there, under "Lines of inquiry" in the review's outline.
+
+Keep a note to what the lines in front of the reader show and why it matters to the question; put
+names from the code in backticks. Five good stops beat fifteen. A stop whose file or lines are not
+there is refused, and the result says which: fix it and call again. Writing one of the same title
+again replaces it, so you can put it right.
+
+An explanation is not a review comment. It asks nothing of the user, so do not call
+`wait_for_review` for it: wait only when you want their review. They can add notes of their own
+beside yours, and those are theirs: explanations too, not work for you.
+
 ## What is the user's alone
 
 - **The answer.** Do not open the link, call the page, or answer the review yourself, even to save

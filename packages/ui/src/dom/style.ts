@@ -11,6 +11,8 @@ export function themeVars(t: HostTheme): Record<string, string> {
     '--accent': t.accent, '--on-accent': t.accentForeground,
     '--accent2': `color-mix(in srgb, ${t.accent} 50%, ${t.foreground})`,
     '--ok': t.statusSuccess, '--warn': t.statusWarning, '--bad': t.statusDanger,
+    // What explains the code, as against what the reviewer says about it.
+    '--note': t.dark ? '#8ab4f8' : '#1d4ed8',
     '--add': t.dark ? '#4ade80' : '#15803d', '--del': t.dark ? '#ef4444' : '#b91c1c',
     '--add-bg': t.dark ? 'rgba(74,222,128,.09)' : 'rgba(21,128,61,.08)',
     '--del-bg': t.dark ? 'rgba(239,68,68,.12)' : 'rgba(185,28,28,.07)',
@@ -238,6 +240,25 @@ export const STYLE = `
 .raven-root .tok-typeName,.raven-root .tok-className,.raven-root .tok-namespace{color:var(--t)}
 .raven-root .note,.raven-root .composer{margin:4px 0 6px calc(104px + var(--lane,0px));max-width:min(74ch,calc(100% - 120px));padding:7px 10px;border:1px solid var(--line2);border-radius:6px;background:var(--s1);font-family:var(--ui);font-size:13px;white-space:normal;line-height:1.45}
 .raven-root .note.sent{opacity:.7}
+/* A note that explains the code: written into the review, by an agent or anybody. It is no comment. */
+.raven-root .expl{margin:4px 0 6px calc(104px + var(--lane,0px));max-width:min(78ch,calc(100% - 120px));padding:7px 10px;border-radius:6px;background:color-mix(in srgb,var(--note) 9%,var(--s0));box-shadow:inset 3px 0 0 var(--note);font-family:var(--ui);font-size:13px;line-height:1.5;white-space:normal}
+.raven-root .code.one .expl{margin-left:calc(72px + var(--lane,0px))}
+.raven-root .fb>.expl,.raven-root .body>.expl{margin:8px 10px;max-width:78ch}
+.raven-root .expl-h{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fg2);margin-bottom:3px}
+.raven-root .expl-h span:nth-child(2){font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.raven-root .expl-h>*{flex:none;white-space:nowrap}.raven-root .expl-h>span:nth-child(2){flex:0 1 auto}.raven-root .expl-h>.sp{flex:1}
+.raven-root .tag.exp{background:color-mix(in srgb,var(--note) 22%,transparent);color:var(--note)}
+.raven-root .expl p+p{margin-top:6px}
+.raven-root .expl code,.raven-root .iq-s code{font-family:var(--mono);font-size:.92em;padding:0 3px;border-radius:3px;background:var(--s2)}
+.raven-root .expl-w{color:var(--warn);font-size:12px;margin-bottom:3px}
+.raven-root .expl.stale .expl-b{opacity:.75}
+.raven-root .expl-f{display:flex;gap:14px;margin-top:5px;font-size:12px}
+.raven-root .iq{display:flex;justify-content:space-between;gap:8px;align-items:baseline;width:100%;padding:3px 8px;border-radius:6px;text-align:left;box-shadow:inset 2px 0 0 var(--note)}
+.raven-root .iq:hover,.raven-root .iq.cur{background:var(--s2)}
+.raven-root .iq-b{margin:2px 0 6px 10px;padding:2px 8px 4px;border-left:2px solid var(--line2);font-size:12.5px;line-height:1.45;display:grid;gap:5px;justify-items:start}
+.raven-root .iq-s p+p{margin-top:5px}
+.raven-root .iq-l{margin:0;padding-left:20px;font-family:var(--mono);font-size:11.5px}
+.raven-root .iq-l .stale{color:var(--warn)}
 .raven-root .note-h{font-size:12px;font-weight:600;color:var(--fg2);margin-bottom:2px;display:flex;gap:8px}
 .raven-root .composer textarea{display:block;width:100%;min-height:60px;resize:vertical}
 .raven-root .crow{display:flex;gap:8px;margin-top:7px}
