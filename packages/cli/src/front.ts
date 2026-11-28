@@ -50,7 +50,7 @@ export function send(res: ServerResponse, status: number, value: unknown, type =
 }
 
 let bundled: Promise<string> | undefined;
-/** The review app for a browser, built once for the life of the process. */
+/** The review app for a browser, made ready for a page once for the life of the process. */
 export function pageScript(): Promise<string> {
   return (bundled ??= browserScript('main').then((text) => text.replace(/<\/script/gi, '<\\/script')));
 }

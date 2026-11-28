@@ -6,10 +6,9 @@ import { browserScript } from './bundle.ts';
 import type { ReviewEngine } from '@raven/core';
 import { readSnapshot, snapshotFileName, snapshotHtml, type Snapshot } from '@raven/protocol';
 
-let bundled: Promise<string> | undefined;
 /** The script that goes inside a shared file, built once for the life of the process. */
 export function viewerScript(): Promise<string> {
-  return (bundled ??= browserScript('viewer'));
+  return browserScript('viewer');
 }
 
 export interface SharedFile {

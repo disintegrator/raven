@@ -8,11 +8,17 @@
 // TanStack Query and zod) stays external, as it is in Paseo's own build. Each bundle has a source
 // map beside it, with the sources in it.
 //
+// The review app is built ahead of time (scripts/build-paseo-app.ts), since Paseo cannot build it,
+// and carried inside the client's bundle where client/web.ts requires ./review-app.js.
+//
 //   bun scripts/build-paseo-plugin.ts [--version v1.2.3] [--out dist/paseo-plugin]
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import type { BunPlugin } from 'bun';
+import { buildPanelApp } from './build-paseo-app.ts';
 import { noticesFile, noticesFor } from './notices.ts';
 
 export const PACKAGE_NAME = '@disintegrator/raven-paseo';
@@ -41,11 +47,21 @@ const version = values.version!.replace(/^v/, '');
 const root = new URL('..', import.meta.url).pathname;
 const plugin = join(root, 'packages/paseo-plugin');
 const out = resolve(root, values.out!);
+// The folder is emptied first: never the repository, or a folder it is in.
+if (!relative(out, root).startsWith('..')) throw new Error(`--out ${values.out} would hold the repository, and the build empties it first`);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
 const inputs = new Set<string>();
+const panelApp = await buildPanelApp();
+for (const file of panelApp.files) inputs.add(file);
+// Built beside the package, not into the checkout: client/review-app.js there is the developer's.
+const scratch = mkdtempSync(join(tmpdir(), 'raven-panel-app-'));
+const builtApp = join(scratch, 'review-app.js');
+writeFileSync(builtApp, panelApp.text);
+process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
+console.log(`built the panel's review app (${Math.round(Buffer.byteLength(panelApp.text) / 1000)} KB)`);
 const builds = [
   { side: 'client', entry: 'index.client.tsx', target: 'browser', external: CLIENT_HOST },
   { side: 'server', entry: 'index.server.ts', target: 'node', external: SERVER_HOST },
@@ -62,10 +78,13 @@ for (const { side, entry, target, external } of builds) {
     metafile: true,
     // The production JSX runtime: Paseo supplies react/jsx-runtime, not the development one.
     define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: side === 'client' ? [withApp(builtApp)] : [],
   });
   if (!built.success) throw new AggregateError(built.logs, `could not build the plugin's ${side}`);
+  if (side === 'client') checkClient(await built.outputs.find((o) => o.kind === 'entry-point')!.text());
   const meta = typeof built.metafile === 'string' ? JSON.parse(built.metafile) : built.metafile;
-  for (const input of Object.keys(meta?.inputs ?? {})) inputs.add(input);
+  // Bun gives the paths relative to the working directory.
+  for (const input of Object.keys(meta?.inputs ?? {})) inputs.add(resolve(input));
   // Paseo looks for its entries by name, as TypeScript, at the package's top.
   writeFileSync(join(out, `index.${side}.ts`), `export { default } from './${side}/index.js';\n`);
   console.log(`built ${side}/index.js`);
@@ -102,3 +121,20 @@ const manifest = {
 };
 writeFileSync(join(out, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`wrote ${PACKAGE_NAME}@${version} to ${values.out} (${notices.length} third-party packages)`);
+
+/** Finds the app where it was built, for client/web.ts's require of ./review-app.js. */
+function withApp(built: string): BunPlugin {
+  return {
+    name: 'raven-panel-app',
+    setup(build) {
+      build.onResolve({ filter: /^\.\/review-app\.js$/ }, () => ({ path: built }));
+    },
+  };
+}
+
+/** The client's bundle has the app in it, and imports nothing but what Paseo supplies. */
+function checkClient(text: string) {
+  if (!text.includes('raven-app-style')) throw new Error("the client's bundle does not carry the review app");
+  const imports = new Bun.Transpiler({ loader: 'js' }).scan(text).imports.map((i) => i.path).filter((p) => !CLIENT_HOST.includes(p));
+  if (imports.length) throw new Error(`the client's bundle imports ${imports.join(', ')}, which Paseo does not supply`);
+}

@@ -1,8 +1,10 @@
-// Browser entry for `raven review` and `raven serve`: a ReviewClient over fetch.
+// Browser entry for `raven review` and `raven serve`: a ReviewClient over fetch, and the review app
+// mounted with it. The app keeps its place in the page's address, where the page's key and its
+// theme are, and stay.
+import { mountReview } from '@raven/ui/app';
 import { DARK_THEME, LIGHT_THEME, type Answered, type AnswerState, type ReviewClient } from '@raven/ui';
-import { mountReview } from '@raven/ui/dom';
 
-interface PageConfig {
+export interface PageConfig {
   dir: string;
   /** The key of this run. The server answers only calls that carry it. */
   token: string;
@@ -89,7 +91,7 @@ const paint = () => {
   document.documentElement.style.background = document.body.style.background = theme().surface0;
 };
 paint();
-const app = mountReview(document.getElementById('app')!, client, theme());
+const app = mountReview(document.getElementById('app')!, client, theme(), { place: 'address', base: config.base, keep: ['t', 'theme'] });
 if (!named) {
   prefersLight.addEventListener('change', () => {
     paint();

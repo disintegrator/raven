@@ -1,6 +1,8 @@
 /// <reference lib="dom" />
 // Sharing a review as one file: what the file holds, how a reader's page answers from it with no
-// engine, how a reader's comments come back, and the file itself opened from disk in a real browser.
+// engine, how a reader's comments come back, and the file itself opened from disk in a real browser:
+// the author's Share button, and a reader's copy, which says whose it is, signs the reader's comments
+// with their name, and saves a copy to send back.
 // The browser test needs Chrome (RAVEN_TEST_CHROME, default /usr/bin/google-chrome).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -15,6 +17,7 @@ import { snapshotClient, type Keep } from '@raven/ui';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { fixture, type Fixture } from '../../core/test/fixture.ts';
 import { serve, type Served } from '../src/serve.ts';
+import { buildBrowser } from '../src/bundle.ts';
 import { shareFile, viewerScript } from '../src/share.ts';
 import { call, comment, raven, review, stopWorlds, world } from './world.ts';
 
@@ -390,27 +393,36 @@ test('the page of a review that the background process serves is given the file,
 });
 
 test('no page carries the schemas: a shared file is the review app, the snapshot and nothing else', async () => {
-  for (const entry of ['web/viewer.ts', 'web/main.ts']) {
-    const built = await Bun.build({ entrypoints: [new URL(`../src/${entry}`, import.meta.url).pathname], target: 'browser', format: 'iife', minify: true, metafile: true });
-    const meta = typeof built.metafile === 'string' ? JSON.parse(built.metafile) : built.metafile;
-    const inputs = Object.keys(meta!.inputs);
-    assert.deepEqual(inputs.filter((f) => /node_modules\/zod\//.test(f)), [], `${entry} is built without the schema library`);
-    assert.deepEqual(inputs.filter((f) => /packages\/(core|cli\/src\/(?!web\/))/.test(f)), [], `${entry} is built without the engine`);
+  for (const entry of ['viewer', 'main'] as const) {
+    const { files } = await buildBrowser(entry);
+    // Read from what Vite says the script holds: that it lists the files of a package of ours at all.
+    assert.ok(files.some((f) => f.includes('/packages/protocol/src/')), `${entry} is listed by its files`);
+    assert.deepEqual(files.filter((f) => /node_modules\/zod\//.test(f)), [], `${entry} is built without the schema library`);
+    assert.deepEqual(files.filter((f) => /packages\/(core|cli\/src\/(?!web\/))/.test(f)), [], `${entry} is built without the engine`);
   }
-  assert.ok((await viewerScript()).length < 400_000, 'the viewer stays small: it is in every shared file');
+  // Every shared file carries the viewer whole: 879 KB on 2026-11-28, and kept within 5% of that.
+  const size = Buffer.byteLength(await viewerScript());
+  assert.ok(size < 923_000, `the viewer stays small: it is in every shared file (${size} bytes)`);
 });
 
-test('a shared file opens from disk with no server: the lanes, the comments and the code are there, and a reader\'s comments come back', { skip: noChrome }, async () => {
+const TRIP = 'section[data-pane]:not([data-pane="home"])';
+const trip = (page: Page, name: string) => page.locator(TRIP, { has: page.locator(`[data-title]:text-is("${name}")`) });
+const lanes = (page: Page) => page.locator(`${TRIP} [data-title]`).allTextContents();
+const said = (page: Page, text: string) => page.getByRole('region', { name: 'Notifications' }).getByText(text).waitFor();
+const opened = (page: Page) => page.getByRole('heading', { level: 1, name: 'Count the squares' }).waitFor();
+/** Each comment of the comments sheet: where it is and the words beside that. */
+const listed = (page: Page) => page.getByRole('dialog').locator('[data-comment]').evaluateAll((items) => items.map((li) => li.firstElementChild!.textContent));
+/** Each comment under the lines of the open file: what it says of itself, and its words. */
+const underLines = (page: Page) => page.locator('[data-place] [data-line-comment]').evaluateAll((els) => els.map((e) => [e.querySelector('[data-comment-label]')!.textContent, e.querySelector('[data-comment-body]')!.textContent]));
+/** Which of Diff and File the open file shows, and how many lines. */
+const shows = (page: Page) => page.$eval('[data-place]', (place) => `${place.querySelector('[role="radiogroup"][aria-label="How much of the file is shown"] [aria-checked="true"]')?.textContent} ${place.querySelectorAll('[data-line]').length}`);
+
+test("a shared file opens from disk with no server: the author's place, side trips and comments are there, and a reader's comments come back", { skip: noChrome }, async () => {
   const repo = repository();
   const stateRoot = mkdtempSync(join(scratch, 'state-'));
   const options = { stateRoot, settings: settings(), gh: offline };
   const served = await serve({ dir: repo.dir, base: 'base', head: 'HEAD', title: 'Count the squares', reviewId: 'r1', port: 0, host: '127.0.0.1', engine: options });
   servers.push(served);
-  const shot = async (page: Page, name: string) => {
-    if (!SHOTS) return;
-    mkdirSync(SHOTS, { recursive: true });
-    await page.screenshot({ path: join(SHOTS, `${name}.png`) });
-  };
   const downloads = mkdtempSync(join(scratch, 'downloads-'));
   const saveFrom = async (page: Page, press: () => Promise<void>) => {
     const [download] = await Promise.all([page.waitForEvent('download'), press()]);
@@ -419,133 +431,134 @@ test('a shared file opens from disk with no server: the lanes, the comments and 
     return { path, name: download.suggestedFilename() };
   };
 
-  // The author: a comment, and a line of inquiry two panes long.
+  // The author: a comment, and a line of inquiry two panes long that ends in a place.
+  const url = new URL(served.url);
+  const at = { port: Number(url.port), base: '', token: url.searchParams.get('t')! };
+  const changeSetId = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  await call(at, '/api/rpc/comment.upsert', { changeSetId, anchor: { path: 'square.go', side: 'new', line: 6 }, body: 'Should this count sides, not squares?' });
   const author = await browser!.newPage({ viewport: { width: 1500, height: 900 }, colorScheme: 'dark' });
   author.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));
-  await author.goto(served.url);
-  await author.waitForSelector('.p-home .seg-h');
-  await author.click('.fr[data-file="square.go"]');
-  await author.waitForSelector('.p-home .fb[data-path="square.go"]');
-  await author.click('.p-home .ln[data-n="6"] .cbtn');
-  await author.fill('.composer textarea', 'Should this count sides, not squares?');
-  await author.click('.composer .btn.pri');
-  await author.waitForSelector('.p-home .note');
-  await author.click('.p-home .id[data-name="Measure"]');
-  await author.waitForSelector('.pane.trip .sec h3');
-  await author.click('.pane.trip button.loc[data-loc="shape.go:3"]');
-  await author.waitForFunction(() => document.querySelectorAll('.pane.trip').length === 2);
-  const placeOf = (page: Page) => page.locator('.pane.trip', { has: page.locator('.ttl2:text-is("shape.go:3")') }).locator('.code').first();
-  await placeOf(author).waitFor();
-  const lanes = await author.$$eval('.pane.trip .ttl2', (els) => els.map((e) => e.textContent));
-  assert.deepEqual(lanes, ['Measure', 'shape.go:3']);
-  assert.equal(await author.textContent('.acts .btn.share'), 'Share');
-  const file = await saveFrom(author, () => author.click('.acts .btn.share'));
+  await author.goto(`${served.url}&file=square.go`);
+  await opened(author);
+  await author.locator('[data-place="square.go"] [data-name="Measure"]').first().click();
+  await trip(author, 'Measure').locator('[data-loc="shape.go:3"]').click();
+  await trip(author, 'shape.go:3').locator('[data-line]').first().waitFor();
+  assert.deepEqual(await lanes(author), ['Measure', 'shape.go:3']);
+  await author.waitForTimeout(1800); // the canvas is saved a moment after it changes
+  const share = author.getByRole('button', { name: 'Share', exact: true });
+  assert.equal(await share.getAttribute('title'), 'Save this review as one file to hand to somebody: the change, your comments and your lines of inquiry');
+  const file = await saveFrom(author, () => share.click());
   assert.equal(file.name, 'count-the-squares.raven.html');
-  await author.waitForFunction(() => /Saved count-the-squares\.raven\.html\. It holds the code this review shows, so send it only to those who may read that code\./.test(document.querySelector('.toast')?.textContent ?? ''));
-  await shot(author, 'share-1-author');
+  await said(author, 'Saved count-the-squares.raven.html. It holds the code this review shows, so send it only to those who may read that code.');
+  if (SHOTS) await author.screenshot({ path: join(SHOTS, 'share-1-author.png') });
 
   // The reader: a browser that has never seen the review, with the file and nothing else.
   const context = await browser!.newContext({ viewport: { width: 1500, height: 900 }, colorScheme: 'dark', acceptDownloads: true });
   const page = await context.newPage();
-  const asked: string[] = [];
+  const requested: string[] = [];
   const complaints: string[] = [];
-  page.on('request', (r) => asked.push(r.url()));
+  page.on('request', (r) => requested.push(r.url()));
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') complaints.push(m.text()); });
   page.on('pageerror', (err) => assert.fail(`page error in the shared file: ${err.message}`));
   const address = pathToFileURL(file.path).href;
   await page.goto(address);
-  await page.waitForSelector('.p-home .seg-h');
+  await opened(page);
   assert.equal(await page.title(), 'Count the squares, reviewed by Ada Author');
-  assert.match((await page.textContent('.copybar span'))!, /^This is a copy of Ada Author's review, as it stood on [\w ,]+ 2\d{3}\. Read it, walk its side trips, and add comments of your own: they stay in this browser until you save a copy to send back\.$/);
-  // The author's place, comment and lanes, as they left them.
-  assert.equal(await page.getAttribute('.p-home .fb', 'data-path'), 'square.go');
-  assert.deepEqual(await page.$$eval('.pane.trip .ttl2', (els) => els.map((e) => e.textContent)), lanes);
-  await page.waitForSelector('.pane.trip .sec h3');
-  assert.match((await page.textContent('.pane.trip .sec'))!, /Definition/);
-  await placeOf(page).waitFor();
-  assert.deepEqual(await page.$$eval('.p-home .note', (els) => els.map((e) => [e.className, e.querySelector('.note-h span')!.textContent, e.querySelector('.note-h button')?.textContent ?? null, e.lastElementChild!.textContent])),
-    [['note sent theirs', 'Ada Author', null, 'Should this count sides, not squares?']]);
-  // A copy shows a file as its diff or whole as well: it carries both sides of every file it shows.
-  assert.deepEqual(await page.$$eval('.p-home .pane-h .seg', (els) => els.map((g) => [...g.querySelectorAll('button')].map((b) => `${b.textContent}${b.classList.contains('on') ? '*' : ''}`).join(' | '))), ['Diff* | File', '1/2* | 2/3 | 1/1']);
-  await page.click('.p-home .pane-h .vseg button[data-show="file"]');
-  assert.equal(await page.textContent('.p-home .pane-h .vseg button.on'), 'File');
-  await page.click('.p-home .pane-h .vseg button[data-show="diff"]');
+  const about = page.getByRole('group', { name: 'About this copy' });
+  assert.match(await about.locator('span').first().innerText(), /^This is a copy of Ada Author's review, as it stood on [\w ,]+ 2\d{3}\. Read it, walk its side trips, and add comments of your own: they stay in this browser until you save a copy to send back\.$/);
+  // The author's place, comment and side trips, as they left them.
+  await page.locator('[data-place="square.go"]').waitFor();
+  await trip(page, 'shape.go:3').locator('[data-line]').first().waitFor();
+  assert.deepEqual(await lanes(page), ['Measure', 'shape.go:3']);
+  assert.match(await trip(page, 'Measure').innerText(), /Definition/);
+  await page.locator('[data-place] [data-line-comment]').waitFor();
+  assert.deepEqual(await underLines(page), [['Ada Author', 'Should this count sides, not squares?']]);
   // What only a live review can do is not on offer.
-  assert.deepEqual(await page.$$eval('.acts > .btn', (els) => els.map((e) => e.firstChild!.textContent)), ['Line history', 'Find', 'Save a copy', 'Rules', 'Comments']);
-  assert.equal(await page.textContent('.acts .btn:last-child .count'), '0', 'the count is of the reader\'s own comments');
+  assert.equal(await page.getByRole('button', { name: /^Lookups/ }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Share', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Save a copy', exact: true }).getAttribute('title'), 'Save a copy of this file with your comments in it, to send back');
+  assert.equal(await page.getByTitle('Comments of your own').innerText(), '0', "the count is of the reader's own comments");
 
-  // The reader asks for what the author never opened: the copy says it has nothing for it, and leaves no empty pane behind.
-  await page.click('.p-home .id[data-name="Square"]');
-  await page.waitForFunction(() => document.querySelector('.toast')?.textContent === 'This name was not looked up in the review that was shared, so there is nothing to show for it here.');
-  assert.deepEqual(await page.$$eval('.pane.trip .ttl2', (els) => els.map((e) => e.textContent)), lanes);
-  // What the author did open, the reader can open again where the author did: the same question has its answer.
-  await page.click('.pane.trip .x', { modifiers: ['Shift'] });
-  await page.waitForFunction(() => document.querySelectorAll('.pane.trip').length === 0);
-  await page.click('.p-home .id[data-name="Measure"]');
-  await page.waitForSelector('.pane.trip .sec h3');
-  await page.click('.pane.trip button.loc[data-loc="shape.go:3"]');
-  await placeOf(page).waitFor();
-  assert.deepEqual(await page.$$eval('.pane.trip .ttl2', (els) => els.map((e) => e.textContent)), lanes);
+  // A copy shows a file as its diff or whole as well: it carries both sides of every file it shows.
+  const choice = page.locator('[data-place]').getByRole('radiogroup', { name: 'How much of the file is shown' });
+  const diff = await shows(page);
+  assert.match(diff, /^Diff \d+$/);
+  await choice.getByRole('radio', { name: 'File' }).click();
+  await page.waitForFunction(() => document.querySelector('[data-place] [role="radiogroup"] [aria-checked="true"]')?.textContent === 'File');
+  assert.notEqual(await shows(page), diff);
+  await choice.getByRole('radio', { name: 'Diff' }).click();
+  await page.waitForFunction((was) => {
+    const place = document.querySelector('[data-place]')!;
+    return `${place.querySelector('[role="radiogroup"] [aria-checked="true"]')?.textContent} ${place.querySelectorAll('[data-line]').length}` === was;
+  }, diff);
 
-  // The reader comments, then signs.
-  await page.click('.p-home .pane-h');
-  await page.keyboard.press('Escape');
-  await page.hover('.p-home .ln[data-n="3"]');
-  await page.click('.p-home .ln[data-n="3"] .cbtn');
-  await page.fill('.composer textarea', 'Unexported on purpose?');
-  await page.click('.composer .btn.pri');
-  await page.waitForFunction(() => document.querySelectorAll('.p-home .note').length === 2);
-  const mine = () => page.$$eval('.p-home .note:not(.theirs)', (els) => els.map((e) => [e.querySelector('.note-h span')!.textContent, e.querySelector('.note-h button')?.textContent ?? null, e.lastElementChild!.textContent]));
-  assert.deepEqual(await mine(), [['Your comment, kept in this browser', 'Remove', 'Unexported on purpose?']]);
-  assert.equal(await page.textContent('.acts .btn:last-child .count'), '1');
-  await page.fill('.copybar input', 'Rae Reader');
-  await page.press('.copybar input', 'Tab');
-  await shot(page, 'share-2-reader');
+  // What the author did open, the reader can open again where the author did, a place included: the same question has its answer.
+  await trip(page, 'Measure').locator('[data-close]').click({ modifiers: ['Shift'] });
+  await page.waitForFunction(() => !document.querySelector('section[data-pane]:not([data-pane="home"])'));
+  await page.locator('[data-place="square.go"] [data-name="Measure"]').first().click();
+  await trip(page, 'Measure').locator('[data-loc="shape.go:3"]').click();
+  await trip(page, 'shape.go:3').locator('[data-line]').first().waitFor();
+  assert.deepEqual(await lanes(page), ['Measure', 'shape.go:3']);
+  assert.match(await trip(page, 'shape.go:3').innerText(), /Measure gives n back/);
+
+  // The reader comments beside a line, then signs.
+  await page.locator('[data-place] [data-line]:not([data-line="remove"])[data-n="3"]').hover();
+  await page.getByRole('button', { name: 'Comment on line 3', exact: true }).click();
+  const composer = page.getByRole('form', { name: 'Comment on line 3' });
+  await composer.getByRole('textbox').fill('Unexported on purpose?');
+  await composer.getByRole('button', { name: 'Add comment on line 3' }).click();
+  await page.waitForFunction(() => document.querySelector('[title="Comments of your own"]')?.textContent === '1');
+  const name = about.getByRole('textbox', { name: 'Sign comments as' });
+  await name.fill('Rae Reader');
+  await name.press('Tab');
+  const { id } = readSnapshot(readFileSync(file.path, 'utf8'));
+  await page.waitForFunction((slot) => JSON.parse(localStorage.getItem(slot) ?? '{}').name === 'Rae Reader', `raven.share.${id}`);
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'share-2-reader.png') });
 
   // The file is closed and opened again: the reader's comment and name are where they left them.
-  await page.waitForTimeout(1800); // the canvas is saved a moment after it changes
   await page.reload();
-  await page.waitForSelector('.p-home .seg-h');
-  assert.equal(await page.inputValue('.copybar input'), 'Rae Reader');
-  await page.waitForFunction(() => document.querySelectorAll('.p-home .note').length === 2);
-  assert.deepEqual(await mine(), [['Your comment, kept in this browser', 'Remove', 'Unexported on purpose?']]);
+  await opened(page);
+  assert.equal(await name.inputValue(), 'Rae Reader');
+  await page.waitForFunction(() => document.querySelectorAll('[data-place] [data-line-comment]').length === 2);
+  assert.deepEqual(await underLines(page), [['Your comment, kept in this browser', 'Unexported on purpose?'], ['Ada Author', 'Should this count sides, not squares?']]);
 
   // The comments sheet says how they go back, and saves the copy that carries them.
-  await page.click('.acts .btn:last-child');
-  const sheet = (await page.textContent('.sheet'))!;
-  assert.match(sheet, /Your comment is kept in this browser\. To send it back, save a copy of this file with it in it, or copy it as text\./);
-  assert.deepEqual(await page.$$eval('.sheet .cm .tag', (els) => els.map((e) => e.textContent)), ['yours', 'Ada Author']);
-  assert.deepEqual(await page.locator('.sheet .crow button').allTextContents(), ['Save a copy with my comment', 'Copy as Markdown']);
-  await shot(page, 'share-3-sheet');
-  const back = await saveFrom(page, () => page.locator('.sheet .crow button', { hasText: 'Save a copy with my comment' }).click());
+  await page.getByRole('button', { name: /^Comments/ }).click();
+  const sheet = page.getByRole('dialog', { name: 'Comments' });
+  await sheet.getByText('Your comment is kept in this browser. To send it back, save a copy of this file with it in it, or copy it as text.').waitFor();
+  assert.deepEqual(await listed(page), ['square.go:3yoursRemove', 'square.go:6Ada Author']);
+  assert.deepEqual(await sheet.getByRole('button').evaluateAll((buttons) => buttons.map((b) => b.textContent)), ['Close', 'Remove', 'Save a copy with my comment', 'Copy as Markdown']);
+  const back = await saveFrom(page, () => sheet.getByRole('button', { name: 'Save a copy with my comment' }).click());
   assert.equal(back.name, 'count-the-squares.raven.html');
-  await page.waitForFunction(() => /Saved count-the-squares\.raven\.html with your 1 comment\. Send it back to whoever shared this review\./.test(document.querySelector('.toast')?.textContent ?? ''));
+  await said(page, 'Saved count-the-squares.raven.html with your 1 comment. Send it back to whoever shared this review.');
 
   // In all of that the file asked nobody for anything, and the browser had nothing to complain of.
-  assert.deepEqual(asked.filter((url) => url !== address && !url.startsWith('blob:')), [], 'the shared file loads and calls nothing');
+  assert.deepEqual(requested.filter((r) => r !== address && !r.startsWith('blob:')), [], 'the shared file loads and calls nothing');
   assert.deepEqual(complaints, []);
 
   // The copy is the same page with both comments in it, for anybody who opens it.
   const other = await (await browser!.newContext({ viewport: { width: 1500, height: 900 } })).newPage();
   other.on('pageerror', (err) => assert.fail(`page error in the returned copy: ${err.message}`));
   await other.goto(pathToFileURL(back.path).href);
-  await other.waitForFunction(() => document.querySelectorAll('.p-home .note').length === 2);
-  assert.deepEqual(await other.$$eval('.p-home .note .note-h span:first-child', (els) => els.map((e) => e.textContent).sort()), ['Ada Author', 'Rae Reader']);
+  await opened(other);
+  await other.waitForFunction(() => document.querySelectorAll('[data-place] [data-line-comment]').length === 2);
+  assert.deepEqual((await underLines(other)).map(([who]) => who).sort(), ['Ada Author', 'Rae Reader']);
 
   // The author takes it in, with the command, while their page is open: the comment is in their review under its writer's name.
   const taker = engine(stateRoot);
-  const opened = await taker.open({ dir: repo.dir, base: 'base', head: 'HEAD', reviewId: 'r1' });
-  assert.deepEqual(await taker.takeIn(opened.id, readSnapshot(readFileSync(back.path, 'utf8'))), { added: 1, updated: 0, known: 1, sameChange: true });
+  const again = await taker.open({ dir: repo.dir, base: 'base', head: 'HEAD', reviewId: 'r1' });
+  assert.deepEqual(await taker.takeIn(again.id, readSnapshot(readFileSync(back.path, 'utf8'))), { added: 1, updated: 0, known: 1, sameChange: true });
   await served.close();
-  const again = await serve({ dir: repo.dir, base: 'base', head: 'HEAD', title: 'Count the squares', reviewId: 'r1', port: 0, host: '127.0.0.1', engine: options });
-  servers.push(again);
-  await author.goto(again.url);
-  await author.waitForFunction(() => document.querySelectorAll('.p-home .note').length === 2);
-  assert.deepEqual(await author.$$eval('.p-home .note', (els) => els.map((e) => [e.className, e.querySelector('.note-h span')!.textContent, e.querySelector('.note-h button')?.textContent ?? null]).sort((a, b) => String(a[1]).localeCompare(String(b[1])))),
-    [['note theirs', 'Rae Reader, from a shared copy, not sent yet', 'Remove'], ['note', 'Your comment, not sent yet', 'Remove']]);
-  assert.equal(await author.textContent('.acts .btn:last-child .count'), '2', 'both wait to be sent');
-  await shot(author, 'share-4-taken-in');
+  const reopened = await serve({ dir: repo.dir, base: 'base', head: 'HEAD', title: 'Count the squares', reviewId: 'r1', port: 0, host: '127.0.0.1', engine: options });
+  servers.push(reopened);
+  await author.goto(`${reopened.url}&file=square.go`);
+  await opened(author);
+  await author.waitForFunction(() => document.querySelectorAll('[data-place] [data-line-comment]').length === 2);
+  assert.deepEqual(await underLines(author), [['Rae Reader, from a shared copy, not sent yet', 'Unexported on purpose?'], ['Your comment, not sent yet', 'Should this count sides, not squares?']]);
+  assert.equal(await author.getByTitle('Comments not sent yet').innerText(), '2', 'both wait to be sent');
+  if (SHOTS) await author.screenshot({ path: join(SHOTS, 'share-3-taken-in.png') });
   await context.close();
+  await author.close();
 });
 
 test('the file for a review is the same from the command, the page and the engine', async () => {

@@ -13,6 +13,7 @@
     "scripts"
   ],
   "exclude": [
-    "packages/cli/src/web"
+    "packages/cli/src/web",
+    "packages/cli/test/web"
   ]
 }

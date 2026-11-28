@@ -89,6 +89,11 @@ jobs:
         run: dist/raven-linux-x64 --version
       - name: The licenses are beside the binaries
         run: test -s dist/LICENSE && test -s dist/THIRD-PARTY-NOTICES.md
+      # A directory install of the plugin needs the review app built ahead of time, since Paseo cannot
+      # build it. The file is ignored by git: the check after this job's steps still holds.
+      - run: bun run build:paseo-app
+      - name: The panel's app is built for a directory install
+        run: test -s packages/paseo-plugin/client/review-app.js
       - run: bun run build:paseo-plugin --version "v0.0.0-ci.${GITHUB_SHA::10}"
       - name: The plugin package has its bundles, source maps and licenses
         run: |

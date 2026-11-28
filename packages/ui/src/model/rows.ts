@@ -70,7 +70,11 @@ function keyLookup(segments: Segment[], side: 'head' | 'base') {
  * lines to keep, with the lines around them: ones that something is said about.
  */
 export function diffRows(view: FileView, context = 3, also?: (row: LineRow) => boolean): Row[] {
-  const rows = allRows(view);
+  return foldRows(allRows(view), context, also);
+}
+
+/** The same, from rows already made: the rows it keeps are those rows, not copies of them. */
+export function foldRows(rows: readonly LineRow[], context = 3, also?: (row: LineRow) => boolean): Row[] {
   const keep = Array.from({ length: rows.length }, () => false);
   rows.forEach((r, idx) => {
     if (r.type === 'context' && !also?.(r)) return;

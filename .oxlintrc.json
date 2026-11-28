@@ -1,7 +1,42 @@
 {
   "rules": {
     "unicorn/no-useless-spread": "off",
-    "no-control-regex": "off"
+    "no-control-regex": "off",
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": [
+              "*",
+              "!@stylexjs/stylex",
+              "!./**",
+              "!../**"
+            ],
+            "importNamePattern": "^use\\w*Effect$",
+            "message": "Effect hooks (useEffect, useLayoutEffect and every other use*Effect) are banned in this repository: AGENTS.md says what to use instead. A namespace import or an `export *` of a package is refused with them, since it would carry them in: import the names you need. (StyleX is the one package written through its namespace.)"
+          }
+        ]
+      }
+    ],
+    "no-restricted-properties": [
+      "error",
+      {
+        "property": "useEffect",
+        "message": "Effect hooks are banned in this repository: AGENTS.md says what to use instead."
+      },
+      {
+        "property": "useLayoutEffect",
+        "message": "Effect hooks are banned in this repository: AGENTS.md says what to use instead."
+      },
+      {
+        "property": "useInsertionEffect",
+        "message": "Effect hooks are banned in this repository: AGENTS.md says what to use instead."
+      }
+    ]
   },
-  "ignorePatterns": ["spikes/**", "node_modules/**"]
+  "ignorePatterns": [
+    "spikes/**",
+    "node_modules/**"
+  ]
 }

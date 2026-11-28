@@ -11,7 +11,7 @@ raven share --out ~/review.html   # choose the file's name
 ```
 
 ```
-Saved ~/Downloads/add-widgets.raven.html (412 KiB).
+Saved ~/Downloads/add-widgets.raven.html (1 MiB).
 It holds both sides of 9 shown files, 3 comments and 4 side trips from 2 files.
 That is source code: send the file only to those who may read it. It opens in a browser, and its
 reader can comment; "raven import <file>" takes their comments into this review.
@@ -43,8 +43,8 @@ the command says where.
 It does not hold where the repository is on your machine, your settings, why a language server was
 not available to you, or any file the review does not show.
 
-It is as large as the code it shows: a change of 102 files and 12,000 changed lines makes a file of
-about 6 MB, of which a quarter of a megabyte is the review app.
+It is as large as the code it shows, and the review app: a change of 102 files and 12,000 changed
+lines makes a file of about 6.4 MB, of which 0.9 MB is the review app, which every file carries.
 
 ## What a reader can do
 

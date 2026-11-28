@@ -102,14 +102,17 @@ kept in `~/.local/state/raven`, so removing the plugin does not lose them, and `
 the same review.
 
 To run the plugin from a checkout instead, for working on it, install the packages with
-[Bun](https://bun.sh) and install the folder:
+[Bun](https://bun.sh), build the review app for the panel, and install the folder:
 
 ```sh
 bun install
+bun run build:paseo-app
 paseo plugin install ./packages/paseo-plugin
 ```
 
-After a change, `paseo plugin reload raven` picks it up.
+Paseo cannot build the review app itself, so after a change to it run `bun run build:paseo-app`
+again before `paseo plugin reload raven`. A change to the plugin alone needs only the reload. When
+the app has not been built, the panel says so, and what to run.
 
 ## MCP server
 

@@ -2,7 +2,7 @@ import { useRpc, type PluginWorkspacePanelProps } from '@getpaseo/plugin/client'
 import { Markdown } from '@getpaseo/plugin/client/ui';
 import type { MethodName } from '@raven/protocol';
 import type { HostTheme, ReviewClient } from '@raven/ui';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Platform, Text, View } from 'react-native';
 import { contracts, METHOD_NAMES, rpc, type Caller } from '../shared/contracts.ts';
 import { followCodeFont, mountReviewOnWeb, type CodeFont, type MountedReview } from './web.ts';
@@ -32,10 +32,9 @@ export function ReviewPanel({ theme, workspaceId, layout }: PluginWorkspacePanel
   const openWorkspace = useRpc(rpc.openWorkspace);
   const listAgents = useRpc(rpc.agents);
   const send = useRpc(rpc.send);
-  const host = useRef<View>(null);
-  const probe = useRef<View>(null);
   const [font, setFont] = useState<CodeFont | null>(null);
   const mounted = useRef<MountedReview | null>(null);
+  const stopFollowing = useRef<(() => void) | null>(null);
   const dir = useRef('');
 
   const client = useMemo<ReviewClient>(
@@ -57,16 +56,30 @@ export function ReviewPanel({ theme, workspaceId, layout }: PluginWorkspacePanel
     [workspaceId],
   );
 
-  useEffect(() => followCodeFont(probe.current, PROBE, setFont), []);
-  useEffect(() => {
-    mounted.current = mountReviewOnWeb(host.current, client, hostTheme(theme.colors, font));
-    return () => {
+  // What an element needs done when it arrives is done by its ref. React calls a ref with the
+  // element once it is in the page, with null when the element goes, and with both in turn (null,
+  // then the element) when what the callback depends on has changed. React Native's View passes the
+  // call on as it is, and takes no function back to undo it by, so each ref undoes its own work.
+  const followFont = useCallback((probe: View | null) => {
+    stopFollowing.current?.();
+    stopFollowing.current = probe ? followCodeFont(probe, PROBE, setFont) : null;
+  }, []);
+  const mount = useCallback(
+    (host: View | null) => {
       mounted.current?.destroy();
-      mounted.current = null;
-    };
+      mounted.current = host ? mountReviewOnWeb(host, client, hostTheme(theme.colors, font)) : null;
+    },
+    // A review is mounted once for a workspace. A change of theme or font repaints it (below).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client]);
-  useEffect(() => mounted.current?.setTheme(hostTheme(theme.colors, font)), [theme, font]);
+    [client],
+  );
+  // On the panel, which comes after what is inside it: the review is mounted by then.
+  const repaint = useCallback(
+    (panel: View | null) => {
+      if (panel) mounted.current?.setTheme(hostTheme(theme.colors, font));
+    },
+    [theme, font],
+  );
 
   if (Platform.OS !== 'web') {
     return (
@@ -79,10 +92,10 @@ export function ReviewPanel({ theme, workspaceId, layout }: PluginWorkspacePanel
     );
   }
   return (
-    <View style={{ flex: 1, position: 'relative' }}>
-      <View ref={host} style={{ flex: 1, position: 'relative', backgroundColor: theme.colors.surface1 }} />
+    <View ref={repaint} style={{ flex: 1, position: 'relative' }}>
+      <View ref={mount} style={{ flex: 1, position: 'relative', backgroundColor: theme.colors.surface1 }} />
       {/* Off screen: Paseo renders this with the user's code font, which the review then uses. */}
-      <View ref={probe} pointerEvents="none" aria-hidden style={{ position: 'absolute', left: -10000, top: 0, width: 400, opacity: 0 }}>
+      <View ref={followFont} pointerEvents="none" aria-hidden style={{ position: 'absolute', left: -10000, top: 0, width: 400, opacity: 0 }}>
         <Markdown>{'```\n' + PROBE + '\n```'}</Markdown>
       </View>
     </View>

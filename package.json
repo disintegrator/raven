@@ -13,16 +13,35 @@
   ],
   "scripts": {
     "lint": "oxlint --deny-warnings packages scripts",
-    "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.dom.json && tsc -p packages/cli/tsconfig.web.json && tsc -p packages/paseo-plugin/tsconfig.server.json && tsc -p packages/paseo-plugin/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.app.json && tsc -p packages/cli/tsconfig.web.json && tsc -p packages/paseo-plugin/tsconfig.server.json && tsc -p packages/paseo-plugin/tsconfig.json && tsc -p packages/paseo-plugin/tsconfig.app.json",
     "test": "bun test --timeout 300000",
     "build": "bun scripts/build.ts",
     "build:paseo-plugin": "bun scripts/build-paseo-plugin.ts",
+    "build:paseo-app": "bun scripts/build-paseo-app.ts",
     "raven": "bun packages/cli/src/bin.ts"
   },
   "devDependencies": {
+    "@tanstack/intent": "^0.5.6",
     "@types/bun": "^1.4.5",
     "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "playwright-core": "^1.62.0-alpha-1783623505000",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.0.2"
+  },
+  "intent": {
+    "skills": [
+      "@tanstack/devtools-event-client",
+      "@tanstack/hotkeys",
+      "@tanstack/markdown",
+      "@tanstack/react-hotkeys",
+      "@tanstack/react-router",
+      "@tanstack/router-core",
+      "@tanstack/router-plugin",
+      "@tanstack/virtual-file-routes",
+      "@ui-sdk/core"
+    ]
   }
 }

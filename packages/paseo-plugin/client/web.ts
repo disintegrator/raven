@@ -1,6 +1,7 @@
 // The only module of this plugin that touches the DOM, and only on web (the desktop app and browsers),
-// the pattern of Paseo's own markdown-panel example. The review app itself is plain DOM, in the shared
-// UI package, so the same app runs in Paseo and in `raven serve`.
+// the pattern of Paseo's own markdown-panel example. The review app itself is in the shared UI
+// package, so the same app runs in Paseo and in `raven serve`. Paseo cannot build it (decision 0015),
+// so the panel mounts it as it was built ahead of time, into client/review-app.js.
 import type { HostTheme, ReviewClient } from '@raven/ui';
 import { Platform } from 'react-native';
 
@@ -49,10 +50,42 @@ export function followCodeFont(node: unknown, probeText: string, onChange: (font
   return () => observer.disconnect();
 }
 
+/** What the built app's module gives a host. */
+interface ReviewModule {
+  mountReview(container: unknown, client: ReviewClient, theme: HostTheme): MountedReview;
+}
+
+/** Said in the panel when the app has not been built. */
+export const NOT_BUILT =
+  "The review app for this panel is not built. In raven's checkout, run `bun run build:paseo-app`, then `paseo plugin reload raven`.";
+
+/**
+ * The app, built ahead of time into client/review-app.js (scripts/build-paseo-app.ts; the npm package
+ * has it built in). The require is guarded so that a missing file is a runtime error that says what
+ * to do, and not a compile error that names a path.
+ */
+function mountApp(node: unknown, client: ReviewClient, theme: HostTheme): MountedReview {
+  let app: ReviewModule | undefined;
+  try {
+    app = require('./review-app.js') as ReviewModule | undefined;
+  } catch (cause) {
+    throw new Error(NOT_BUILT, { cause });
+  }
+  // Paseo's own require may answer a module it does not have with nothing, rather than an error.
+  if (typeof app?.mountReview !== 'function') throw new Error(NOT_BUILT);
+  return app.mountReview(node, client, theme);
+}
+
 export function mountReviewOnWeb(node: unknown, client: ReviewClient, theme: HostTheme): MountedReview | null {
   if (Platform.OS !== 'web' || !node) return null;
-  const { mountReview } = require('@raven/ui/dom') as {
-    mountReview(container: unknown, client: ReviewClient, theme: HostTheme): MountedReview;
-  };
-  return mountReview(node, client, theme);
+  try {
+    return mountApp(node, client, theme);
+  } catch (error) {
+    // Said where the review would be, rather than taking the panel down with it.
+    const box = node as { textContent: string; style: { cssText: string } };
+    box.textContent = error instanceof Error ? error.message : String(error);
+    box.style.cssText += `;padding:24px;font:14px/1.5 system-ui,sans-serif;color:${theme.dark ? '#e6e6e6' : '#1a1a1a'}`;
+    console.error(error);
+    return null;
+  }
 }

@@ -14,9 +14,9 @@ comes back as "changed since you viewed it"; everything else stays viewed.
 A file opens as its diff: the changed lines, with three lines around each and the rest folded away.
 **File**, in the header of the file's pane, shows the whole file instead, with every changed line
 still marked as added or removed; **Diff** folds it again, and `f` goes from one to the other. You
-keep your place: the line at the top of the view stays there. The choice stays with the pane as you
-walk the files, and files you open later start the same way. Opening one folded run shows the whole
-of that file, for that file only.
+keep your place: the line at the top of the view stays there. The choice is one for every file, and
+stays as you walk them. Opening one folded run, or finding a line inside one, shows the whole of
+that file only, until you choose again.
 
 Generated files are skipped, and each one says why: a `linguist-generated` rule, a "Code generated ...
 DO NOT EDIT" header, or the lockfile list. Rules are git attributes. Add `review=show` or

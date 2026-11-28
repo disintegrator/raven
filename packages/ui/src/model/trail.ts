@@ -63,6 +63,30 @@ export function label(target: PaneTarget): string {
   }
 }
 
+/**
+ * Where each pane of one home lies, home included, from its panes in their order (see Trails.place).
+ * A pane's first trip stays on its lane, one step deeper. Each later trip takes the next free lane
+ * below everything opened from the earlier ones.
+ */
+export function placeOf(panes: readonly Pane[]): Map<string, Placement> {
+  const kids = new Map<string, Pane[]>();
+  for (const p of panes) (kids.get(p.from) ?? kids.set(p.from, []).get(p.from)!).push(p);
+  const out = new Map<string, Placement>();
+  /** Places a pane and all opened from it; returns the last lane they use. */
+  const walk = (id: string, depth: number, lane: number): number => {
+    const at: Placement = { depth, lane, span: 1 };
+    out.set(id, at);
+    let last = lane;
+    (kids.get(id) ?? []).forEach((k, i) => {
+      last = walk(k.id, depth + 1, i === 0 ? lane : last + 1);
+    });
+    at.span = last - lane + 1;
+    return last;
+  };
+  walk('home', 0, 0);
+  return out;
+}
+
 export class Trails {
   /** Each home's panes: a pane after the one it was opened from, the trips from one pane in their order. */
   private readonly trails = new Map<string, Pane[]>();
@@ -123,22 +147,7 @@ export class Trails {
    * inquiry and all that grew from it stay together.
    */
   place(home: string): Map<string, Placement> {
-    const kids = new Map<string, Pane[]>();
-    for (const p of this.get(home)) (kids.get(p.from) ?? kids.set(p.from, []).get(p.from)!).push(p);
-    const out = new Map<string, Placement>();
-    /** Places a pane and all opened from it; returns the last lane they use. */
-    const walk = (id: string, depth: number, lane: number): number => {
-      const at: Placement = { depth, lane, span: 1 };
-      out.set(id, at);
-      let last = lane;
-      (kids.get(id) ?? []).forEach((k, i) => {
-        last = walk(k.id, depth + 1, i === 0 ? lane : last + 1);
-      });
-      at.span = last - lane + 1;
-      return last;
-    };
-    walk('home', 0, 0);
-    return out;
+    return placeOf(this.get(home));
   }
 
   /** A pane and everything opened from it, oldest first. */

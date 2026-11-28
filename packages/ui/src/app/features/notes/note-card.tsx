@@ -1,0 +1,139 @@
+// A note, where it is drawn: under the last of the lines it is about, or above the code of a file
+// when it is about the whole file. Its line of inquiry and which stop of it this is, who wrote it,
+// whether the code has changed since, its words, and the way to the stops either side of it.
+//
+// A note is plain text with `code` in backticks, set as text (decision 0014, point 13): what an
+// agent wrote never reaches the page as markup.
+import * as stylex from '@stylexjs/stylex';
+import type { StyleXStyles } from '@stylexjs/stylex';
+import { noteAuthor, noteHeading, prose, staleInWords, type NoteAt } from '../../../model/notes.ts';
+import { Button } from '../../components/button.tsx';
+import { Tag } from '../../components/tag.tsx';
+import { useReviewContext } from '../../data/context.ts';
+import { color, font } from '../../theme/tokens.stylex.ts';
+import { lane } from '../code/lane.stylex.ts';
+import { useRemoveNote } from './notes.ts';
+import { useWalk } from './walk.tsx';
+
+/** Where a note stands: under a line of code with two columns of numbers or one, or above a file's code. */
+export type NotePlace = 'line' | 'oneSide' | 'file';
+
+export interface NoteCardProps {
+  note: NoteAt;
+  place: NotePlace;
+  style?: StyleXStyles;
+}
+
+export function NoteCard({ note, place, style }: NoteCardProps) {
+  const { client } = useReviewContext();
+  const remove = useRemoveNote();
+  const walk = useWalk();
+  const { inquiry, stop, index } = note;
+  const heading = noteHeading(note);
+  const many = inquiry.stops.length > 1;
+  return (
+    <div data-note={stop.id} data-stale={stop.stale ? '' : undefined} {...stylex.props(styles.note, places[place], style)}>
+      <div {...stylex.props(styles.head)}>
+        <Tag tone="note">explained</Tag>
+        <span title={inquiry.title} data-note-heading="" {...stylex.props(styles.heading)}>
+          {heading}
+        </span>
+        <span {...stylex.props(styles.grow)} />
+        <span data-note-author="" {...stylex.props(styles.muted)}>
+          {noteAuthor(note)}
+        </span>
+        {/* A copy of a review shows the notes it came with: nobody can take them away there. */}
+        {client.shared ? null : (
+          <Button look="link" title="Remove this note" aria-label={`Remove this note: ${heading}`} onClick={() => remove.mutateAsync({ inquiry: inquiry.id, stop: stop.id })}>
+            Remove
+          </Button>
+        )}
+      </div>
+      {stop.stale ? <div {...stylex.props(styles.stale)}>{staleInWords(stop)}</div> : null}
+      <Prose text={stop.body} style={stop.stale ? styles.staleBody : undefined} />
+      {many ? (
+        <div {...stylex.props(styles.foot)}>
+          {index > 0 ? (
+            <Button look="link" aria-label={`Previous stop, ${index} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index - 1)}>
+              Previous stop
+            </Button>
+          ) : null}
+          {index < inquiry.stops.length - 1 ? (
+            <Button look="link" aria-label={`Next stop, ${index + 2} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index + 1)}>
+              Next stop
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Text with `names` from the code set as code, a paragraph for each block of it. */
+export function Prose({ text, style }: { text: string; style?: StyleXStyles }) {
+  return (
+    <div data-prose="" {...stylex.props(style)}>
+      {prose(text).map((pieces, i) => (
+        <p key={i} {...stylex.props(i > 0 && styles.next)}>
+          {pieces.map((piece, j) =>
+            piece.code ? (
+              <code key={j} {...stylex.props(styles.code)}>
+                {piece.text}
+              </code>
+            ) : (
+              piece.text
+            ),
+          )}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+const styles = stylex.create({
+  note: {
+    paddingBlock: 7,
+    paddingInline: 10,
+    backgroundColor: `color-mix(in srgb, ${color.note} 9%, ${color.surface0})`,
+    boxShadow: `inset 3px 0 0 ${color.note}`,
+    fontFamily: font.ui,
+    fontSize: 13,
+    lineHeight: 1.5,
+    whiteSpace: 'normal',
+  },
+  head: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 3,
+    color: color.textMuted,
+    fontSize: 12,
+    whiteSpace: 'nowrap',
+  },
+  heading: {
+    flexGrow: 0,
+    flexShrink: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    fontWeight: 600,
+  },
+  grow: { flexGrow: 1 },
+  muted: { flexShrink: 0, color: color.textMuted },
+  stale: { marginBottom: 3, color: color.warn, fontSize: 12 },
+  staleBody: { opacity: 0.75 },
+  next: { marginTop: 6 },
+  code: {
+    paddingInline: 3,
+    backgroundColor: color.surface2,
+    fontFamily: font.mono,
+    fontSize: '0.92em',
+  },
+  foot: { display: 'flex', gap: 14, marginTop: 5, fontSize: 12 },
+});
+
+const places = stylex.create({
+  line: { marginBlock: '4px 6px', marginInlineStart: `calc(104px + ${lane.width})`, maxWidth: 'min(78ch, calc(100% - 120px))' },
+  oneSide: { marginBlock: '4px 6px', marginInlineStart: `calc(72px + ${lane.width})`, maxWidth: 'min(78ch, calc(100% - 120px))' },
+  file: { marginBlock: 8, marginInline: 10, maxWidth: '78ch' },
+});

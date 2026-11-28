@@ -1,0 +1,40 @@
+@layer ui-sdk;
+
+/* What every element of the app needs and no part of it owns. Everything else is StyleX, written
+   beside the part it styles. :where() keeps these rules weaker than any class, so a part's own
+   style always wins, and every one of them is under .raven-root: the app styles nothing outside itself. */
+:where(.raven-root) {
+  position: absolute;
+  inset: 0;
+  outline: none;
+}
+:where(.raven-root),
+:where(.raven-root) :where(*, ::before, ::after) {
+  box-sizing: border-box;
+}
+:where(.raven-root) :where([hidden]:not([hidden='until-found'])) {
+  display: none !important;
+}
+:where(.raven-root) :where(h1, h2, h3, h4, p, ul, ol, table) {
+  margin: 0;
+}
+:where(.raven-root) :where(ul, ol) {
+  padding: 0;
+  list-style: none;
+}
+:where(.raven-root) :where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+}
+:where(.raven-root) :where(button) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: inherit;
+  cursor: pointer;
+}
+:where(.raven-root) :where(a) {
+  color: inherit;
+  text-decoration: none;
+}

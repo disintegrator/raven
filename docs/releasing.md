@@ -8,9 +8,11 @@ The repository is run with [Bun](https://bun.com). `mise.toml` pins Bun and the 
 | `bun install` | Installs the packages (the lockfile is `bun.lock`) |
 | `bun run lint` | oxlint, with warnings as errors |
 | `bun run typecheck` | TypeScript, for the engine, the pages and the Paseo plugin |
-| `bun run test` | Every test, browser ones included (Chrome at `/usr/bin/google-chrome`, or `RAVEN_TEST_CHROME`) |
+| `bun run test` | Every test, browser ones included (Chrome at `/usr/bin/google-chrome`, or `RAVEN_TEST_CHROME`; without it they are skipped) |
 | `bun run build` | The release binaries, in `dist/` |
 | `bun run build:paseo-plugin` | The Paseo plugin's npm package, in `dist/paseo-plugin/` |
+| `bun run build:paseo-app` | The review app for the Paseo panel, in `packages/paseo-plugin/client/review-app.js` (see below) |
+| `bun run dev <link>` in `packages/ui` | The review app on a Vite dev server, against a review raven is serving (see below) |
 | `bun run raven <command>` | The command line, from source |
 
 ## Binaries
@@ -33,7 +35,34 @@ shared file) and the skill that `raven mcp` hands to agents (`skills/raven/SKILL
 no Bun, no Node and no source files. `raven --version` prints its release; run from source it
 prints `dev`.
 
-`bun run build --target linux-arm64` builds one platform; `--version` sets the release it reports.
+`bun run build --target linux-arm64` builds one platform; `--version` sets the release it reports;
+`--out` names the folder, relative to the repository or absolute (it is emptied first, so it cannot
+be the repository or a folder above it).
+
+### The browser scripts
+
+The review app (decision 0015) is built with Vite and its plugins (`packages/ui/build.ts`): the
+page's script (`web/main.ts`) and the one inside a shared file (`web/viewer.ts`). The build puts
+them in the binary, which has no Vite in it and builds nothing.
+
+Run from source, the command builds a script the first time a process needs it, and keeps it in
+`node_modules/.cache/raven` of the checkout (`packages/cli/src/bundle.ts`). The next process uses
+what is kept while every file it was built from reads as it did, and so do the build itself, the
+lockfile and the list of routes: an edit to the app builds it again. A build takes about 0.9 s on
+the dev box; `raven share` from source takes 1.4 s without what is kept and 0.5 s with it. The
+release build never uses what is kept.
+
+The notices list the packages from the module ids of Vite's build, so Redact, the TanStack
+libraries, ui-sdk and StyleX are listed, and React, Vite and the plugins that build the app are not.
+A package that ships no license file stops the build until its text is kept by hand in
+`scripts/licenses/` and named in `scripts/notices.ts`: StyleX's runtime (`@stylexjs/stylex`, the
+text of its repository's LICENSE) and `@tanstack/markdown` (which names MIT and has no license text
+anywhere: its file says so) are kept that way.
+
+The page's script is 874 KB minified (292 KB gzip), and every shared review carries its viewer
+whole (879 KB; `share.test.ts` fails when it grows past 923 KB). The build leaves out of Redact what
+nothing uses (hydration, Activity, Fragment refs, `lazy`: `REDACT_FEATURES` in `packages/ui/build.ts`
+says how that was checked) and minifies the stylesheet StyleX writes.
 
 Windows is not supported, and no binary is built for it (decision 0010). Run there, raven says so
 and stops.
@@ -45,13 +74,56 @@ Paseo installs an npm plugin with `npm install --omit=dev --ignore-scripts` and 
 `index.client.ts` and `index.server.ts`, so the package can have no dependencies on raven's private
 workspace packages. Bun bundles each side, with the engine, protocol and UI and every third-party
 package they use, into `client/index.js` and `server/index.js`, each with a linked source map that
-holds its sources. What Paseo supplies to every plugin (its SDK, React, React Native, TanStack Query
-and zod) stays external, as it does in Paseo's own build. The two entries only re-export the
+holds its sources. The review app goes inside the client's bundle (below). What Paseo supplies to
+every plugin (its SDK, React, React Native, TanStack Query and zod) stays external, as it does in
+Paseo's own build. The two entries only re-export the
 bundles. `LICENSE` and `THIRD-PARTY-NOTICES.md` go in too, made the same way as the binaries'.
 
 To check a build the way Paseo will load it, compile it with Paseo's own compiler,
 `compileDirectoryPlugin(dir, paseoVersion)` from `@getpaseo/server`'s
 `dist/server/server/plugins/compiler-build.js`.
+
+### The panel's review app
+
+Paseo compiles a plugin itself, with esbuild, from source for a directory install and from the
+package as published for an npm one. It can run none of what the review app is built from (the
+router's, StyleX's and Redact's Vite plugins), so the panel can only have the app built ahead of
+time: `packages/paseo-plugin/app/panel.ts` exports a `mountReview` that keeps the app's place in
+memory, and `scripts/build-paseo-app.ts` builds it, with Redact and the stylesheet inside it, into
+`packages/paseo-plugin/client/review-app.js`: one ES module, written in ES2020 (what Paseo's compiler
+turns a client into), that imports nothing. The build stops if it imports anything, since the app
+must share no React with Paseo's. `client/web.ts` requires it.
+
+The built file is not committed: it is 880 KB of minified text, and would be out of date with each
+change to the app. A directory install needs it built first, and again after each change to the app:
+
+```sh
+bun run build:paseo-app
+paseo plugin reload raven
+```
+
+When it is missing the plugin still compiles (the require is guarded), and the panel says, where
+the review would be, what to run. The npm package builds the app itself: `bun run
+build:paseo-plugin` builds it into a scratch folder, carries it inside `client/index.js`, and lists
+what the app is built from in its notices. CI builds it both ways.
+
+Sizes, as Paseo's compiler leaves the client (minified, then lowered to ES2020 without async
+functions):
+
+| Panel client | Minified | Gzip |
+| --- | ---: | ---: |
+| The plain DOM app, before decision 0015 | 338 KB | 108 KB |
+| The review app | 1,023 KB | 330 KB |
+
+## Working on the review app
+
+`bun run dev <link>` in `packages/ui` runs the review app on a Vite dev server, so that a change to a
+part shows as soon as it is saved, with its state kept (React Refresh, with Redact behind it), and a
+change to a style too (StyleX's development mode). It runs against a review raven is serving: start
+one with `bun run raven serve` in a checkout (or `raven review`), and give its link. The page is the
+command's own (`web/main.ts`), given what raven's page holds (the review's key, folder and
+path); its calls go to the dev server, which passes them on to raven's with raven's address as their
+origin. Open the address it prints. `RAVEN_RUNTIME=react` runs it on React itself.
 
 ## CI
 
@@ -59,9 +131,10 @@ To check a build the way Paseo will load it, compile it with Paseo's own compile
 workflows first; the other jobs wait for it:
 
 - **Lint**: oxlint and the type check.
-- **Test**: the whole suite.
-- **Build**: every binary, and the Linux one is run once; then the plugin package, and that it has
-  its bundles, source maps and licenses.
+- **Test**: the whole suite. The workflow installs no browser of its own: the browser tests run
+  only when the runner's image has Chrome at `/usr/bin/google-chrome`, and are skipped otherwise.
+- **Build**: every binary, and the Linux one is run once; the panel's app for a directory install;
+  then the plugin package, and that it has its bundles, source maps and licenses.
 - **CI passed**: one check for branch protection, green only when all the others are.
 
 Each of lint, test and build ends by failing when the working tree is not clean

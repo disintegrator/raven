@@ -152,17 +152,17 @@ the snapshot of a copy only when the reader saves one.
 
 ## What a page keeps in mind
 
-The review app holds its state in four parts (`packages/ui/src/dom/app.ts`):
+The review app (`packages/ui/src/app`) keeps what it knows in four places:
 
 | Part | Is | Kept |
 |---|---|---|
-| `data` | What the host gave: the change, its units, the review, the files read so far | Read again from the host |
-| `canvas` | Where the reviewer is and went | Saved with the review, as `raven.canvas` |
-| `view` | How this page shows it: what is expanded, the map, find, the scope | Not kept |
-| `host` | What the host says about itself: language servers, a waiting command | Asked again every few seconds |
+| The address | The file open and the unit in focus, diff or whole, how the files are listed, what the change takes in, the sheet open, the line of inquiry walked, line history on or off | In the page's address (`routes/index.tsx`), so a reload or a link comes back to it: its fragment in a shared file, memory in Paseo's panel |
+| Data | What the host gave: the change, its units, the review, the files read so far; what it says of itself (language servers, a waiting command) | TanStack Query, read again from the host when the reviewer does something, and what the host says of itself every few seconds |
+| The canvas | Where the reviewer is and went: the files open, the side trips from each | `features/canvas/store.ts`, saved with the review as `raven.canvas` |
+| The rest | What a part shows for now: a composer, find, the map | Not kept |
 
-Only the canvas is saved. That is what makes a review look the same in Paseo's panel, in a browser
-page and in a shared file.
+Only the canvas is saved with the review. That is what makes a review look the same in Paseo's
+panel, in a browser page and in a shared file.
 
-Two choices about how a page shows things are remembered by the browser instead, for every review
-it opens: whether the outline is open, and whether files open as their diff or whole.
+One choice about how a page shows things is remembered by the browser instead, for every review it
+opens: whether the outline is open (`raven.outline` in its storage).
