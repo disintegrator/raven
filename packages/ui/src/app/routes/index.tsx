@@ -1,5 +1,5 @@
 // The review. What should outlast a reload, or reach somebody in a link, is in the address: the
-// file that is open, the unit of it in focus, the view the reviewer chose for its code, how the files
+// file that is open (or the tree of another panel worked in), the unit of it in focus, the view the reviewer chose for its code, how the files
 // are listed, what the change takes in, the sheet that is shown, the line of inquiry walked, and
 // whether the code shows its history.
 import * as stylex from '@stylexjs/stylex';
@@ -30,8 +30,13 @@ export const Route = createFileRoute('/')({
     mode: search.mode === 'files' ? ('files' as const) : ('outline' as const),
     scope: search.scope === 'committed' ? ('committed' as const) : ('all' as const),
     sheet: SHEETS.find((sheet) => sheet === search.sheet),
-    /** The line of inquiry being walked: the outline says what it adds up to, and a note of the reviewer's own goes on it. */
+    /** The line of inquiry being walked: the outline marks it, and a note of the reviewer's own goes on it. */
     inquiry: text(search.inquiry),
+    /**
+     * Your place, when it is a tree that starts from a panel rather than a file: its root's id, which
+     * begins with a slash (decision 0018). A file chosen clears it.
+     */
+    tree: text(search.tree),
     /** Which commit last changed each line the change keeps or removes, and where removed code came from. On unless turned off. */
     history: search.history !== false,
   }),

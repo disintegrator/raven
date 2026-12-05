@@ -16,16 +16,16 @@ export const CLOSE_HINT = 'Close this pane (x). Hold Shift to close the panes op
 const CLOSE_TREE = 'Close this file and its side trips';
 
 export interface PaneFrameProps {
-  /** 'home' for a file of the change, else the side trip's id. */
+  /** 'home' for the root of a tree (a file of the change, or another panel), else the side trip's id. */
   id: string;
-  /** The file, for a file's pane; the file whose tree it is in, for a side trip. */
+  /** The tree it is in, by its root's id: a file's path, or a panel's id. */
   tree: string;
   /** What the pane is, for those who cannot see it. */
   name: string;
   /** Its label on the map. */
   label: string;
   focused: boolean;
-  /** Your place: the file that is open. */
+  /** The root of your place: the tree worked in. */
   current?: boolean;
   /** A line of inquiry's panel: bordered in the notes' colour, to stand out from the code. */
   note?: boolean;
@@ -47,7 +47,7 @@ export function PaneFrame({ id, tree, name, label, focused, current, note, head,
       {...(trip ? {} : { 'data-root': tree })}
       {...(current ? { 'data-place': tree } : {})}
       data-focus={focused ? '' : undefined}
-      {...stylex.props(styles.pane, styles.tall(height), trip && styles.trip, note && styles.note, map !== undefined && focused && styles.mapFocus(2 / map))}
+      {...stylex.props(styles.pane, styles.tall(height), (trip || note) && styles.trip, note && styles.note, map !== undefined && focused && styles.mapFocus(2 / map))}
     >
       <header {...stylex.props(styles.head, focused && (note ? styles.focusedNote : styles.focused))}>{head}</header>
       {children}
@@ -67,7 +67,7 @@ function MapCard({ id, tree, label, scale }: { id: string; tree: string; label: 
     e.stopPropagation();
     if (file) {
       const { trips, last, place } = canvas.closeTree(tree);
-      say(closedTreeInWords(tree, trips, last));
+      say(closedTreeInWords(label, trips, last));
       go(place);
     } else {
       const { gone, kept } = canvas.closeTrip(id, e.shiftKey);

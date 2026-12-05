@@ -7,7 +7,7 @@ misreading it.
 | Record | `format` | Version | Where | Holds |
 |---|---|---|---|---|
 | Review log | `raven.review` | 1 | `<state>/<repository>/<review>.jsonl` | What a reviewer did: marks, comments, choices |
-| Canvas | `raven.canvas` | 2 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
+| Canvas | `raven.canvas` | 3 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
 | Notes | `raven.notes` | 1 | `<state>/<repository>/<review>.notes.json` | What was written to explain the change |
 | Focus | `raven.focus` | 1 | `<state>/<repository>/<review>.focus.json` | What an agent folded away, and the view it asked for |
 | Snapshot | `raven.snapshot` | 1 | Inside a shared file (`docs/sharing.md`) | A whole review, to hand to somebody |
@@ -63,29 +63,38 @@ Where the reviewer is and went: one document, written whole each time it changes
 
 ```json
 {
-  "format": "raven.canvas", "version": 2,
+  "format": "raven.canvas", "version": 3,
   "mode": "outline",
   "place": "app.go",
   "focus": "t2",
-  "roots": [{ "path": "app.go", "width": 1, "unit": "app.go#Serve" }],
+  "roots": [
+    { "path": "app.go", "width": 1, "unit": "app.go#Serve" },
+    { "id": "/inquiry/q7", "panel": { "kind": "inquiry", "id": "q7", "title": "How renewal works" }, "width": 1 }
+  ],
   "panes": [
     { "id": "t1", "root": "app.go", "from": "home", "width": 1, "target": { "kind": "symbol", "name": "decide", "path": "app.go", "line": 41, "side": "new" } },
-    { "id": "t2", "root": "app.go", "from": "t1", "width": 1, "target": { "kind": "place", "path": "cert.go", "line": 188 } }
+    { "id": "t2", "root": "app.go", "from": "t1", "width": 1, "target": { "kind": "place", "path": "cert.go", "line": 188 } },
+    { "id": "t3", "root": "/inquiry/q7", "from": "home", "width": 1, "target": { "kind": "place", "path": "renew.go", "line": 12 } }
   ]
 }
 ```
 
-- `roots` are the changed files open on the canvas; `place` is the one the reviewer is in.
-- `panes` are the side trips. `from` is the pane a trip hangs from, so the panes of a file form a
-  tree: each branch is a line of inquiry. A pane is listed after the pane it hangs from, and the
+- `roots` are the trees on the canvas, top to bottom, each by the panel it starts from (decision
+  0018). A changed file's diff is `{ path, width, unit }`, and its id is its path. Any other panel is
+  `{ id, panel, width }`: `panel` is a pane's target, and `id` begins with a slash, as no path in a
+  repository does (a line of inquiry's is `/inquiry/<its id>`). `place` is the id of the tree the
+  reviewer is in.
+- `panes` are the side trips. `root` is the id of the tree a pane is in, and `from` the pane it hangs
+  from (`home` for the root), so the panes of a tree form a tree: each branch is a line of inquiry. A pane is listed after the pane it hangs from, and the
   trips from one pane are listed in their order: the first carries that pane's line on, each later
   one is a fork. That is the order they were opened in, until a pane in the middle of a line is
   closed and what was opened from it takes its place.
 - A pane's `target` is what it shows: a name looked up (`symbol`), lines of a file (`place`), the
   commits behind a declaration (`history`), one commit (`commit`), or the panel a line of inquiry
   opens with (`inquiry`, by the inquiry's `id`, with its `title` to name it by when it is gone).
-- Version 2 added the `inquiry` pane. A version 1 canvas is read as it is, and saved as version 2;
-  a raven that knows only version 1 refuses a version 2 canvas and never writes over it.
+- Version 2 added the `inquiry` pane; version 3, a tree that starts from a panel. An earlier canvas
+  is read as it is, and saved as version 3; a raven that knows an earlier version only refuses a
+  later canvas and never writes over it.
 
 A page puts the canvas back when it opens and saves it a moment after it changes. One canvas is kept
 for a review: with the same review open in two pages, the one that changed last is the one kept.
@@ -191,7 +200,7 @@ The review app (`packages/ui/src/app`) keeps what it knows in four places:
 |---|---|---|
 | The address | The file open and the unit in focus, diff or whole, how the files are listed, what the change takes in, the sheet open, the line of inquiry walked, line history on or off | In the page's address (`routes/index.tsx`), so a reload or a link comes back to it: its fragment in a shared file, memory in Paseo's panel |
 | Data | What the host gave: the change, its units, the review, the files read so far; what it says of itself (language servers, a waiting command) | TanStack Query, read again from the host when the reviewer does something, and what the host says of itself every few seconds |
-| The canvas | Where the reviewer is and went: the files open, the side trips from each | `features/canvas/store.ts`, saved with the review as `raven.canvas` |
+| The canvas | Where the reviewer is and went: the trees open (a file's, or a line of inquiry's), the side trips from each | `features/canvas/store.ts`, saved with the review as `raven.canvas` |
 | The rest | What a part shows for now: a composer, find, the map | Not kept |
 
 Only the canvas is saved with the review. That is what makes a review look the same in Paseo's

@@ -586,7 +586,7 @@ test('a history pane kept with the canvas comes back with it, and is kept; a rec
   assert.deepEqual(now.panes.map((p: { target: { kind: string } }) => p.target.kind), ['symbol', 'history', 'symbol']);
 
   // A record from a newer raven cannot be read: the page keeps its canvas to itself, and the record stays as it was.
-  const newer = JSON.stringify({ ...now, version: 3 });
+  const newer = JSON.stringify({ ...now, version: 4 });
   writeFileSync(file, newer);
   await page.reload();
   await page.locator('[data-place] [data-line]').first().waitFor();

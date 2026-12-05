@@ -1,10 +1,9 @@
 // The trail bar, under the header once there is a side trip or a second file: the line of inquiry
-// in view, from its file to the line's end, each pane a way back to it; how many lines there are;
+// in view, from its root (a file, or a line of inquiry's panel) to the line's end, each pane a way back to it; how many lines there are;
 // and the map, the way back to your place, and the way to close the side trips.
 import * as stylex from '@stylexjs/stylex';
 import { useSyncExternalStore } from 'react';
-import { inSight, journeyOf, rootKey, tallyOf, type Layout } from '../../../model/canvas.ts';
-import { fileName } from '../../../model/outline.ts';
+import { inSight, journeyOf, rootKey, rootName, tallyOf, type Layout } from '../../../model/canvas.ts';
 import { label, type Pane } from '../../../model/trail.ts';
 import { Button } from '../../components/button.tsx';
 import { useReviewContext } from '../../data/context.ts';
@@ -19,7 +18,7 @@ export function Journey() {
   const trips = roots.reduce((n, r) => n + r.panes.length, 0);
   const at = journeyOf(roots, layout, state.lane, place);
   if ((!trips && roots.length < 2) || !at) return null;
-  const owner = at.root.path;
+  const owner = at.root.id;
   /** A pane of the line in view: its tree becomes the one you work in, and the pane takes the focus. */
   const to = (id: string) => {
     const moved = canvas.goTo(owner, 'none');
@@ -30,7 +29,7 @@ export function Journey() {
   return (
     <div role="group" aria-label="This line of inquiry" data-journey="" {...stylex.props(styles.bar)}>
       <span {...stylex.props(styles.label)}>This line</span>
-      <Chips owner={owner} line={at.line} layout={layout} focus={owner === place ? state.focus : ''} map={state.map} onGo={to} />
+      <Chips owner={owner} name={rootName(at.root)} line={at.line} layout={layout} focus={owner === place ? state.focus : ''} map={state.map} onGo={to} />
       <span {...stylex.props(styles.grow)} />
       <span data-tally="" {...stylex.props(styles.label, styles.tally)}>
         {tallyOf(roots)}
@@ -41,15 +40,19 @@ export function Journey() {
       <Button size="small" title="Esc" onClick={() => canvas.goHome()}>
         Back to my place
       </Button>
-      <Button size="small" title="Close the side trips of this file. Close other files from the map." onClick={() => canvas.closeAll()}>
+      <Button
+        size="small"
+        title={at.root.panel && owner === place ? 'Close this line of inquiry, its panel and its stops' : 'Close the side trips of this file. Close other trees from the map.'}
+        onClick={() => go(canvas.closeAll())}
+      >
         Close side trips
       </Button>
     </div>
   );
 }
 
-/** The line's file, then every pane on it, left to right. Those in sight are lit, the one in focus outlined. */
-function Chips({ owner, line, layout, focus, map, onGo }: { owner: string; line: Pane[]; layout: Layout; focus: string; map: boolean; onGo: (id: string) => void }) {
+/** The line's root, then every pane on it, left to right. Those in sight are lit, the one in focus outlined. */
+function Chips({ owner, name, line, layout, focus, map, onGo }: { owner: string; name: string; line: Pane[]; layout: Layout; focus: string; map: boolean; onGo: (id: string) => void }) {
   const { canvas } = useReviewContext();
   const x = useSyncExternalStore(canvas.subscribePosition, () => canvas.getPosition().x);
   const chip = (id: string, key: string, text: string, home: boolean) => {
@@ -73,7 +76,7 @@ function Chips({ owner, line, layout, focus, map, onGo }: { owner: string; line:
   };
   return (
     <>
-      {chip('home', rootKey(owner), fileName(owner), true)}
+      {chip('home', rootKey(owner), name, true)}
       {line.flatMap((p) => [
         <span key={`${p.id}›`} aria-hidden="true" {...stylex.props(styles.sep)}>
           ›

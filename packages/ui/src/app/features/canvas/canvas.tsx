@@ -1,5 +1,6 @@
-// The canvas: the outline pinned at its left, and beside it every file opened, each the root of its
-// tree of side trips, laid out on lanes by the tree (model/canvas.ts). It scrolls both ways. A name
+// The canvas: the outline pinned at its left, and beside it its trees, each from a panel (a file
+// opened, or a line of inquiry's panel) with its side trips, laid out on lanes by the tree
+// (model/canvas.ts, decision 0018). It scrolls both ways. A name
 // clicked in the code of any pane opens a side trip from that pane; the tree touched becomes the
 // one you work in, before anything in it acts; so does a commit clicked in the history of the code.
 // The keys that move about it are registered here.
@@ -8,8 +9,7 @@ import { useHotkey, useKeyHold } from '@tanstack/react-hotkeys';
 import { getRouteApi } from '@tanstack/react-router';
 import { useCallback, type MouseEvent, type ReactNode } from 'react';
 import type { PaneTarget } from '@raven/protocol';
-import { fromLabel, rootKey, subtreeOf, type Box, type CanvasRoot } from '../../../model/canvas.ts';
-import { fileName } from '../../../model/outline.ts';
+import { fromLabel, rootKey, rootName, subtreeOf, type Box, type CanvasRoot } from '../../../model/canvas.ts';
 import { label } from '../../../model/trail.ts';
 import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
@@ -29,7 +29,7 @@ export function Canvas() {
   const { canvas, host } = useReviewContext();
   const { change } = useChange();
   const { unit, mode } = route.useSearch();
-  const { view, address, shown } = useCanvas();
+  const { view, address, file, shown } = useCanvas();
   const { state, roots, layout, place } = view;
   const open = useOpenTrip();
   const go = useGoToFile();
@@ -37,9 +37,9 @@ export function Canvas() {
   // The store follows the address: told as the canvas is drawn, and again whenever it says something new.
   const noted = useCallback(
     (el: HTMLElement | null) => {
-      if (el) canvas.note({ place: address, unit, mode, changeSetId: change.id, shown });
+      if (el) canvas.note({ place: address, file, unit, mode, changeSetId: change.id, shown });
     },
-    [canvas, address, unit, mode, change.id, shown],
+    [canvas, address, file, unit, mode, change.id, shown],
   );
 
   // h l J K m Enter x X w o Escape.
@@ -113,7 +113,7 @@ export function Canvas() {
   const fit = layout.map;
   const focusedPane = roots.flatMap((r) => r.panes).find((p) => p.id === state.focus);
   /** The panes from your place to the one in focus: the lines between them are marked. */
-  const onPath = new Set(focusedPane ? pathTo(roots.find((r) => r.path === place)?.panes ?? [], focusedPane.id) : []);
+  const onPath = new Set(focusedPane ? pathTo(roots.find((r) => r.id === place)?.panes ?? [], focusedPane.id) : []);
   return (
     <div ref={canvas.attach} data-canvas="" data-map={state.map ? '' : undefined} onMouseDownCapture={touch} {...stylex.props(styles.strip)}>
       <div {...stylex.props(styles.space)}>
@@ -135,20 +135,20 @@ export function Canvas() {
               </svg>
               {layout.ghost ? <Ghost box={layout.ghost} height={layout.laneHeight} hidden={!!fit} /> : null}
               {roots.map((r) => {
-                const box = layout.boxes.get(rootKey(r.path))!;
+                const box = layout.boxes.get(rootKey(r.id))!;
+                const here = r.id === place;
+                const shared = {
+                  focused: here && (state.focus === 'home' || state.focus === 'out'),
+                  width: r.width,
+                  widths: layout.cols > 1,
+                  forks: r.panes.filter((p) => p.from === 'home').length,
+                  marked: focusedPane?.from === 'home' && here ? focusedPane.target : undefined,
+                  map: fit?.scale,
+                  height: layout.laneHeight,
+                };
                 return (
-                  <Span key={rootKey(r.path)} box={box} map={!!fit}>
-                    <RootPane
-                      path={r.path}
-                      current={r.path === place}
-                      focused={r.path === place && (state.focus === 'home' || state.focus === 'out')}
-                      width={r.width}
-                      widths={layout.cols > 1}
-                      forks={r.panes.filter((p) => p.from === 'home').length}
-                      marked={focusedPane?.from === 'home' && r.path === place ? focusedPane.target : undefined}
-                      map={fit?.scale}
-                      height={layout.laneHeight}
-                    />
+                  <Span key={rootKey(r.id)} box={box} map={!!fit}>
+                    {r.panel ? <TripPane id="home" target={r.panel} tree={r.id} current={here} {...shared} /> : <RootPane path={r.id} current={here} {...shared} />}
                   </Span>
                 );
               })}
@@ -159,7 +159,7 @@ export function Canvas() {
                     <TripPane
                       id={p.id}
                       target={p.target}
-                      tree={r.path}
+                      tree={r.id}
                       from={p.from}
                       fromText={fromLabel(r, p)}
                       width={p.width}
@@ -227,8 +227,8 @@ function Doomed({ state, roots, boxes, height, scale }: { state: CanvasState; ro
   const hover = state.hover!;
   const going: Array<{ key: string; name: string }> = [];
   if (hover.tree) {
-    const root = roots.find((r) => r.path === hover.id);
-    if (root && roots.length > 1) going.push({ key: rootKey(root.path), name: fileName(root.path) });
+    const root = roots.find((r) => r.id === hover.id);
+    if (root && (root.panel || roots.filter((x) => !x.panel).length > 1)) going.push({ key: rootKey(root.id), name: rootName(root) });
     for (const p of root?.panes ?? []) going.push({ key: p.id, name: label(p.target) });
   } else {
     const root = roots.find((r) => r.panes.some((p) => p.id === hover.id));

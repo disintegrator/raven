@@ -12,7 +12,7 @@ import { useReviewContext } from '../../data/context.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
 import { lineIn, showLineWhenThere } from '../canvas/motion.ts';
 import type { Origin } from '../canvas/store.ts';
-import { useGoToFile } from '../canvas/use-canvas.ts';
+import { useCanvas, useGoToFile } from '../canvas/use-canvas.ts';
 import { CodeLines, languageOf } from './code-lines.tsx';
 import { useOpenTrip } from './open.ts';
 
@@ -121,10 +121,11 @@ export function Preview({ path, start, lines, mark }: { path: string; start: num
 /** The way from a place in a file of the change to that place in the file itself, as your place. */
 export function MoveButton({ path, line }: { path: string; line: number }) {
   const { canvas, host } = useReviewContext();
-  const { order, current } = useOutline();
+  const { order } = useOutline();
+  const { view } = useCanvas();
   const go = useGoToFile();
   if (!order.some((f) => f.path === path)) return null;
-  const here = path === current?.path;
+  const here = path === view.place;
   const text = here ? 'Show it in my place' : 'Move my place to this file';
   return (
     <Button

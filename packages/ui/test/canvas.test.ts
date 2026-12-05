@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PaneTarget } from '@raven/protocol';
 import {
-  canvasRecord, closedInWords, closedTreeInWords, covers, dockOf, fromLabel, fromRecord, inSight, journeyOf, layoutCanvas, nearestOn, nextWidth, restOf, revealOf, rootKey, rootsWith,
+  canvasRecord, closedInWords, closedTreeInWords, covers, dockOf, fromLabel, fromRecord, inSight, journeyOf, layoutCanvas, isFileRoot, nearestOn, nextWidth, panelRootId, restOf, revealOf, rootKey, rootsWith,
   snapOf, subtreeOf, tallyOf, type Box, type CanvasRoot,
 } from '../src/model/canvas.ts';
 import type { Pane } from '../src/model/trail.ts';
 
 const name = (n: string): PaneTarget => ({ kind: 'symbol', name: n, path: 'app.go', line: 1 });
 const pane = (id: string, from: string, width = 1): Pane => ({ id, target: name(id), from, width });
-const root = (path: string, panes: Pane[] = [], width = 1): CanvasRoot => ({ path, width, panes });
+const root = (path: string, panes: Pane[] = [], width = 1): CanvasRoot => ({ id: path, width, panes });
 // A window 1,500 px wide, the outline open beside the panes: 1,220 px for them, two columns of 610.
 const FRAME = { width: 1500, height: 900 };
 const OPEN = dockOf(FRAME.width, true, false);
@@ -62,7 +62,7 @@ test('trees stand one below the other, and the trail bar follows the tree of the
   assert.deepEqual([l.boxes.get(rootKey('b.go'))!.lane, l.boxes.get('p3')!.lane, l.lanes], [2, 2, 3]);
   assert.equal(tallyOf(roots), '3 lines of inquiry in 2 files');
   assert.deepEqual(journeyOf(roots, l, 1, 'b.go')!.line.map((p) => p.id), ['p2']);
-  assert.equal(journeyOf(roots, l, 2, 'a.go')!.root.path, 'b.go');
+  assert.equal(journeyOf(roots, l, 2, 'a.go')!.root.id, 'b.go');
 });
 
 test('a pane is half, two thirds or all of the view, and never so wide that the one before it is out of sight', () => {
@@ -124,25 +124,56 @@ test('the view comes to rest on a pane, and settles on a lane when a scroll ends
 
 test('a file opened from the outline is returned to, takes over a root nothing was opened from, or starts a tree of its own', () => {
   const lone = [root('a.go')];
-  assert.deepEqual(rootsWith(lone, 'a.go', 'b.go').map((r) => r.path), ['b.go'], 'walking the files leaves no trail');
+  assert.deepEqual(rootsWith(lone, 'a.go', 'b.go').map((r) => r.id), ['b.go'], 'walking the files leaves no trail');
   const busy = [root('a.go', [pane('p1', 'home')])];
-  assert.deepEqual(rootsWith(busy, 'a.go', 'b.go').map((r) => r.path), ['a.go', 'b.go']);
+  assert.deepEqual(rootsWith(busy, 'a.go', 'b.go').map((r) => r.id), ['a.go', 'b.go']);
   const two = rootsWith(busy, 'a.go', 'b.go');
-  assert.deepEqual(rootsWith(two, 'b.go', 'a.go').map((r) => r.path), ['a.go', 'b.go'], 'an open file is returned to');
-  assert.deepEqual(rootsWith(two, 'a.go', 'c.go', new Set(['b.go', 'c.go'])).map((r) => r.path), ['b.go', 'c.go'], 'a file gone from the change goes, with its trips');
-  assert.deepEqual(rootsWith([], '', 'a.go').map((r) => r.path), ['a.go']);
+  assert.deepEqual(rootsWith(two, 'b.go', 'a.go').map((r) => r.id), ['a.go', 'b.go'], 'an open file is returned to');
+  assert.deepEqual(rootsWith(two, 'a.go', 'c.go', new Set(['b.go', 'c.go'])).map((r) => r.id), ['b.go', 'c.go'], 'a file gone from the change goes, with its trips');
+  assert.deepEqual(rootsWith([], '', 'a.go').map((r) => r.id), ['a.go']);
+});
+
+test('a panel starts a tree of its own, just below the tree you were in, and neither kind takes over the other', () => {
+  const ask: PaneTarget = { kind: 'inquiry', id: 'q1', title: 'How it expires' };
+  const id = panelRootId(ask);
+  assert.equal(id, '/inquiry/q1');
+  assert.ok(!isFileRoot(id) && isFileRoot('a.go'), 'no path begins with a slash');
+  const files = [root('a.go'), root('b.go')];
+  assert.deepEqual(rootsWith(files, 'a.go', id, undefined, ask).map((r) => r.id), ['a.go', id, 'b.go'], 'just below the tree you were in');
+  assert.deepEqual(rootsWith(files, '', id, undefined, ask).map((r) => r.id), ['a.go', 'b.go', id], 'last, when that is not known');
+  const withPanel = rootsWith(files, 'a.go', id, undefined, ask);
+  assert.equal(withPanel[1]!.panel, ask);
+  assert.deepEqual(rootsWith(withPanel, id, 'c.go').map((r) => r.id), ['a.go', id, 'b.go', 'c.go'], 'a file never takes over a panel');
+  assert.deepEqual(rootsWith([root('a.go')], 'a.go', id, undefined, ask).map((r) => r.id), ['a.go', id], 'nor a panel a file');
+  assert.deepEqual(rootsWith(withPanel, 'a.go', 'b.go', new Set(['b.go'])).map((r) => r.id), [id, 'b.go'], 'a panel stays when files leave the change');
+  // Named by the address alone (a reload), a line of inquiry's tree is put back from its id.
+  assert.deepEqual(rootsWith(files, 'b.go', id).at(-1)!.panel, { kind: 'inquiry', id: 'q1', title: '' });
+  assert.equal(tallyOf(withPanel), '0 lines of inquiry in 3 trees');
+});
+
+test("a panel's tree is kept in the record, by its id, and put back whatever the change shows", () => {
+  const ask: PaneTarget = { kind: 'inquiry', id: 'q1', title: 'How it expires' };
+  const roots: CanvasRoot[] = [root('a.go'), { id: '/inquiry/q1', panel: ask, width: 2, panes: [pane('p1', 'home')] }];
+  const doc = canvasRecord(roots, { place: '/inquiry/q1', file: 'a.go', unit: 'a.go#A', focus: 'p1', mode: 'outline' });
+  assert.deepEqual(doc.roots, [{ path: 'a.go', width: 1, unit: 'a.go#A' }, { id: '/inquiry/q1', panel: ask, width: 2 }]);
+  assert.deepEqual([doc.version, doc.place, doc.panes[0]!.root], [3, '/inquiry/q1', '/inquiry/q1']);
+  const back = fromRecord(doc, new Set(['a.go']));
+  assert.deepEqual([back.place, back.file, back.focus, back.roots.map((r) => `${r.id} ${r.panes.length}`)], ['/inquiry/q1', 'a.go', 'p1', ['a.go 0', '/inquiry/q1 1']]);
+  assert.deepEqual(back.roots[1]!.panel, ask);
+  const none = fromRecord(doc, new Set());
+  assert.deepEqual([none.place, none.file, none.roots.length], ['/inquiry/q1', undefined, 1]);
 });
 
 test('the canvas is kept as its record, and what is put back of it is what the change still shows', () => {
-  const roots: CanvasRoot[] = [{ path: 'a.go', width: 2, unit: 'a.go#Old', panes: [pane('p1', 'home'), pane('p2', 'p1', 4 / 3)] }, root('b.go', [pane('p3', 'home')])];
-  const doc = canvasRecord(roots, { place: 'b.go', unit: 'b.go#Serve', focus: 'p3', mode: 'files' });
+  const roots: CanvasRoot[] = [{ id: 'a.go', width: 2, unit: 'a.go#Old', panes: [pane('p1', 'home'), pane('p2', 'p1', 4 / 3)] }, root('b.go', [pane('p3', 'home')])];
+  const doc = canvasRecord(roots, { place: 'b.go', file: 'b.go', unit: 'b.go#Serve', focus: 'p3', mode: 'files' });
   assert.deepEqual(doc.roots, [{ path: 'a.go', width: 2, unit: 'a.go#Old' }, { path: 'b.go', width: 1, unit: 'b.go#Serve' }]);
   assert.deepEqual(doc.panes.map((p) => `${p.root} ${p.id} from ${p.from} ${p.width}`), ['a.go p1 from home 1', `a.go p2 from p1 ${4 / 3}`, 'b.go p3 from home 1']);
   assert.deepEqual([doc.place, doc.focus, doc.mode], ['b.go', 'p3', 'files']);
   assert.equal(canvasRecord(roots, { place: 'b.go', focus: 'out', mode: 'outline' }).focus, 'home', 'the outline is no pane');
 
   const back = fromRecord(doc, new Set(['a.go', 'b.go']));
-  assert.deepEqual([back.place, back.focus, back.roots.map((r) => `${r.path} ${r.panes.length} ${r.unit}`)], ['b.go', 'p3', ['a.go 2 a.go#Old', 'b.go 1 b.go#Serve']]);
+  assert.deepEqual([back.place, back.focus, back.roots.map((r) => `${r.id} ${r.panes.length} ${r.unit}`)], ['b.go', 'p3', ['a.go 2 a.go#Old', 'b.go 1 b.go#Serve']]);
   // b.go left the change: its tree goes, your place moves to the first that is left, and the focus with it.
   const left = fromRecord(doc, new Set(['a.go']));
   assert.deepEqual([left.place, left.focus, left.roots.length], ['a.go', 'home', 1]);
@@ -153,7 +184,7 @@ test('what a close says it did', () => {
   assert.equal(closedInWords(1, 2), 'Closed 1 pane. The 2 panes opened from it stay: hold Shift to close those too.');
   assert.equal(closedInWords(1, 1), 'Closed 1 pane. The pane opened from it stays: hold Shift to close that too.');
   assert.equal(closedInWords(1, 0), 'Closed 1 pane.');
-  assert.equal(closedTreeInWords('x/certificate.go', 1, false), 'Closed certificate.go and its 1 side trip.');
-  assert.equal(closedTreeInWords('x/statestore.go', 0, true), 'statestore.go stays: it is your place.');
-  assert.equal(closedTreeInWords('x/statestore.go', 2, true), 'Closed 2 side trips. statestore.go stays: it is your place.');
+  assert.equal(closedTreeInWords('certificate.go', 1, false), 'Closed certificate.go and its 1 side trip.');
+  assert.equal(closedTreeInWords('statestore.go', 0, true), 'statestore.go stays: it is your place.');
+  assert.equal(closedTreeInWords('statestore.go', 2, true), 'Closed 2 side trips. statestore.go stays: it is your place.');
 });

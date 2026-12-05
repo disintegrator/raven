@@ -2,7 +2,8 @@
 
 Status: accepted, 2026-11-26. It was built as an experiment on the git branch `canvas`, tried by the
 reviewer through three rounds of feedback, and merged to `main` (commits dc5ad19, 571d4b9, 2a2f193).
-It replaces the strip of panes of 0001.
+It replaces the strip of panes of 0001. Decision 0018 changes "Files are roots": a tree may start
+from any panel, a line of inquiry's for one.
 
 ## Question
 

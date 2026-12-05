@@ -58,11 +58,12 @@ Everything is under `packages/ui/src/app`.
   - `header`: what is reviewed, how far the review has come, and its buttons. `outline`: the lines
     of inquiry, the files and units, what the rules skipped. `rules`, `servers`, `comments`: their
     sheets. `answer`, `share`, `bases`: the bars under the header, and what ends a review.
-  - `canvas`: the canvas, kept outside React in `store.ts` and read with `useCanvas`: the files open,
-    their side trips on lanes, the map, the keys that move about it, and walking a line of inquiry
-    (`walk.tsx`). `trips`: what a side trip shows (a name, a place, a unit's history, a commit, the panel a
-    line of inquiry opens with), and `useOpenTrip` to open one.
-  - `place`: a file open on the canvas, and your place among them; find in it (`find.tsx`, which the
+  - `canvas`: the canvas, kept outside React in `store.ts` and read with `useCanvas`. It is made of
+    panels (decision 0018): each tree starts from one, a file's diff or a line of inquiry's panel, and
+    its side trips hang from it on lanes. The map, the keys that move about it, and walking a line of
+    inquiry (`walk.tsx`). `trips`: what a panel other than a file's shows (a name, a place, a unit's
+    history, a commit, the panel a line of inquiry opens with), and `useOpenTrip` to open one.
+  - `place`: a file's diff on the canvas, and your place among the trees; find in it (`find.tsx`, which the
     header reaches too). `code`: a file's code, its lines and units, and the history lane at their
     left. `notes`: the notes written into a review, and the seam the canvas walks through.
     `focus`: what an agent folded away, the view a file's code shows in (Focus, Diff or File), and

@@ -69,7 +69,7 @@ test('a log from before logs had versions is brought up to date, and where the r
   assert.equal(review.viewed['app.go#A'], 'changed');
   assert.deepEqual(review.comments.map((c) => [c.id, c.body, c.sent, c.at]), [['c1', 'Why?', true, '2026-11-20T10:00:02.000Z']]);
   // Their place, the last one, is the canvas now.
-  assert.deepEqual(await e.canvas(s.id), { format: 'raven.canvas', version: 2, mode: 'files', place: 'b.go', focus: 'home', roots: [{ path: 'b.go', width: 1, unit: 'b.go#C' }], panes: [] });
+  assert.deepEqual(await e.canvas(s.id), { format: 'raven.canvas', version: 3, mode: 'files', place: 'b.go', focus: 'home', roots: [{ path: 'b.go', width: 1, unit: 'b.go#C' }], panes: [] });
   // The log says what it is, holds every other event as it was, and the file as it was is kept beside it.
   const log = lines(store.file);
   assert.deepEqual(log[0], { format: 'raven.review', version: 1 });

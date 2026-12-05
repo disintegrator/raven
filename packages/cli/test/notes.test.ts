@@ -87,8 +87,8 @@ const outline = (page: Page) => page.getByRole('region', { name: 'Lines of inqui
 const listed = (page: Page) => page.locator('[data-inquiry]').evaluateAll((els) => els.map((e) => [...e.children].map((c) => c.textContent)));
 /** Every note of the open file: what its heading says, who wrote it, and its words. */
 const notes = (page: Page) =>
-  page.locator('[data-place] [data-note]').evaluateAll((els) => els.map((e) => [e.querySelector('[data-note-heading]')!.textContent, e.querySelector('[data-note-author]')!.textContent, e.querySelector('[data-prose]')!.textContent]));
-const notesCount = (page: Page, n: number) => page.waitForFunction((count) => document.querySelectorAll('[data-place] [data-note]').length === count, n);
+  page.locator('[data-root="calc.go"] [data-note]').evaluateAll((els) => els.map((e) => [e.querySelector('[data-note-heading]')!.textContent, e.querySelector('[data-note-author]')!.textContent, e.querySelector('[data-prose]')!.textContent]));
+const notesCount = (page: Page, n: number) => page.waitForFunction((count) => document.querySelectorAll('[data-root="calc.go"] [data-note]').length === count, n);
 const unsent = (page: Page) => page.getByTitle('Comments not sent yet').innerText();
 
 test('what an agent writes out shows in the review as it arrives, under the lines it is about and at the top of the outline', { skip }, async () => {
@@ -104,10 +104,10 @@ test('what an agent writes out shows in the review as it arrives, under the line
   // The note stands under its line, which the diff now shows with the lines around it, as it does a changed one.
   await notesCount(page, 1);
   assert.deepEqual(await notes(page), [['How the hundredth is counted, 1 of 3: line 102', 'An agent', 'f100 returns its own number.']]);
-  const note = page.locator('[data-place] [data-note]');
+  const note = page.locator('[data-root="calc.go"] [data-note]');
   assert.deepEqual(await note.evaluate((e) => [(e.previousElementSibling as HTMLElement).dataset.n, (e.previousElementSibling as HTMLElement).dataset.line, e.querySelector('[data-prose] code')!.textContent]), ['102', 'context', 'f100']);
   assert.deepEqual(
-    await page.locator('[data-place] [data-line]').evaluateAll((els) => els.map((e) => Number((e as HTMLElement).dataset.n)).filter((n) => n >= 97 && n <= 107)),
+    await page.locator('[data-root="calc.go"] [data-line]').evaluateAll((els) => els.map((e) => Number((e as HTMLElement).dataset.n)).filter((n) => n >= 97 && n <= 107)),
     [97, 98, 99, 100, 101, 102, 103, 104, 105, 107],
     'the change at 98 keeps lines up to 101, the note at 102 those up to 105; 106 is still folded',
   );
@@ -134,16 +134,16 @@ test('what an agent writes out shows in the review as it arrives, under the line
   // Written again by the agent, it is replaced where it stands: one stop now.
   await rpc('notes.put', { ...INQUIRY, stops: [{ path: 'calc.go', line: 14, endLine: 15, body: 'The first of the twelfths.' }] });
   await page.waitForFunction(() => document.querySelector('[data-inquiry]')?.lastElementChild?.textContent === '1 stop');
-  await page.waitForFunction(() => document.querySelector('[data-place] [data-note-heading]')?.textContent === 'How the hundredth is counted, 1 of 1: lines 14 to 15');
+  await page.waitForFunction(() => document.querySelector('[data-root="calc.go"] [data-note-heading]')?.textContent === 'How the hundredth is counted, 1 of 1: lines 14 to 15');
   assert.deepEqual(await notes(page), [['How the hundredth is counted, 1 of 1: lines 14 to 15', 'An agent', 'The first of the twelfths.']]);
-  assert.equal(await page.locator('[data-place] [data-note]').evaluate((e) => (e.previousElementSibling as HTMLElement).dataset.n), '15', 'under the last of its lines');
+  assert.equal(await page.locator('[data-root="calc.go"] [data-note]').evaluate((e) => (e.previousElementSibling as HTMLElement).dataset.n), '15', 'under the last of its lines');
   // It explains, and is no part of the review's answer: there is still no comment to send.
   assert.equal(await unsent(page), '0');
 
   // Written as steps, each note has its number beside it: this one is the first of two.
   await rpc('notes.put', { ...INQUIRY, numbered: true, stops: [{ path: 'calc.go', line: 14, body: 'First.' }, { path: 'calc.go', line: 102, body: 'Second.' }] });
-  await page.waitForFunction(() => document.querySelectorAll('[data-place] [data-note-step]').length === 2);
-  assert.deepEqual(await page.locator('[data-place] [data-note-step]').evaluateAll((els) => els.map((e) => [(e as HTMLElement).dataset.noteStep, e.textContent])), [['1', '1/ 2'], ['2', '2/ 2']]);
+  await page.waitForFunction(() => document.querySelectorAll('[data-root="calc.go"] [data-note-step]').length === 2);
+  assert.deepEqual(await page.locator('[data-root="calc.go"] [data-note-step]').evaluateAll((els) => els.map((e) => [(e as HTMLElement).dataset.noteStep, e.textContent])), [['1', '1/ 2'], ['2', '2/ 2']]);
 });
 
 test('the reviewer writes notes of their own, signed with their name, and takes notes away', { skip }, async () => {
@@ -151,7 +151,7 @@ test('the reviewer writes notes of their own, signed with their name, and takes 
   const me = 'Rae Reviewer';
   const { page, rpc } = await open(me);
   const write = async (line: number, body: string) => {
-    await page.locator(`[data-place] [data-line]:not([data-line="remove"])[data-n="${line}"]`).hover();
+    await page.locator(`[data-root="calc.go"] [data-line]:not([data-line="remove"])[data-n="${line}"]`).hover();
     await page.getByRole('button', { name: `Comment on line ${line}`, exact: true }).click();
     const composer = page.getByRole('form', { name: `Comment on line ${line}` });
     await composer.getByRole('textbox').fill(body);
@@ -161,7 +161,7 @@ test('the reviewer writes notes of their own, signed with their name, and takes 
 
   // With nothing being walked, a note begins the reviewer's own line of inquiry, called Notes.
   const composer = page.getByRole('form', { name: 'Comment on line 14' });
-  await page.locator('[data-place] [data-line="add"][data-n="14"]').hover();
+  await page.locator('[data-root="calc.go"] [data-line="add"][data-n="14"]').hover();
   await page.getByRole('button', { name: 'Comment on line 14', exact: true }).click();
   assert.equal(await composer.getByRole('button', { name: 'Keep as a note on line 14' }).getAttribute('title'), 'Keep this as a note of your own: it explains, and is not sent to anybody');
   // A note needs words, as a comment does.
@@ -182,7 +182,7 @@ test('the reviewer writes notes of their own, signed with their name, and takes 
   await page.waitForFunction(() => document.querySelectorAll('[data-inquiry]').length === 2);
   await page.getByRole('button', { name: 'How the hundredth is counted, 3 stops' }).click();
   await page.locator('[data-inquiry][aria-current="true"]', { hasText: 'How the hundredth' }).waitFor();
-  await page.locator('[data-place] [data-line="add"][data-n="26"]').hover();
+  await page.locator('[data-root="calc.go"] [data-line="add"][data-n="26"]').hover();
   await page.getByRole('button', { name: 'Comment on line 26', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: 'Keep as a note on line 26' }).getAttribute('title'), 'Keep this as a note on "How the hundredth is counted": it explains, and is not sent to anybody');
   await page.getByRole('form', { name: 'Comment on line 26' }).getByRole('button', { name: 'Cancel the comment on line 26' }).click();
@@ -245,7 +245,7 @@ test('a shared copy carries its notes, and its reader can neither write one nor 
   await page.getByRole('heading', { level: 1, name: TITLE }).waitFor();
   await notesCount(page, 1);
   assert.deepEqual(await notes(page), [['How the hundredth is counted, 1 of 3: line 102', 'An agent', 'f100 returns its own number.']]);
-  assert.deepEqual(await page.locator('[data-place] [data-note]').getByRole('button').allTextContents(), ['Back to the start', 'Next stop']);
+  assert.deepEqual(await page.locator('[data-root="calc.go"] [data-note]').getByRole('button').allTextContents(), ['Back to the start', 'Next stop']);
   await page.locator('[data-inquiry]').click();
   await page.locator('[data-opening]').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Remove it from this review' }).count(), 0);
@@ -257,7 +257,7 @@ test('a shared copy carries its notes, and its reader can neither write one nor 
   await page.getByRole('button', { name: 'Line history' }).click();
   await page.waitForFunction(() => !document.querySelector('[data-origin]'));
   // Nothing to keep as a note: a reader comments.
-  await page.locator('[data-place] [data-line="add"][data-n="14"]').hover();
+  await page.locator('[data-root="calc.go"] [data-line="add"][data-n="14"]').hover();
   await page.getByRole('button', { name: 'Comment on line 14', exact: true }).click();
   assert.deepEqual(await page.getByRole('form', { name: 'Comment on line 14' }).getByRole('button').allTextContents(), ['Add comment', 'Cancel']);
 

@@ -1,10 +1,11 @@
-// The canvas, kept outside React: the files open on it and the side trips of each, the pane in
-// focus, the map, the lane in view, and the size of the view they are laid out in. Parts read it
+// The canvas, kept outside React: its trees (each from a file's diff or another panel) and the
+// side trips of each, the pane in focus, the map, the lane in view, and the size of the view they are laid out in. Parts read it
 // with useSyncExternalStore (useCanvas). It is kept with the review as its canvas record, saved a
 // moment after it changes; the record is read once, when the review opens, and a page that could
 // not read it keeps its canvas to itself rather than save over it.
 //
-// Which file is your place is the address's (`file`): links and reloads rely on it. The store is
+// Which tree is your place is the address's (`tree` for a panel's, else `file`): links and reloads
+// rely on it. The store is
 // told what the address says (note) and follows it; until it has, a part draws what it will make of
 // it (view), so nothing waits on the store to catch up.
 //
@@ -14,7 +15,7 @@ import { flushSync } from 'react-dom';
 import type { Canvas, PaneTarget } from '@raven/protocol';
 import type { ReviewClient } from '../../../client.ts';
 import {
-  canvasRecord, dockOf, fromRecord, laneStep, layoutCanvas, nearestOn, nextWidth, revealOf, rootKey, rootsWith, snapOf, subtreeOf, type CanvasRoot, type Frame, type Layout,
+  canvasRecord, dockOf, fromRecord, laneStep, layoutCanvas, nearestOn, nextWidth, panelRootId, revealOf, rootKey, rootsWith, snapOf, subtreeOf, type CanvasRoot, type Frame, type Layout,
 } from '../../../model/canvas.ts';
 import { Trails, type Pane } from '../../../model/trail.ts';
 
@@ -41,11 +42,11 @@ function writeOutlinePref(open: boolean) {
 }
 
 export interface CanvasState {
-  /** The files open on the canvas, oldest first, each the root of its tree. As kept, before the address is followed. */
+  /** The trees on the canvas, top to bottom, each by its root. As kept, before the address is followed. */
   roots: readonly CanvasRoot[];
-  /** The file the store last knew as your place. */
+  /** The tree the store last knew as your place, by its root's id. */
   place: string;
-  /** The pane in focus: 'home' for your place, 'out' for the outline, or a side trip's id. */
+  /** The pane in focus: 'home' for the root of your place, 'out' for the outline, or a side trip's id. */
   focus: string;
   /** The map: the whole canvas scaled to fit, to see every line of inquiry at once. */
   map: boolean;
@@ -58,13 +59,16 @@ export interface CanvasState {
   floatOpen: boolean;
   /** On the map: the close button the pointer is on, and whether it is a file's. */
   hover: { id: string; tree: boolean } | undefined;
-  /** A file the canvas has made your place, which the address is still to follow. */
+  /** A tree the canvas has made your place, which the address is still to follow. */
   heading: string | undefined;
 }
 
 /** What the address says, as the store last heard it. */
 export interface Noted {
+  /** The tree that is your place, by its root's id. */
   place: string;
+  /** The file the outline marks, and the unit in focus in it. */
+  file: string;
   unit: string | undefined;
   mode: Canvas['mode'];
   changeSetId: string;
@@ -80,7 +84,7 @@ export interface CanvasView {
   layout: Layout;
 }
 
-/** The pane a side trip is opened from: a file's root, or another side trip. */
+/** The pane a side trip is opened from: a tree (by its root's id), and 'home' for its root or a side trip's id. */
 export type Origin = { root: string; pane: string };
 
 type Listener = () => void;
@@ -92,8 +96,10 @@ export class CanvasStore {
   private noted: Noted | undefined;
   /** 'unread' until the kept canvas has been read: an empty page must not be saved over what was kept. */
   private status: 'unread' | 'read' | 'refused' = 'unread';
-  /** The place the kept canvas named, for an address that names none. */
+  /** The file the kept canvas had the outline mark, for an address that names none. */
   kept: string | undefined;
+  /** The panel's tree the kept canvas had as your place, for an address that names neither it nor a file. */
+  keptTree: string | undefined;
   /** The unit last in focus in each open file. */
   private readonly units = new Map<string, string>();
   /** How the view goes to your place once the address has followed the canvas there. */
@@ -165,7 +171,7 @@ export class CanvasStore {
 
   /** Builds the state again from the trails, with what changed, and tells every part. */
   private emit(change: Partial<CanvasState> = {}) {
-    const roots = (change.roots ?? this.state.roots).map((r) => ({ ...r, panes: this.trails.get(r.path).map((p) => ({ ...p })) }));
+    const roots = (change.roots ?? this.state.roots).map((r) => ({ ...r, panes: this.trails.get(r.id).map((p) => ({ ...p })) }));
     this.state = { ...this.state, ...change, roots };
     for (const l of this.listeners) l();
     this.scheduleSave();
@@ -177,17 +183,18 @@ export class CanvasStore {
 
   // ---------------------------------------------------------------- the record
 
-  /** Puts the canvas back from its record: the files the change still shows, each with its side trips. */
+  /** Puts the canvas back from its record: every panel's tree, and the files the change still shows, each with its side trips. */
   restore(doc: Canvas, shown: ReadonlySet<string>) {
     if (this.status !== 'unread') return;
     this.status = 'read';
-    const { roots, place, focus } = fromRecord(doc, shown);
+    const { roots, place, file, focus } = fromRecord(doc, shown);
     for (const r of roots) {
-      this.trails.restore(r.path, [...r.panes]);
-      if (r.unit) this.units.set(r.path, r.unit);
+      this.trails.restore(r.id, [...r.panes]);
+      if (r.unit) this.units.set(r.id, r.unit);
     }
-    this.kept = place;
-    this.emit({ roots: roots.map((r) => ({ path: r.path, width: r.width, panes: [] })), place: place ?? '', focus });
+    this.kept = file;
+    this.keptTree = place && place !== file ? place : undefined;
+    this.emit({ roots: roots.map((r) => ({ id: r.id, ...(r.panel ? { panel: r.panel } : {}), width: r.width, panes: [] })), place: place ?? '', focus });
   }
   /** What is kept could not be read (it may be from a newer raven): this page keeps its canvas to itself. */
   refuse() {
@@ -200,8 +207,8 @@ export class CanvasStore {
   private record(): Canvas | undefined {
     const at = this.noted;
     if (!at) return undefined;
-    const roots = this.view().roots.map((r) => ({ ...r, unit: this.units.get(r.path) }));
-    return canvasRecord(roots, { place: at.place, ...(at.unit ? { unit: at.unit } : {}), focus: this.state.focus, mode: at.mode });
+    const roots = this.view().roots.map((r) => ({ ...r, unit: r.panel ? undefined : this.units.get(r.id) }));
+    return canvasRecord(roots, { place: at.place, file: at.file, ...(at.unit ? { unit: at.unit } : {}), focus: this.state.focus, mode: at.mode });
   }
   private scheduleSave() {
     if (this.status !== 'read') return;
@@ -224,25 +231,27 @@ export class CanvasStore {
   // ---------------------------------------------------------------- following the address
 
   /**
-   * The address says where the reviewer is. A file opened becomes your place: one already open is
-   * returned to, as it was; otherwise it takes over a root nothing was opened from, or starts a tree
-   * below the others. The focus stays on a pane of that tree, or goes to the file itself, and the
-   * view goes there. Called as the page is drawn, so nothing here is drawn again at once.
+   * The address says where the reviewer is. The tree it names becomes your place: one already open
+   * is returned to, as it was; a file otherwise takes over a file's root nothing was opened from, or
+   * starts a tree below the others (rootsWith). The focus stays on a pane of that tree, or goes to its
+   * root, and the view goes there. Called as the page is drawn, so nothing here is drawn again at once.
    */
   note(at: Noted) {
     const was = this.noted;
     this.noted = at;
-    if (at.unit) this.units.set(at.place, at.unit);
-    else this.units.delete(at.place);
+    if (at.file) {
+      if (at.unit) this.units.set(at.file, at.unit);
+      else this.units.delete(at.file);
+    }
     const moved = !!was && was.place !== at.place;
     const roots = rootsWith(this.state.roots, this.state.place, at.place, at.shown);
-    for (const r of this.state.roots) if (!roots.some((x) => x.path === r.path)) this.trails.closeAll(r.path);
+    for (const r of this.state.roots) if (!roots.some((x) => x.id === r.id)) this.trails.closeAll(r.id);
     const focus = this.state.focus === 'home' || this.state.focus === 'out' || this.treeOf(this.state.focus) === at.place ? this.state.focus : 'home';
     const heading = moved || at.place === this.state.heading ? undefined : this.state.heading;
     const change: Partial<CanvasState> = { roots, place: at.place, focus: moved && focus === 'out' ? 'home' : focus, heading };
     if (moved && this.arrival === 'rest') Object.assign(change, { map: false, floatOpen: false });
     const s = this.state;
-    const same = roots.length === s.roots.length && roots.every((r, i) => r.path === s.roots[i]!.path) && at.place === s.place && change.focus === s.focus && heading === s.heading && !(change.map === false && s.map) && !(change.floatOpen === false && s.floatOpen);
+    const same = roots.length === s.roots.length && roots.every((r, i) => r.id === s.roots[i]!.id) && at.place === s.place && change.focus === s.focus && heading === s.heading && !(change.map === false && s.map) && !(change.floatOpen === false && s.floatOpen);
     // Nothing to draw again when only the unit or the way of listing changed: the record keeps those.
     if (same) this.scheduleSave();
     else this.emit(change);
@@ -252,29 +261,29 @@ export class CanvasStore {
   }
 
   /**
-   * Makes an open file your place from the canvas: a pane of its tree was touched, or the lane went
-   * there. Returns the file, for the address to follow; the canvas is drawn so at once.
+   * Makes a tree your place from the canvas: a pane of it was touched, or the lane went there. Returns
+   * its root's id, for the address to follow; the canvas is drawn so at once.
    */
-  goTo(path: string, how: 'smooth' | 'none'): string | undefined {
-    if (path === this.here) return undefined;
+  goTo(id: string, how: 'smooth' | 'none'): string | undefined {
+    if (id === this.here) return undefined;
     this.arrival = how;
-    this.commit(() => ({ heading: path }));
-    return path;
+    this.commit(() => ({ heading: id }));
+    return id;
   }
 
-  /** Your place: the file the canvas went to, or the address's. */
-  private get here(): string {
+  /** Your place: the tree the canvas went to, or the address's. */
+  get here(): string {
     return this.state.heading ?? this.noted?.place ?? this.state.place;
   }
 
-  /** The file whose tree a side trip is in. */
+  /** The tree a side trip is in, by its root's id. */
   treeOf(id: string): string | undefined {
-    return this.state.roots.find((r) => this.trails.get(r.path).some((p) => p.id === id))?.path;
+    return this.state.roots.find((r) => this.trails.get(r.id).some((p) => p.id === id))?.id;
   }
   /** A side trip, wherever it is. */
   pane(id: string): Pane | undefined {
     for (const r of this.state.roots) {
-      const p = this.trails.get(r.path).find((x) => x.id === id);
+      const p = this.trails.get(r.id).find((x) => x.id === id);
       if (p) return p;
     }
     return undefined;
@@ -294,6 +303,18 @@ export class CanvasStore {
     this.commit(() => ({ hover: undefined }));
     this.setFocus(pane.id);
     return { id: pane.id, existing };
+  }
+
+  /**
+   * Opens the tree a panel starts, just below the tree you are in (last when that is not known), or
+   * finds it when it is open, its panel as given. Returns its id. It does not become your place: goTo.
+   */
+  openTree(panel: PaneTarget): string {
+    this.settle();
+    const id = panelRootId(panel);
+    const roots = rootsWith(this.state.roots, this.here, id, undefined, panel).map((r) => (r.id === id ? { ...r, panel } : r));
+    this.commit(() => ({ roots, hover: undefined }));
+    return id;
   }
 
   /**
@@ -344,32 +365,42 @@ export class CanvasStore {
     return { gone, kept: kept.length };
   }
 
-  /** Closes the side trips of your place. Other files' trees stay; the map closes those. */
-  closeAll() {
+  /**
+   * Closes the side trips of your place. A file's tree keeps its file; a panel's tree goes whole, and
+   * your place goes back to the file the outline marks, which is returned: the address is to follow.
+   * Other trees stay; the map closes those.
+   */
+  closeAll(): string | undefined {
     this.settle();
-    this.trails.closeAll(this.here);
+    const here = this.here;
+    if (this.state.roots.find((r) => r.id === here)?.panel) return this.closeTree(here).place;
+    this.trails.closeAll(here);
     this.commit(() => ({ map: false, focus: 'home' }));
     this.goHome();
+    return undefined;
   }
 
   /**
-   * On the map: closes a file's tree, and the file with it when other files are open. Your place then
-   * moves to the tree before it, which is returned: the address is to follow. The last file stays.
+   * Closes a tree, its root with it. The last file's tree keeps its file. When the tree was your place,
+   * your place moves on, and the tree it moves to is returned: the address is to follow. From a
+   * file's tree it moves to the tree before; from a panel's, to the file the outline marks.
    */
-  closeTree(path: string): { trips: number; last: boolean; place: string | undefined } {
+  closeTree(id: string): { trips: number; last: boolean; place: string | undefined } {
     this.settle();
-    const trips = this.trails.get(path).length;
-    this.trails.closeAll(path);
+    const trips = this.trails.get(id).length;
+    this.trails.closeAll(id);
     const roots = this.state.roots;
-    const at = roots.findIndex((r) => r.path === path);
-    const last = roots.length < 2 || at < 0;
+    const at = roots.findIndex((r) => r.id === id);
+    const panel = !!roots[at]?.panel;
+    const last = at < 0 || (!panel && roots.filter((r) => !r.panel).length < 2);
     let place: string | undefined;
     if (!last) {
-      const rest = roots.filter((r) => r.path !== path);
-      if (path === this.here) place = rest[Math.max(0, at - 1)]!.path;
-      this.units.delete(path);
+      const rest = roots.filter((r) => r.id !== id);
+      if (id === this.here) place = panel ? this.noted?.file || rest.find((r) => !r.panel)?.id : rest[Math.max(0, at - 1)]?.id;
+      if (!panel) this.units.delete(id);
       if (place) this.arrival = 'none';
-      this.commit(() => ({ roots: rest, focus: 'home', hover: undefined, ...(place ? { place, heading: place } : {}) }));
+      this.commit(() => ({ roots: rest, focus: 'home', map: this.state.map && rest.length > 0, hover: undefined, ...(place ? { place, heading: place } : {}) }));
+      if (place && !this.state.map) this.goHome();
     } else this.commit(() => ({ focus: 'home', hover: undefined }));
     return { trips, last, place };
   }
@@ -498,8 +529,8 @@ export class CanvasStore {
   setWidth(id: string, width: number) {
     this.settle();
     if (id === 'home' || id.startsWith('root:')) {
-      const path = id === 'home' ? this.here : id.slice(5);
-      this.commit(() => ({ roots: this.state.roots.map((r) => (r.path === path ? { ...r, width } : r)) }));
+      const root = id === 'home' ? this.here : id.slice(5);
+      this.commit(() => ({ roots: this.state.roots.map((r) => (r.id === root ? { ...r, width } : r)) }));
     } else {
       const tree = this.treeOf(id);
       if (!tree) return;
@@ -515,7 +546,7 @@ export class CanvasStore {
     const focus = this.state.focus;
     const place = this.here;
     const pane = this.pane(focus);
-    const now = pane ? pane.width : (this.view().roots.find((r) => r.path === place)?.width ?? 1);
+    const now = pane ? pane.width : (this.view().roots.find((r) => r.id === place)?.width ?? 1);
     this.setWidth(pane ? pane.id : 'home', nextWidth(now));
   }
 

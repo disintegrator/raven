@@ -100,7 +100,7 @@ export const RootPane = memo(function RootPane({ path, current, focused, width, 
   const step = (by: number) => {
     const at = order.findIndex((f) => f.path === path);
     const next = order[Math.max(0, Math.min(order.length - 1, at + by))];
-    if (next && next.path !== path) void navigate({ search: (s) => ({ ...s, file: next.path, unit: undefined }) });
+    if (next && next.path !== path) void navigate({ search: (s) => ({ ...s, tree: undefined, file: next.path, unit: undefined }) });
   };
   const markFile = async () => {
     if (units.length) await marking.mutateAsync({ keys: units.map((u) => u.key), viewed: true });

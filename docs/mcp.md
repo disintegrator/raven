@@ -94,9 +94,9 @@ code that show it, each with a note.
    follow in order, it sets `numbered`, and each note shows its number ("2 / 5") so you keep your
    place.
 4. The page says that a line of inquiry was written, and lists it at the top of the outline. Click
-   it to walk it: it opens with a panel beside the code, which shows the summary as Markdown and
-   lists the stops, and then its stops open as a line of panes after it, each with its note under
-   the lines it is about. **Next stop** and **Previous stop** on a note lead along, and **Back to the
+   it to walk it: it opens on a lane of its own, below the file you were in, with a panel that shows
+   the summary as Markdown and lists the stops, and then its stops as a line of panes after it, each
+   with its note under the lines it is about. **Next stop** and **Previous stop** on a note lead along, and **Back to the
    start** on the first goes back to the panel.
 
 What holds:

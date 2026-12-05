@@ -59,14 +59,25 @@ export const PaneTarget = z.discriminatedUnion('kind', [
 ]);
 export type PaneTarget = z.infer<typeof PaneTarget>;
 
-/** A changed file open on the canvas: the root of a tree of side trips. */
-export const CanvasRoot = z.object({
+/** A changed file open on the canvas, its diff the root of a tree of side trips. Its id is its path. */
+export const FileRoot = z.object({
   path: z.string(),
   /** Width in half-views: 1 is half, 4/3 two thirds, 2 full. */
   width: z.number(),
   /** The review unit in focus in the file. */
   unit: z.string().optional(),
 });
+/**
+ * Any other panel as the root of a tree: a line of inquiry's, for one (decision 0018). Its id begins
+ * with a slash, as no path in a repository does, so it is never taken for a file's. New in version 3.
+ */
+export const PanelRoot = z.object({
+  id: z.string().startsWith('/'),
+  panel: PaneTarget,
+  width: z.number(),
+});
+/** The first pane of a tree on the canvas: a file's diff, or any other panel. */
+export const CanvasRoot = z.union([FileRoot, PanelRoot]);
 export type CanvasRoot = z.infer<typeof CanvasRoot>;
 
 /**
@@ -75,10 +86,10 @@ export type CanvasRoot = z.infer<typeof CanvasRoot>;
  */
 export const CanvasPane = z.object({
   id: z.string(),
-  /** The file whose tree it belongs to. */
+  /** The tree it belongs to: its root's id, which for a file is its path. */
   root: z.string(),
   target: PaneTarget,
-  /** The pane it hangs from: 'home' for the file itself, or another pane's id. The one it was opened from, or that one's own origin once it was closed. */
+  /** The pane it hangs from: 'home' for the tree's root, or another pane's id. The one it was opened from, or that one's own origin once it was closed. */
   from: z.string(),
   width: z.number(),
   /** Which part of it was asked for: the definition, the references or the implementations. */
@@ -87,16 +98,19 @@ export const CanvasPane = z.object({
 export type CanvasPane = z.infer<typeof CanvasPane>;
 
 export const CANVAS_FORMAT = 'raven.canvas';
-/** Version 2 adds a pane on a line of inquiry. A version 1 canvas is read as it is, and saved as version 2. */
-export const CANVAS_VERSION = 2;
+/**
+ * Version 2 adds a pane on a line of inquiry; version 3, a tree whose root is a panel rather than a
+ * file. An earlier canvas is read as it is, and saved as version 3.
+ */
+export const CANVAS_VERSION = 3;
 export const Canvas = z.object({
   format: z.literal(CANVAS_FORMAT),
-  version: z.union([z.literal(1), z.literal(CANVAS_VERSION)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(CANVAS_VERSION)]),
   /** Files listed as an outline of the change, or as files in their folders. */
   mode: z.enum(['outline', 'files']),
-  /** The file that is "your place": one of the roots. */
+  /** "Your place", the tree worked in: one of the roots, by its id. */
   place: z.string().optional(),
-  /** The pane in focus: 'home' for the place itself, or a pane's id. */
+  /** The pane in focus: 'home' for the root of your place, or a pane's id. */
   focus: z.string(),
   roots: z.array(CanvasRoot),
   panes: z.array(CanvasPane),

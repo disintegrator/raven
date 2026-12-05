@@ -29,7 +29,7 @@ export function Outline() {
   const step = (by: number) => {
     const at = order.findIndex((f) => f.path === current?.path);
     const next = order[Math.max(0, Math.min(order.length - 1, at + by))];
-    if (next && next.path !== current?.path) void navigate({ search: (s) => ({ ...s, file: next.path, unit: undefined }) });
+    if (next && next.path !== current?.path) void navigate({ search: (s) => ({ ...s, tree: undefined, file: next.path, unit: undefined }) });
   };
   useHotkey(appHotkeys['file.next'], () => step(1));
   useHotkey(appHotkeys['file.previous'], () => step(-1));
@@ -81,7 +81,7 @@ function FileRow({ file, units, viewed, open }: { file: ChangedFile; units: Segm
   return (
     <Link
       from="/"
-      search={(s) => ({ ...s, file: file.path, unit: undefined })}
+      search={(s) => ({ ...s, tree: undefined, file: file.path, unit: undefined })}
       title={file.path}
       aria-current={open ? 'page' : undefined}
       data-file={file.path}
@@ -105,7 +105,7 @@ function Units({ units, viewed, inFocus }: { units: Segment[]; viewed: ReviewSta
         <li key={u.key}>
           <Link
             from="/"
-            search={(s) => ({ ...s, unit: u.key })}
+            search={(s) => ({ ...s, tree: undefined, unit: u.key })}
             aria-current={u.key === inFocus ? 'location' : undefined}
             data-unit={u.key}
             {...stylex.props(styles.row, styles.unit, u.key === inFocus && styles.currentUnit, viewed[u.key] === 'viewed' && styles.viewedUnit)}

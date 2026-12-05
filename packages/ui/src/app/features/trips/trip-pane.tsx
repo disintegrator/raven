@@ -1,6 +1,8 @@
-// A side trip on the canvas: what it shows, where it hangs from, how wide it is, and its close
-// button, which takes the pane alone, and with Shift held what was opened from it too. Drawn again
-// only when what its header says changes: the canvas moves its wrapper, not the pane.
+// A panel on the canvas, other than a file's diff: a side trip, or the root of a tree of its own (a
+// line of inquiry's panel, decision 0018). What it shows, where it hangs from, how wide it is, and its
+// close button: a side trip's takes the pane alone, and with Shift held what was opened from it too;
+// a root's takes its whole tree. Drawn again only when what its header says changes: the canvas moves
+// its wrapper, not the pane.
 import * as stylex from '@stylexjs/stylex';
 import { memo } from 'react';
 import type { PaneTarget } from '@raven/protocol';
@@ -14,6 +16,7 @@ import { color, font } from '../../theme/tokens.stylex.ts';
 import { Forks } from '../canvas/forks.tsx';
 import { useMarkNames } from '../canvas/marked.ts';
 import { CLOSE_HINT, PaneFrame } from '../canvas/pane-frame.tsx';
+import { useGoToFile } from '../canvas/use-canvas.ts';
 import { WidthChoice } from '../canvas/width-choice.tsx';
 import { CommitBody } from './commit-body.tsx';
 import { HistoryBody } from './history-body.tsx';
@@ -22,13 +25,16 @@ import { PlaceBody } from './place-body.tsx';
 import { SymbolBody } from './symbol.tsx';
 
 export interface TripPaneProps {
+  /** The side trip's id, or 'home' for the root of a tree. */
   id: string;
   target: PaneTarget;
-  /** The file whose tree it is in. */
+  /** The tree it is in, by its root's id. */
   tree: string;
-  /** The pane it hangs from, and how that reads: "from decide". */
-  from: string;
-  fromText: string;
+  /** The pane it hangs from, and how that reads: "from decide". A root hangs from nothing. */
+  from?: string;
+  fromText?: string;
+  /** A root: the tree in it is your place. */
+  current?: boolean;
   width: number;
   focused: boolean;
   /** More than one pane beside the outline: a pane's width is a choice. */
@@ -42,12 +48,15 @@ export interface TripPaneProps {
   height: number;
 }
 
-export const TripPane = memo(function TripPane({ id, target, tree, from, fromText, width, focused, widths, forks, marked, map, height }: TripPaneProps) {
+export const TripPane = memo(function TripPane({ id, target, tree, from, fromText, current, width, focused, widths, forks, marked, map, height }: TripPaneProps) {
   const { canvas, host } = useReviewContext();
-  const name = label(target);
+  const go = useGoToFile();
+  const root = id === 'home';
+  const name = label(target) || KIND_WORD[target.kind];
   const mark = useMarkNames(marked);
   const close = (branch: boolean) => {
-    canvas.closeTrip(id, branch);
+    if (root) go(canvas.closeTree(tree).place);
+    else canvas.closeTrip(id, branch);
     // The button pressed is gone, and the focus with it: the review takes it back, so the keys go on working.
     host.focus({ preventScroll: true });
   };
@@ -55,9 +64,10 @@ export const TripPane = memo(function TripPane({ id, target, tree, from, fromTex
     <PaneFrame
       id={id}
       tree={tree}
-      name={`Side trip: ${name}`}
+      name={root ? `${KIND_WORD[target.kind]}: ${name}` : `Side trip: ${name}`}
       label={name}
       focused={focused}
+      current={root && current}
       note={target.kind === 'inquiry'}
       map={map}
       height={height}
@@ -67,13 +77,15 @@ export const TripPane = memo(function TripPane({ id, target, tree, from, fromTex
           <span title={name} data-title="" {...stylex.props(styles.title)}>
             {name}
           </span>
-          <Button look="link" title="Show the pane this was opened from" aria-label={`${name} ${fromText}`} data-from="" onClick={() => canvas.setFocus(from)} style={styles.from}>
-            {fromText}
-          </Button>
+          {from ? (
+            <Button look="link" title="Show the pane this was opened from" aria-label={`${name} ${fromText}`} data-from="" onClick={() => canvas.setFocus(from)} style={styles.from}>
+              {fromText}
+            </Button>
+          ) : null}
           <Forks n={forks} of={name} />
           <span {...stylex.props(styles.grow)} />
           {widths ? <WidthChoice of={name} width={width} onChoose={(w) => canvas.setWidth(id, w)} /> : null}
-          <IconButton title={CLOSE_HINT} aria-label={`Close ${name}`} data-close="" onClick={(e) => close(e.shiftKey)}>
+          <IconButton title={root ? CLOSE_TREE_HINT : CLOSE_HINT} aria-label={`Close ${name}`} data-close="" onClick={(e) => close(e.shiftKey)}>
             ×
           </IconButton>
         </>
@@ -85,6 +97,8 @@ export const TripPane = memo(function TripPane({ id, target, tree, from, fromTex
     </PaneFrame>
   );
 });
+
+const CLOSE_TREE_HINT = 'Close this, and every pane opened from it';
 
 function TripBody({ id, target, tree, marked }: { id: string; target: PaneTarget; tree: string; marked: PaneTarget | undefined }) {
   const from = { origin: { root: tree, pane: id }, marked };

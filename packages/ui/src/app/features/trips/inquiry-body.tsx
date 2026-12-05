@@ -1,12 +1,14 @@
-// The panel a line of inquiry opens with, first on its lane: its question, who began it, its summary
-// in Markdown, and its stops, each to walk to. It is found by the inquiry's id as the notes now stand,
+// The panel a line of inquiry opens with, the root of a tree of its own (decision 0018): its
+// question, who began it, its summary in Markdown, and its stops, each to walk to. It is found by the inquiry's id as the notes now stand,
 // so an inquiry written again shows as it was written last. It explains, and asks nothing of anybody.
 import * as stylex from '@stylexjs/stylex';
 import type { PaneTarget } from '@raven/protocol';
+import { panelRootId } from '../../../model/canvas.ts';
 import { begunInWords, noteWhere, stopsInWords } from '../../../model/notes.ts';
 import { Button } from '../../components/button.tsx';
 import { Markdown } from '../../components/markdown.tsx';
 import { useReviewContext } from '../../data/context.ts';
+import { useGoToFile } from '../canvas/use-canvas.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
 import { Prose } from '../notes/note-card.tsx';
 import { useInquiries, useRemoveNote } from '../notes/notes.ts';
@@ -16,7 +18,8 @@ import { Notice } from './notice.tsx';
 type Opening = Extract<PaneTarget, { kind: 'inquiry' }>;
 
 export function InquiryBody({ target }: { target: Opening }) {
-  const { client } = useReviewContext();
+  const { client, canvas } = useReviewContext();
+  const go = useGoToFile();
   const inquiry = useInquiries().find((q) => q.id === target.id);
   const walk = useWalk();
   const remove = useRemoveNote();
@@ -55,7 +58,15 @@ export function InquiryBody({ target }: { target: Opening }) {
         ) : null}
         {/* A copy of a review shows the inquiries it came with: nobody can take them away there. */}
         {client.shared ? null : (
-          <Button look="link" onClick={() => remove.mutateAsync({ inquiry: inquiry.id })}>
+          <Button
+            look="link"
+            onClick={async () => {
+              await remove.mutateAsync({ inquiry: inquiry.id });
+              // Its tree goes with it, and your place back to the file the outline marks.
+              const tree = panelRootId(target);
+              if (canvas.view().roots.some((r) => r.id === tree)) go(canvas.closeTree(tree).place);
+            }}
+          >
             Remove it from this review
           </Button>
         )}

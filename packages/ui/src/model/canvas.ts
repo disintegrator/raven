@@ -1,7 +1,8 @@
-// The canvas as plain data: where the files open on it and their side trips lie, the lines between
-// them, the map's scale, where the view comes to rest, and the record it is kept as. Every file
-// opened is the root of a tree of side trips; the trees stand one below the other, each line of
-// inquiry on a lane of its own (decision 0005). Nothing here measures a page: the view's size comes in.
+// The canvas as plain data: where its trees and their side trips lie, the lines between them, the
+// map's scale, where the view comes to rest, and the record it is kept as. The canvas is made of
+// panels: a tree starts from any of them, a file's diff or a line of inquiry's panel, and its side
+// trips hang from it; the trees stand one below the other, each line of inquiry on a lane of its own
+// (decisions 0005 and 0018). Nothing here measures a page: the view's size comes in.
 import type { Canvas, CANVAS_VERSION, PaneTarget } from '@raven/protocol';
 import { fileName } from './outline.ts';
 import { label, placeOf, WIDTHS, type Pane } from './trail.ts';
@@ -27,9 +28,15 @@ export const ANCHOR_AT = 900;
 export const OUTLINE_W = 280;
 export const RAIL_W = 40;
 
-/** A file open on the canvas, and the side trips of its tree in their order (see Trails). */
+/**
+ * A tree on the canvas: its root, and the side trips from it in their order (see Trails). The root is
+ * a file of the change, its diff, or any other panel.
+ */
 export interface CanvasRoot {
-  path: string;
+  /** A file's path, or for a panel an id that begins with a slash, as no path does (see panelRootId). */
+  id: string;
+  /** What the root shows, when it is not a file. */
+  panel?: PaneTarget;
   /** Width in half-views: 1 is half, 4/3 two thirds, 2 full. */
   width: number;
   /** The unit in focus in the file, kept while another file is your place. */
@@ -49,8 +56,31 @@ export interface Box {
 
 export const covers = (b: Box, lane: number) => lane >= b.lane && lane < b.lane + b.span;
 
-/** A root's key among the boxes: roots by their file, side trips by their id. */
-export const rootKey = (path: string) => `root:${path}`;
+/** A root's key among the boxes: roots by their id, side trips by theirs. */
+export const rootKey = (id: string) => `root:${id}`;
+
+/** Is this root a file's (its id a path), rather than a panel's? */
+export const isFileRoot = (id: string) => !!id && !id.startsWith('/');
+
+/** The id of the tree a panel starts: the same panel, the same tree, so walking it again returns there. */
+export function panelRootId(t: PaneTarget): string {
+  switch (t.kind) {
+    case 'inquiry': return `/inquiry/${t.id}`;
+    case 'symbol': return `/symbol/${t.path}:${t.line}:${t.qualifier ? `${t.qualifier}.` : ''}${t.name}`;
+    case 'place': return `/place/${t.path}:${t.line}`;
+    case 'history': return `/history/${t.path}:${t.start}-${t.end}`;
+    case 'commit': return `/commit/${t.sha}`;
+  }
+}
+
+/** The panel a root's id names, as far as the id says it: a line of inquiry's, found by its id. */
+function panelOf(id: string): PaneTarget | undefined {
+  const m = /^\/inquiry\/(.+)$/.exec(id);
+  return m ? { kind: 'inquiry', id: m[1]!, title: '' } : undefined;
+}
+
+/** What a tree is called: its file's name, or its panel's. */
+export const rootName = (r: CanvasRoot) => (r.panel ? label(r.panel) || KIND_WORD[r.panel.kind] : fileName(r.id));
 
 /** How wide the canvas is in its frame, and how tall. */
 export interface Frame {
@@ -134,7 +164,7 @@ export function layoutCanvas(roots: readonly CanvasRoot[], place: string, frame:
     const placed = placeOf(r.panes);
     const span = placed.get('home')!.span;
     const rootBox: Box = { x: GUT, y: lanes * step, w: widthOf(r.width), h: tall(span), lane: lanes, span };
-    boxes.set(rootKey(r.path), rootBox);
+    boxes.set(rootKey(r.id), rootBox);
     // A line from each pane to the pane it was opened from, across the gutter on the pane's own lane.
     // A fork's line also runs down the gutter from the trip before it, so forks hang from one spine.
     const before = new Map<string, Box>();
@@ -151,10 +181,10 @@ export function layoutCanvas(roots: readonly CanvasRoot[], place: string, frame:
   }
   lanes = Math.max(1, lanes);
 
-  // With no side trip from your place yet, the hint stands where the first one will open.
-  const home = roots.find((r) => r.path === place);
+  // With no side trip from your place yet, the hint stands where the first one will open: beside a file.
+  const home = roots.find((r) => r.id === place);
   const homeBox = boxes.get(rootKey(place)) ?? { x: GUT, y: 0, w: widthOf(1), h: vh, lane: 0, span: 1 };
-  const ghost: Box | undefined = home && home.panes.length ? undefined : { x: homeBox.x + homeBox.w + GUT, y: homeBox.y, w: widthOf(1), h: vh, lane: homeBox.lane, span: 1 };
+  const ghost: Box | undefined = !home || home.panel || home.panes.length ? undefined : { x: homeBox.x + homeBox.w + GUT, y: homeBox.y, w: widthOf(1), h: vh, lane: homeBox.lane, span: 1 };
   const all = ghost ? [...boxes.values(), ghost] : [...boxes.values()];
   const right = Math.max(0, ...all.map((b) => b.x + b.w));
   const height = tall(lanes);
@@ -238,7 +268,7 @@ export function inSight(b: Box, x: number, viewWidth: number): boolean {
 
 /** The trail bar: the tree whose root spans the lane in view, and its panes on that lane, left to right. */
 export function journeyOf(roots: readonly CanvasRoot[], layout: Layout, lane: number, place: string): { root: CanvasRoot; line: Pane[] } | undefined {
-  const root = roots.find((r) => { const b = layout.boxes.get(rootKey(r.path)); return !!b && covers(b, lane); }) ?? roots.find((r) => r.path === place);
+  const root = roots.find((r) => { const b = layout.boxes.get(rootKey(r.id)); return !!b && covers(b, lane); }) ?? roots.find((r) => r.id === place);
   if (!root) return undefined;
   const on = (p: Pane) => { const b = layout.boxes.get(p.id); return !!b && covers(b, lane); };
   return { root, line: root.panes.filter(on).sort((p, q) => layout.boxes.get(p.id)!.x - layout.boxes.get(q.id)!.x) };
@@ -250,16 +280,17 @@ export function linesOf(panes: readonly Pane[]): number {
   return panes.filter((p) => !parents.has(p.id)).length;
 }
 
-/** "3 lines of inquiry in 2 files". */
+/** "3 lines of inquiry in 2 files", or in 2 trees when one starts from a panel. */
 export function tallyOf(roots: readonly CanvasRoot[]): string {
   const lines = roots.reduce((n, r) => n + linesOf(r.panes), 0);
-  return `${lines} line${lines === 1 ? '' : 's'} of inquiry${roots.length > 1 ? ` in ${roots.length} files` : ''}`;
+  const trees = roots.every((r) => !r.panel) ? 'files' : 'trees';
+  return `${lines} line${lines === 1 ? '' : 's'} of inquiry${roots.length > 1 ? ` in ${roots.length} ${trees}` : ''}`;
 }
 
-/** "from decide": the pane a side trip hangs from, by name; from its file when it hangs from the file. */
+/** "from decide": the pane a side trip hangs from, by name; the root's when it hangs from the root. */
 export function fromLabel(root: CanvasRoot, p: Pane): string {
   const from = root.panes.find((x) => x.id === p.from);
-  return `from ${from ? label(from.target) : fileName(root.path)}`;
+  return `from ${from ? label(from.target) : rootName(root)}`;
 }
 
 /** The pane, and everything opened from it, oldest first. */
@@ -275,11 +306,11 @@ export function closedInWords(n: number, kept: number): string {
   return 'Closed 1 pane.';
 }
 
-/** What closing a file's tree on the map says: the file went with its `n` side trips, or stays as the last one open. */
-export function closedTreeInWords(path: string, n: number, last: boolean): string {
+/** What closing a tree on the map says: its root went with its `n` side trips, or stays as the last one open. */
+export function closedTreeInWords(name: string, n: number, last: boolean): string {
   const trips = `${n} side trip${n === 1 ? '' : 's'}`;
-  if (!last) return `Closed ${fileName(path)}${n ? ` and its ${trips}` : ''}.`;
-  return n ? `Closed ${trips}. ${fileName(path)} stays: it is your place.` : `${fileName(path)} stays: it is your place.`;
+  if (!last) return `Closed ${name}${n ? ` and its ${trips}` : ''}.`;
+  return n ? `Closed ${trips}. ${name} stays: it is your place.` : `${name} stays: it is your place.`;
 }
 
 /** The widths a pane can have, in half-views: how the choice reads, and how much of the view it is. */
@@ -293,51 +324,61 @@ export const sameSize = (a: number, b: number) => Math.abs(a - b) < 0.01;
 export const nextWidth = (now: number) => SIZES[(SIZES.findIndex((s) => sameSize(s.width, now)) + 1) % SIZES.length]!.width;
 
 /**
- * The roots once `path` is your place, as a file opened from the outline makes them. A file already
- * open is returned to, as it was. Otherwise the file starts a new tree below the others, so an
- * exploration under way stays where it is; a root nothing was opened from has no exploration to
- * keep, and the file takes it over, so walking the files leaves no trail. Files no longer shown in
- * the change are left out, with their side trips.
+ * The roots once `place` (a root's id) is your place. A tree already open is returned to, as it was.
+ * A file opened from the outline otherwise starts a new tree below the others, so an exploration
+ * under way stays where it is; a file's root nothing was opened from has no exploration to keep, and
+ * the file takes it over, so walking the files leaves no trail. A panel's tree is never taken over,
+ * and a panel never takes over a file's: a new one goes just below the tree you were in, or last
+ * when that is not known. Files no longer shown in the change are left out, with their side trips.
  */
-export function rootsWith(roots: readonly CanvasRoot[], was: string, path: string, shown?: ReadonlySet<string>): CanvasRoot[] {
-  const kept = shown ? roots.filter((r) => shown.has(r.path)) : [...roots];
-  if (!path || kept.some((r) => r.path === path)) return kept;
-  const at = kept.findIndex((r) => r.path === was);
-  if (at >= 0 && !kept[at]!.panes.length) return kept.map((r, i) => (i === at ? { path, width: r.width, panes: r.panes } : r));
-  return [...kept, { path, width: 1, panes: [] }];
+export function rootsWith(roots: readonly CanvasRoot[], was: string, place: string, shown?: ReadonlySet<string>, panel?: PaneTarget): CanvasRoot[] {
+  const kept = shown ? roots.filter((r) => !isFileRoot(r.id) || shown.has(r.id)) : [...roots];
+  if (!place || kept.some((r) => r.id === place)) return kept;
+  const at = kept.findIndex((r) => r.id === was);
+  if (!isFileRoot(place)) {
+    const shows = panel ?? panelOf(place);
+    if (!shows) return kept;
+    const root: CanvasRoot = { id: place, panel: shows, width: 1, panes: [] };
+    return at < 0 ? [...kept, root] : [...kept.slice(0, at + 1), root, ...kept.slice(at + 1)];
+  }
+  if (at >= 0 && isFileRoot(was) && !kept[at]!.panes.length) return kept.map((r, i) => (i === at ? { id: place, width: r.width, panes: r.panes } : r));
+  return [...kept, { id: place, width: 1, panes: [] }];
 }
 
 /** The canvas as a record (raven.canvas): what is saved with the review, and what a shared review carries. */
-export function canvasRecord(roots: readonly CanvasRoot[], at: { place: string; unit?: string; focus: string; mode: Canvas['mode'] }): Canvas {
-  const open = roots.filter((r) => r.path);
+export function canvasRecord(roots: readonly CanvasRoot[], at: { place: string; file?: string; unit?: string; focus: string; mode: Canvas['mode'] }): Canvas {
+  const open = roots.filter((r) => r.id);
   return {
     format: 'raven.canvas',
     // Written out, so the page carries none of the protocol's code; checked against it by type.
-    version: 2 satisfies typeof CANVAS_VERSION,
+    version: 3 satisfies typeof CANVAS_VERSION,
     mode: at.mode,
     ...(at.place ? { place: at.place } : {}),
     focus: at.focus === 'out' ? 'home' : at.focus,
     roots: open.map((r) => {
-      const unit = r.path === at.place ? at.unit : r.unit;
-      return { path: r.path, width: r.width, ...(unit ? { unit } : {}) };
+      if (r.panel) return { id: r.id, panel: r.panel, width: r.width };
+      const unit = r.id === at.file ? at.unit : r.unit;
+      return { path: r.id, width: r.width, ...(unit ? { unit } : {}) };
     }),
-    panes: open.flatMap((r) => r.panes.map((p) => ({ id: p.id, root: r.path, target: p.target, from: p.from, width: p.width, ...(p.section ? { section: p.section } : {}) }))),
+    panes: open.flatMap((r) => r.panes.map((p) => ({ id: p.id, root: r.id, target: p.target, from: p.from, width: p.width, ...(p.section ? { section: p.section } : {}) }))),
   };
 }
 
-/** What can be put back of a record: the files still shown in the change, each with its side trips, and the place and focus. */
-export function fromRecord(doc: Canvas, shown: ReadonlySet<string>): { roots: CanvasRoot[]; place: string | undefined; focus: string } {
-  const roots: CanvasRoot[] = doc.roots
-    .filter((r) => shown.has(r.path))
-    .map((r) => ({
-      path: r.path,
-      width: r.width,
-      ...(r.unit ? { unit: r.unit } : {}),
-      panes: doc.panes.filter((p) => p.root === r.path).map((p) => ({ id: p.id, target: p.target, from: p.from, width: p.width, ...(p.section ? { section: p.section } : {}) })),
-    }));
-  const place = roots.find((r) => r.path === doc.place)?.path ?? roots[0]?.path;
-  const home = roots.find((r) => r.path === place);
-  return { roots, place, focus: doc.focus !== 'home' && home?.panes.some((p) => p.id === doc.focus) ? doc.focus : 'home' };
+/**
+ * What can be put back of a record: every panel's tree, and the trees of the files still shown in the
+ * change, each with its side trips; the place and the focus. The file is the one the outline marks:
+ * your place when it is a file's tree, else the first file's.
+ */
+export function fromRecord(doc: Canvas, shown: ReadonlySet<string>): { roots: CanvasRoot[]; place: string | undefined; file: string | undefined; focus: string } {
+  const panesOf = (id: string) => doc.panes.filter((p) => p.root === id).map((p) => ({ id: p.id, target: p.target, from: p.from, width: p.width, ...(p.section ? { section: p.section } : {}) }));
+  const roots: CanvasRoot[] = doc.roots.flatMap((r): CanvasRoot[] => {
+    if ('panel' in r) return [{ id: r.id, panel: r.panel, width: r.width, panes: panesOf(r.id) }];
+    return shown.has(r.path) ? [{ id: r.path, width: r.width, ...(r.unit ? { unit: r.unit } : {}), panes: panesOf(r.path) }] : [];
+  });
+  const place = roots.find((r) => r.id === doc.place)?.id ?? roots.find((r) => !r.panel)?.id ?? roots[0]?.id;
+  const file = place && isFileRoot(place) ? place : roots.find((r) => !r.panel)?.id;
+  const home = roots.find((r) => r.id === place);
+  return { roots, place, file, focus: doc.focus !== 'home' && home?.panes.some((p) => p.id === doc.focus) ? doc.focus : 'home' };
 }
 
 /** What a side trip's header calls what it shows. */

@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
-// Walking a line of inquiry (decisions 0014 and 0017), in a real browser on the page the real server
-// gives: its panel and its stops laid out as one line of panes, the first stop's file made your place
-// when it is one of the change, each note shown in the pane on its place, and the panel, Previous
-// stop and Next stop going along them, on the small repository of notes.test.ts. Needs Chrome (RAVEN_TEST_CHROME, default /usr/bin/google-chrome).
+// Walking a line of inquiry (decisions 0014, 0017 and 0018), in a real browser on the page the real
+// server gives: its panel the root of a tree of its own, its stops laid out after it as one line of
+// panes, each note shown in the pane on its place, and the panel, Previous stop and Next stop going
+// along them, on the small repository of notes.test.ts. Needs Chrome (RAVEN_TEST_CHROME, default /usr/bin/google-chrome).
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -70,6 +70,11 @@ const TRIP = 'section[data-pane]:not([data-pane="home"])';
 const trip = (page: Page, name: string) => page.locator(TRIP, { has: page.locator(`[data-title]:text-is("${name}")`) });
 /** Every side trip: its name and where it hangs from. */
 const trips = (page: Page) => page.locator(TRIP).evaluateAll((els) => els.map((e) => [e.querySelector('[data-title]')!.textContent, e.querySelector('[data-from]')!.textContent]));
+/** Every tree, top to bottom: its root's name, and which is your place. */
+const roots = (page: Page) =>
+  page.locator('[data-root]').evaluateAll((els) =>
+    els.map((e) => `${e.querySelector('[data-title]')?.textContent ?? e.getAttribute('data-root')}${e.hasAttribute('data-place') ? ' (your place)' : ''}`),
+  );
 /** The notes in a pane: what each one's heading says, who wrote it, and its words. */
 const notesIn = (pane: ReturnType<Page['locator']>) =>
   pane.locator('[data-note]').evaluateAll((els) => els.map((e) => [e.querySelector('[data-note-heading]')!.textContent, e.querySelector('[data-note-author]')!.textContent, e.querySelector('[data-prose]')!.textContent]));
@@ -77,46 +82,49 @@ const notesIn = (pane: ReturnType<Page['locator']>) =>
 const focused = (page: Page) => page.evaluate(() => document.querySelector('section[data-pane][data-focus] [data-title]')?.textContent ?? (document.querySelector('[data-place][data-focus]') ? 'your place' : 'nothing'));
 const focusOn = (page: Page, name: string) => page.waitForFunction((want) => (document.querySelector('section[data-pane][data-focus] [data-title]')?.textContent ?? (document.querySelector('[data-place][data-focus]') ? 'your place' : '')) === want, name);
 
-test('a line of inquiry is walked as a line of panes: its panel first, then its stops, its notes in them, from stop to stop', { skip }, async () => {
+test('a line of inquiry is walked on a tree of its own: its panel first, then its stops, its notes in them, from stop to stop', { skip }, async () => {
   const { page, rpc } = await open();
   await rpc('notes.put', INQUIRY);
   await page.locator('[data-inquiry]').waitFor();
   // The outline lists it, and no more: what it says is in its panel.
   assert.equal(await page.locator('[data-inquiries]').innerText(), `Lines of inquiry\n1\n${INQUIRY.title}\n3 stops`);
 
-  // Walked: the first stop is in a file of the change, which is your place. From it, the panel the
-  // inquiry opens with, then each stop as a pane, in their order. The panel takes the focus.
+  // Walked: the panel starts a tree of its own, below the file you were in, and each stop follows it
+  // as a pane, in their order. The panel's tree is your place, and the panel takes the focus. The file
+  // stays where it was, and the outline still marks it.
   await page.locator('[data-inquiry]').click();
   await page.waitForFunction(() => document.querySelectorAll('section[data-pane]:not([data-pane="home"]) [data-note]').length === 3);
-  assert.deepEqual(await trips(page), [[INQUIRY.title, 'from calc.go'], ['calc.go:102', `from ${INQUIRY.title}`], ['note.go:1', 'from calc.go:102'], ['go.mod:1', 'from note.go:1']]);
-  assert.equal(new URL(page.url()).searchParams.get('file'), 'calc.go');
-  assert.ok(new URL(page.url()).searchParams.get('inquiry'));
+  assert.deepEqual(await roots(page), ['calc.go', 'How the hundredth is counted (your place)']);
+  assert.deepEqual(await trips(page), [['calc.go:102', `from ${INQUIRY.title}`], ['note.go:1', 'from calc.go:102'], ['go.mod:1', 'from note.go:1']]);
+  const url = new URL(page.url());
+  assert.deepEqual([url.searchParams.get('file'), url.searchParams.get('tree')?.startsWith('/inquiry/'), !!url.searchParams.get('inquiry')], ['calc.go', true, true]);
   await focusOn(page, INQUIRY.title);
-  // The view shows the panel first, its first stop beside it: your place, before it, is not part of the walk.
+  // The view shows the panel at its left edge, its first stop beside it; the file's tree is another lane, out of view.
   await page.waitForFunction(() => {
     // What the outline docked over the canvas's left hides is not in view.
     const canvasBox = document.querySelector('[data-canvas]')!.getBoundingClientRect();
-    const view = { left: Math.max(canvasBox.left, document.querySelector('[data-dock]')?.getBoundingClientRect().right ?? 0), right: canvasBox.right };
+    const view = { left: Math.max(canvasBox.left, document.querySelector('[data-dock]')?.getBoundingClientRect().right ?? 0), right: canvasBox.right, top: canvasBox.top, bottom: canvasBox.bottom };
     const seen = (el: Element | null | undefined) => {
       if (!el) return 0;
       const r = el.getBoundingClientRect();
-      return Math.max(0, Math.min(r.right, view.right) - Math.max(r.left, view.left));
+      const tall = Math.max(0, Math.min(r.bottom, view.bottom) - Math.max(r.top, view.top));
+      return tall < 100 ? 0 : Math.max(0, Math.min(r.right, view.right) - Math.max(r.left, view.left));
     };
     const pane = (title: string) => [...document.querySelectorAll('section[data-pane]')].find((e) => e.querySelector('[data-title]')?.textContent === title);
-    const [home, panel, first] = [document.querySelector('[data-place="calc.go"]'), pane('How the hundredth is counted'), pane('calc.go:102')].map(seen);
-    return home! < 40 && panel! > 300 && first! > 300;
+    const [file, panel, first] = [document.querySelector('[data-root="calc.go"]'), pane('How the hundredth is counted'), pane('calc.go:102')].map(seen);
+    return file === 0 && panel! > 300 && first! > 300;
   });
   // The panel: the question, who began it, the summary as Markdown, and the stops.
-  const panel = trip(page, INQUIRY.title).locator('[data-opening]');
+  const panel = page.locator('[data-opening]');
   assert.equal(await panel.getByRole('heading', { level: 2 }).textContent(), INQUIRY.title);
   assert.equal(await panel.locator('[data-summary]').innerText(), 'It is counted by f100, which the change left alone.');
   assert.equal(await panel.locator('[data-summary] code').textContent(), 'f100');
   assert.deepEqual(await panel.locator('[data-stop]').allTextContents(), ['calc.go, line 102', 'note.go', 'go.mod, line 1']);
 
-  const home = page.locator('[data-place="calc.go"]');
-  assert.deepEqual(await notesIn(home), [['How the hundredth is counted, 1 of 3: line 102', 'An agent', 'f100 returns its own number.']]);
+  const file = page.locator('[data-root="calc.go"]');
+  assert.deepEqual(await notesIn(file), [['How the hundredth is counted, 1 of 3: line 102', 'An agent', 'f100 returns its own number.']]);
   // The line it is about is shown, and glows.
-  assert.equal(await home.locator('[data-note]').evaluate((e) => (e.previousElementSibling as HTMLElement).dataset.n), '102');
+  assert.equal(await file.locator('[data-note]').evaluate((e) => (e.previousElementSibling as HTMLElement).dataset.n), '102');
   assert.deepEqual(await notesIn(trip(page, 'calc.go:102')), [['How the hundredth is counted, 1 of 3: line 102', 'An agent', 'f100 returns its own number.']]);
   // About a file as a whole: above its code, between the file's heading and its code.
   assert.deepEqual(await notesIn(trip(page, 'note.go:1')), [['How the hundredth is counted, 2 of 3: this file', 'An agent', 'A new file: it only calls f001.']]);
@@ -143,45 +151,71 @@ test('a line of inquiry is walked as a line of panes: its panel first, then its 
   await focusOn(page, 'go.mod:1');
   await first.getByRole('button', { name: `Back to the start of ${INQUIRY.title}` }).click();
   await focusOn(page, INQUIRY.title);
+  // Escape goes to the root of the tree you are in: the panel.
+  await panel.getByRole('button', { name: 'calc.go, line 102' }).click();
+  await focusOn(page, 'calc.go:102');
+  await page.locator('.raven-root').focus();
+  await page.keyboard.press('Escape');
+  await focusOn(page, INQUIRY.title);
   // Walked again, nothing opens twice.
   await page.locator('[data-inquiry]').click();
   await page.waitForTimeout(300);
-  assert.equal(await page.locator(TRIP).count(), 4);
+  assert.deepEqual([await page.locator(TRIP).count(), await page.locator('[data-root]').count()], [3, 2]);
 
   // Written again by the agent: the panel says what it says now, and the panes that are open say
   // nothing that is no longer said.
   await rpc('notes.put', { ...INQUIRY, summary: 'It is **not** counted here. <img src="x" onerror="alert(1)">', stops: [{ path: 'calc.go', line: 14, endLine: 15, body: 'The first of the twelfths.' }] });
-  await page.waitForFunction(() => document.querySelector('[data-place] [data-note-heading]')?.textContent === 'How the hundredth is counted, 1 of 1: lines 14 to 15');
+  await page.waitForFunction(() => document.querySelector('[data-root="calc.go"] [data-note-heading]')?.textContent === 'How the hundredth is counted, 1 of 1: lines 14 to 15');
   assert.equal(await page.locator(`${TRIP} [data-note]`).count(), 0);
   assert.deepEqual([await panel.locator('[data-summary] strong').textContent(), await panel.locator('[data-stop]').allTextContents()], ['not', ['calc.go, lines 14 to 15']]);
   // What an agent wrote is Markdown, never markup: raw HTML is shown as the text it is.
   assert.deepEqual([await panel.locator('[data-summary] img').count(), await panel.locator('[data-summary]').innerText()], [0, 'It is not counted here. <img src="x" onerror="alert(1)">']);
 
-  // Taken away from its panel: the outline lists it no more, and the panel says so.
+  // Taken away from its panel: the outline lists it no more, its tree closes, and your place is the file again.
   await panel.getByRole('button', { name: 'Remove it from this review' }).click();
-  await trip(page, INQUIRY.title).getByText(`"${INQUIRY.title}" is no longer in this review.`).waitFor();
-  assert.equal(await page.locator('[data-inquiry]').count(), 0);
+  await page.locator('[data-opening]').waitFor({ state: 'detached' });
+  await page.locator('[data-place="calc.go"]').waitFor();
+  assert.deepEqual([await page.locator('[data-inquiry]').count(), await page.locator(TRIP).count(), await roots(page)], [0, 0, ['calc.go (your place)']]);
+  await page.waitForFunction(() => !new URL(location.href).searchParams.get('tree'));
   await page.close();
 });
 
-test('a walk that starts outside the change hangs from your place; one that starts in another file of it moves your place there', { skip }, async () => {
+test("a line of inquiry's tree goes just below the tree you were in, stays your place through a reload, and closes whole", { skip }, async () => {
   const { page, rpc } = await open();
   await rpc('notes.put', { title: 'Where the module is', summary: 'In `go.mod`.', author: 'An agent', stops: [{ path: 'go.mod', line: 1, body: 'Its name.' }, { path: 'calc.go', line: 14, body: 'A twelfth.' }] });
   await page.locator('[data-inquiry]').waitFor();
   await page.locator('[data-inquiry]').click();
   await focusOn(page, 'Where the module is');
-  assert.deepEqual(await trips(page), [['Where the module is', 'from calc.go'], ['go.mod:1', 'from Where the module is'], ['calc.go:14', 'from go.mod:1']]);
-  assert.equal(await page.locator('[data-place]').getAttribute('data-place'), 'calc.go');
+  assert.deepEqual(await trips(page), [['go.mod:1', 'from Where the module is'], ['calc.go:14', 'from go.mod:1']]);
   // A place in a file of the change shows its note too.
   assert.deepEqual(await notesIn(trip(page, 'calc.go:14')), [['Where the module is, 2 of 2: line 14', 'An agent', 'A twelfth.']]);
 
-  await rpc('notes.put', { title: 'What is new', summary: 'One file.', author: 'An agent', stops: [{ path: 'note.go', line: 4, body: 'It calls the first.' }, { path: 'calc.go', line: 3, body: 'The first.' }] });
+  // Another file opened from the outline starts a tree below; walked from there, a line of inquiry
+  // goes just below it, above the first one's.
+  await page.locator('[data-file="note.go"]').click();
+  await page.locator('[data-place="note.go"]').waitFor();
+  assert.deepEqual(await roots(page), ['calc.go', 'Where the module is', 'note.go (your place)']);
+  await rpc('notes.put', { title: 'What is new', summary: 'One file.', author: 'An agent', stops: [{ path: 'note.go', line: 4, body: 'It calls the first.' }] });
   await page.waitForFunction(() => document.querySelectorAll('[data-inquiry]').length === 2);
-  await page.getByRole('button', { name: 'What is new, 2 stops' }).click();
-  await page.locator('[data-place="note.go"] [data-note]').waitFor();
-  assert.equal(new URL(page.url()).searchParams.get('file'), 'note.go');
+  await page.locator('[data-root="calc.go"] [data-file-head]').click();
+  await page.locator('[data-place="calc.go"]').waitFor();
+  await page.getByRole('button', { name: 'What is new, 1 stop' }).click();
   await focusOn(page, 'What is new');
-  assert.deepEqual(await trips(page).then((t) => t.filter(([name]) => name === 'calc.go:3')), [['calc.go:3', 'from note.go:4']]);
+  assert.deepEqual(await roots(page), ['calc.go', 'What is new (your place)', 'Where the module is', 'note.go']);
+  assert.equal(new URL(page.url()).searchParams.get('file'), 'calc.go');
+
+  // Reloaded, it is still your place, and the canvas is as it was.
+  await page.locator('[data-pane]').filter({ hasText: 'note.go:4' }).first().waitFor();
+  await page.waitForTimeout(600);
+  await page.reload();
+  await page.locator('[data-opening]').first().waitFor();
+  assert.deepEqual(await roots(page), ['calc.go', 'What is new (your place)', 'Where the module is', 'note.go']);
+
+  // Close side trips, on a line of inquiry's tree, closes it whole: your place goes back to the file.
+  await page.getByRole('button', { name: 'Close side trips' }).click();
+  await page.locator('[data-place="calc.go"]').waitFor();
+  assert.deepEqual(await roots(page), ['calc.go (your place)', 'Where the module is', 'note.go']);
+  assert.equal(new URL(page.url()).searchParams.get('tree'), null);
   await page.close();
 });
 
