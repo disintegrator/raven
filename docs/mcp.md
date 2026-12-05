@@ -87,7 +87,9 @@ that show it, each with a note.
    declarations with their lines; then it reads the code.
 3. It calls `add_inquiry` with a title (your question), a summary (the answer), and the stops in the
    order to read them. A stop is a file and its lines, with a note; with no line, the note is about
-   the file as a whole. A file the change did not touch can be a stop.
+   the file as a whole. A file the change did not touch can be a stop. When the stops are steps to
+   follow in order, it sets `numbered`, and each note shows its number ("2 / 5") so you keep your
+   place.
 4. The page says that a line of inquiry was written, and lists it at the top of the outline. Click
    it to walk it: its stops open as a line of panes, each with its note under the lines it is about.
    **Next stop** and **Previous stop** on a note lead along.

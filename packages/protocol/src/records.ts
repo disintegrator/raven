@@ -130,6 +130,11 @@ export const Inquiry = z.object({
   title: z.string(),
   /** About the change as a whole: what the stops add up to. */
   summary: z.string().optional(),
+  /**
+   * The stops are steps, to be read one after another: each note shows its number. Set by whoever
+   * writes the whole line of inquiry, as an agent does; a reviewer's own notes go without.
+   */
+  numbered: z.boolean().optional(),
   /** Who wrote it: "An agent", or a name. */
   author: z.string(),
   at: z.string(),

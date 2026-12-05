@@ -113,6 +113,8 @@ test('what an agent writes out shows in the review as it arrives, under the line
   );
   // It is set as text: what an agent wrote never reaches the page as markup.
   assert.equal(await note.getByText('explained', { exact: true }).count(), 1);
+  // Not written as steps: no number beside it.
+  assert.equal(await note.locator('[data-note-step]').count(), 0);
 
   // Walked (walk.test.ts follows the panes it lays out): the outline says what it adds up to, in the agent's name, and lists the stops.
   await page.locator('[data-inquiry]').click();
@@ -135,6 +137,11 @@ test('what an agent writes out shows in the review as it arrives, under the line
   assert.equal(await page.locator('[data-place] [data-note]').evaluate((e) => (e.previousElementSibling as HTMLElement).dataset.n), '15', 'under the last of its lines');
   // It explains, and is no part of the review's answer: there is still no comment to send.
   assert.equal(await unsent(page), '0');
+
+  // Written as steps, each note has its number beside it: this one is the first of two.
+  await rpc('notes.put', { ...INQUIRY, numbered: true, stops: [{ path: 'calc.go', line: 14, body: 'First.' }, { path: 'calc.go', line: 102, body: 'Second.' }] });
+  await page.waitForFunction(() => document.querySelectorAll('[data-place] [data-note-step]').length === 2);
+  assert.deepEqual(await page.locator('[data-place] [data-note-step]').evaluateAll((els) => els.map((e) => [(e as HTMLElement).dataset.noteStep, e.textContent])), [['1', '1/ 2'], ['2', '2/ 2']]);
 });
 
 test('the reviewer writes notes of their own, signed with their name, and takes notes away', { skip }, async () => {

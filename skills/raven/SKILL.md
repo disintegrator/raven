@@ -114,11 +114,18 @@ stop, with the code in front of them. This needs the tools.
 4. Call `add_inquiry`: a `title` that is the user's question, a `summary` that answers it, and the
    `stops` in the order to read them: where it starts, then what that calls or changes. A stop is a
    file and its lines with a `note`; with no line, the note is about the file as a whole. A file
-   the change did not touch can be a stop too.
+   the change did not touch can be a stop too. Set `numbered: true` when the stops are steps to
+   follow in order, as a flow through the code nearly always is (a request from where it arrives to
+   where it is answered, a value from where it is made to where it is used): each note then shows
+   its number, "2 / 5", so the user keeps their place as they walk it. Leave it out only for stops
+   that stand apart and can be read in any order, such as "the places that touch the cache".
 5. Tell the user it is there, under "Lines of inquiry" in the review's outline.
 
 Keep a note to what the lines in front of the reader show and why it matters to the question; put
-names from the code in backticks. Five good stops beat fifteen. A stop whose file or lines are not
+names from the code in backticks. Most stops are lines: a note under the code it is about is the
+one the reader can check against what is in front of them. A note about a whole file stands above
+its diff; it suits what no lines show alone, such as what a file's change adds up to, and goes
+beside notes on lines, not in place of them. Five good stops beat fifteen. A stop whose file or lines are not
 there is refused, and the result says which: fix it and call again. Writing one of the same title
 again replaces it, so you can put it right.
 

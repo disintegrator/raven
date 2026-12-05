@@ -96,7 +96,7 @@ const styles = stylex.create({
     textDecorationLine: 'none',
     textAlign: 'start',
     backgroundColor: { default: 'transparent', ':hover': color.surface2 },
-    boxShadow: `inset 2px 0 0 ${color.note}`,
+    boxShadow: `inset 2px 0 0 ${color.note}, inset 8px 0 10px -8px ${color.noteGlow}`,
     outlineOffset: -2,
   },
   open: { backgroundColor: color.surface2 },

@@ -769,13 +769,13 @@ export class ReviewEngine {
    * the repository as it stands, and the first that names a file or lines that are not there is
    * refused by name, so whoever wrote it can put it right.
    */
-  async putInquiry(changeSetId: string, input: { title: string; summary?: string | undefined; author?: string | undefined; stops: Array<{ path: string; line?: number | undefined; endLine?: number | undefined; body: string }> }): Promise<Inquiry> {
+  async putInquiry(changeSetId: string, input: { title: string; summary?: string | undefined; numbered?: boolean | undefined; author?: string | undefined; stops: Array<{ path: string; line?: number | undefined; endLine?: number | undefined; body: string }> }): Promise<Inquiry> {
     const set = this.get(changeSetId);
     const stops: NoteStop[] = [];
     for (const [i, s] of input.stops.entries()) stops.push(await this.noteStop(set, s, `Stop ${i + 1}`));
     const title = input.title.trim();
     const summary = input.summary?.trim();
-    const inquiry: Inquiry = { id: randomUUID().slice(0, 8), title, ...(summary ? { summary } : {}), author: input.author?.trim() || (await this.me(set.repo)) || 'Somebody', at: new Date().toISOString(), stops };
+    const inquiry: Inquiry = { id: randomUUID().slice(0, 8), title, ...(summary ? { summary } : {}), ...(input.numbered ? { numbered: true } : {}), author: input.author?.trim() || (await this.me(set.repo)) || 'Somebody', at: new Date().toISOString(), stops };
     await set.store.changeInquiries((all) => {
       const at = all.findIndex((q) => q.title === title);
       // Written again, it keeps its place and its name among the others.

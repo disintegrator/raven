@@ -514,7 +514,7 @@ test('add_inquiry writes an explanation into an open review, checked against the
   const { opened } = await open(client, { base: 'base' });
   const at = pageAt(opened.link);
   const change = String((await call(at, '/api/open', { scope: 'all' })).json.id);
-  const kept = async () => ((await call(at, '/api/rpc/notes.get', { changeSetId: change })).json as { inquiries: Array<{ id: string; title: string; summary?: string; author: string; stops: Array<{ id: string; path: string; line?: number; endLine?: number; body: string; quote?: string; stale?: boolean }> }> }).inquiries;
+  const kept = async () => ((await call(at, '/api/rpc/notes.get', { changeSetId: change })).json as { inquiries: Array<{ id: string; title: string; summary?: string; numbered?: boolean; author: string; stops: Array<{ id: string; path: string; line?: number; endLine?: number; body: string; quote?: string; stale?: boolean }> }> }).inquiries;
   const add = (args: Record<string, unknown>) => client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, ...args } });
 
   const tool = (await client.listTools()).tools.find((t) => t.name === 'add_inquiry')!;
@@ -542,7 +542,7 @@ test('add_inquiry writes an explanation into an open review, checked against the
   assert.deepEqual([said.title, said.stops, said.link], ['How Two counts', 3, opened.link]);
   assert.match(said.message, /^"How Two counts" is in the review of "feature" as a line of inquiry with 3 stops\. Tell the user it is there to walk, .* there is no answer to wait for\.$/);
   const [q] = await kept();
-  assert.deepEqual([q!.id, q!.title, q!.summary, q!.author], [said.inquiry_id, 'How Two counts', 'It calls `One` twice.', 'An agent']);
+  assert.deepEqual([q!.id, q!.title, q!.summary, q!.author, q!.numbered], [said.inquiry_id, 'How Two counts', 'It calls `One` twice.', 'An agent', undefined]);
   assert.deepEqual(q!.stops.map((s) => [s.path, s.line, s.endLine, s.body, s.quote, s.stale]), [
     ['a.go', 5, undefined, '`Two` adds `One` to itself.', 'func Two() int { return One() + One() }', undefined],
     ['a.go', undefined, undefined, 'The whole package is this file.', undefined, undefined],
@@ -552,7 +552,10 @@ test('add_inquiry writes an explanation into an open review, checked against the
   assert.deepEqual([await state(at), ((await call(at, '/api/rpc/review.get', { changeSetId: change })).json as { comments: unknown[] }).comments], [{ waiting: false, who: 'A command' }, []]);
 
   // Written again under the same title, it is replaced, and keeps its name; another title is another one.
-  await add({ title: 'How Two counts', stops: [{ path: 'a.go', line: 3, note: 'It starts at `One`.' }] });
+  // Written as steps, each note shows its number.
+  assert.match(String((tool.inputSchema.properties as Record<string, { description?: string }>)['numbered']?.description), /^True when the stops are steps to follow in order/);
+  await add({ title: 'How Two counts', numbered: true, stops: [{ path: 'a.go', line: 3, note: 'It starts at `One`.' }] });
+  assert.equal((await kept())[0]!.numbered, true);
   await add({ title: 'Where the module is named', stops: [{ path: 'go.mod', note: 'Here.' }] });
   assert.deepEqual((await kept()).map((x) => [x.id, x.title, x.stops.length]), [[said.inquiry_id, 'How Two counts', 1], [(await kept())[1]!.id, 'Where the module is named', 1]]);
 

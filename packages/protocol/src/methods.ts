@@ -59,6 +59,8 @@ export const methods = {
   'notes.put': {
     input: z.object({
       changeSetId: z.string(), title: z.string().min(1).max(200), summary: z.string().max(4000).optional(), author: z.string().max(80).optional(),
+      /** Each note shows its number: the stops are steps to read in order. */
+      numbered: z.boolean().optional(),
       stops: z.array(z.object({
         path: z.string().min(1), line: z.number().int().positive().optional(), endLine: z.number().int().positive().optional(), body: z.string().min(1).max(4000),
       })).min(1).max(40),

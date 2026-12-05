@@ -31,6 +31,8 @@ export interface Described {
 export interface InquiryInput {
   title: string;
   summary?: string;
+  /** Each note shows its number: the stops are steps to read in order. */
+  numbered?: boolean;
   author?: string;
   stops: Array<{ path: string; line?: number; endLine?: number; body: string }>;
 }

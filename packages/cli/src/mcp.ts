@@ -86,7 +86,7 @@ const instructions = (asTasks: boolean) => [
   '1. Call open_review for the checkout. Give the user the link it returns.',
   `2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${asTasks ? ' On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again.' : ''}`,
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
-  'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a few sentences and the places in the code that show it, each with a note. They walk it in the review. It asks nothing of them: do not wait for an answer to it.',
+  'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a few sentences and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it.',
   // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
   `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
 ].join('\n');
@@ -148,6 +148,7 @@ const InquiryInput = z.object({
   review_id: z.string().describe('The review_id that open_review returned.'),
   title: z.string().min(1).max(200).describe('The question this answers, as the user would ask it: "How a certificate is renewed". Writing one of the same title again replaces it.'),
   summary: z.string().max(4000).optional().describe('The answer in a few sentences: what the stops add up to. Shown above them.'),
+  numbered: z.boolean().optional().describe('True when the stops are steps to follow in order, as a flow through the code nearly always is: each note then shows its number ("2 / 5") in large type, so the user keeps their place as they walk it. Leave it out only when the stops are separate places that can be read in any order.'),
   stops: z.array(z.object({
     path: z.string().describe('A file, from the repository\'s root. Any file as it stands in the checkout, changed or not.'),
     line: z.number().int().positive().optional().describe('The first line the note is about. Leave it out for a note about the file as a whole.'),
@@ -368,10 +369,10 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     }
   };
 
-  const addInquiry = async ({ review_id: id, title, summary, stops }: z.infer<typeof InquiryInput>): Promise<ToolResult> => {
+  const addInquiry = async ({ review_id: id, title, summary, numbered, stops }: z.infer<typeof InquiryInput>): Promise<ToolResult> => {
     try {
       const said = await inquire(id, {
-        title, ...(summary ? { summary } : {}), author: WHO,
+        title, ...(summary ? { summary } : {}), ...(numbered ? { numbered } : {}), author: WHO,
         stops: stops.map((s) => ({ path: s.path, ...(s.line !== undefined ? { line: s.line } : {}), ...(s.end_line !== undefined ? { endLine: s.end_line } : {}), body: s.note })),
       }, env);
       const link = said.tailnet ?? said.url;
@@ -423,7 +424,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     description: [
       'Writes an explanation into a review that open_review opened, for the user to walk there: a question, its answer in a few sentences, and the places in the code that show it, each with a note. Use it when the user asks how something works in a change, or to guide them through your own work before they review it.',
       'Read the code first, and give real paths and line numbers of the checkout as it stands: a stop whose file or lines are not there is refused, and the result says which.',
-      'A stop with no line is a note about that file as a whole. Stops are read in the order given. Writing one of the same title again replaces it.',
+      'A stop with no line is a note about that file as a whole. Stops are read in the order given; set numbered when they are steps that build on each other, so each note shows its number. Writing one of the same title again replaces it.',
       'This explains; it is not a review comment and asks nothing of the user. Do not wait for an answer to it.',
     ].join(' '),
     inputSchema: InquiryInput,

@@ -98,7 +98,7 @@ places that show it. One document, written whole each time it changes.
 {
   "format": "raven.notes", "version": 1,
   "inquiries": [{
-    "id": "3f9a12c0", "title": "How a certificate is renewed", "summary": "…", "author": "An agent", "at": "…",
+    "id": "3f9a12c0", "title": "How a certificate is renewed", "summary": "…", "numbered": true, "author": "An agent", "at": "…",
     "stops": [
       { "id": "a1b2c3d4", "path": "cert.go", "line": 188, "endLine": 201, "body": "…", "quote": "…" },
       { "id": "e5f6a7b8", "path": "cert.go", "body": "…", "author": "Ada" }
@@ -111,6 +111,9 @@ places that show it. One document, written whole each time it changes.
   whole when it has no `line`. Any file of the repository, changed or not.
 - `quote` is what the lines said when the note was written. When they no longer say that, the note
   is given out as `stale`: it is kept, and says that the code has changed since.
+- `numbered` says the stops are steps to read in order: each note then shows its number beside it.
+  Left out, the notes show none, as with a reviewer's own. It needs no new version: a reader that
+  does not know it shows the notes as before.
 - `author` on an inquiry is who began it; on a stop, who wrote that note when it was somebody else.
 - Notes are apart from the review log on purpose. The log is what the reviewer did, and its
   comments are what an agent is sent. A note explains, and is never sent.

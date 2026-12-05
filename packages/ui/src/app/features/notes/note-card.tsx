@@ -1,6 +1,8 @@
 // A note, where it is drawn: under the last of the lines it is about, or above the code of a file
 // when it is about the whole file. Its line of inquiry and which stop of it this is, who wrote it,
-// whether the code has changed since, its words, and the way to the stops either side of it.
+// whether the code has changed since, its words, and the way to the stops either side of it. On a
+// line of inquiry written as steps (`numbered`), its number stands beside it, large, so that whoever
+// walks it keeps their place.
 //
 // A note is plain text with `code` in backticks, set as text (decision 0014, point 13): what an
 // agent wrote never reaches the page as markup.
@@ -31,40 +33,49 @@ export function NoteCard({ note, place, style }: NoteCardProps) {
   const { inquiry, stop, index } = note;
   const heading = noteHeading(note);
   const many = inquiry.stops.length > 1;
+  const numbered = inquiry.numbered === true;
   return (
-    <div data-note={stop.id} data-stale={stop.stale ? '' : undefined} {...stylex.props(styles.note, places[place], style)}>
-      <div {...stylex.props(styles.head)}>
-        <Tag tone="note">explained</Tag>
-        <span title={inquiry.title} data-note-heading="" {...stylex.props(styles.heading)}>
-          {heading}
-        </span>
-        <span {...stylex.props(styles.grow)} />
-        <span data-note-author="" {...stylex.props(styles.muted)}>
-          {noteAuthor(note)}
-        </span>
-        {/* A copy of a review shows the notes it came with: nobody can take them away there. */}
-        {client.shared ? null : (
-          <Button look="link" title="Remove this note" aria-label={`Remove this note: ${heading}`} onClick={() => remove.mutateAsync({ inquiry: inquiry.id, stop: stop.id })}>
-            Remove
-          </Button>
-        )}
-      </div>
-      {stop.stale ? <div {...stylex.props(styles.stale)}>{staleInWords(stop)}</div> : null}
-      <Prose text={stop.body} style={stop.stale ? styles.staleBody : undefined} />
-      {many ? (
-        <div {...stylex.props(styles.foot)}>
-          {index > 0 ? (
-            <Button look="link" aria-label={`Previous stop, ${index} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index - 1)}>
-              Previous stop
-            </Button>
-          ) : null}
-          {index < inquiry.stops.length - 1 ? (
-            <Button look="link" aria-label={`Next stop, ${index + 2} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index + 1)}>
-              Next stop
-            </Button>
-          ) : null}
+    <div data-note={stop.id} data-stale={stop.stale ? '' : undefined} {...stylex.props(styles.note, numbered && styles.numbered, places[place], style)}>
+      {numbered ? (
+        <div data-note-step={index + 1} aria-hidden="true" {...stylex.props(styles.step)}>
+          <span {...stylex.props(styles.stepNumber)}>{index + 1}</span>
+          <span {...stylex.props(styles.stepOf)}>/ {inquiry.stops.length}</span>
         </div>
       ) : null}
+      <div {...stylex.props(styles.main)}>
+        <div {...stylex.props(styles.head)}>
+          <Tag tone="note">explained</Tag>
+          <span {...stylex.props(styles.grow)} />
+          <span data-note-author="" {...stylex.props(styles.muted)}>
+            {noteAuthor(note)}
+          </span>
+          {/* A copy of a review shows the notes it came with: nobody can take them away there. */}
+          {client.shared ? null : (
+            <Button look="link" title="Remove this note" aria-label={`Remove this note: ${heading}`} onClick={() => remove.mutateAsync({ inquiry: inquiry.id, stop: stop.id })}>
+              Remove
+            </Button>
+          )}
+        </div>
+        <div data-note-heading="" {...stylex.props(styles.heading)}>
+          {heading}
+        </div>
+        {stop.stale ? <div {...stylex.props(styles.stale)}>{staleInWords(stop)}</div> : null}
+        <Prose text={stop.body} style={stop.stale ? styles.staleBody : undefined} />
+        {many ? (
+          <div {...stylex.props(styles.foot)}>
+            {index > 0 ? (
+              <Button look="link" aria-label={`Previous stop, ${index} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index - 1)}>
+                Previous stop
+              </Button>
+            ) : null}
+            {index < inquiry.stops.length - 1 ? (
+              <Button look="link" aria-label={`Next stop, ${index + 2} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index + 1)}>
+                Next stop
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -92,34 +103,64 @@ export function Prose({ text, style }: { text: string; style?: StyleXStyles }) {
 
 const styles = stylex.create({
   note: {
-    paddingBlock: 7,
-    paddingInline: 10,
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    columnGap: 11,
+    paddingBlock: 8,
+    paddingInline: 11,
+    color: color.text,
     backgroundColor: `color-mix(in srgb, ${color.note} 9%, ${color.surface0})`,
-    boxShadow: `inset 3px 0 0 ${color.note}`,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: `color-mix(in srgb, ${color.note} 55%, transparent)`,
+    borderLeftWidth: 3,
+    borderLeftColor: color.note,
+    boxShadow: `0 0 18px -4px ${color.noteGlow}, inset 0 0 14px -8px ${color.noteGlow}`,
     fontFamily: font.ui,
     fontSize: 13,
     lineHeight: 1.5,
     whiteSpace: 'normal',
   },
+  numbered: { gridTemplateColumns: 'auto minmax(0, 1fr)' },
+  main: { minWidth: 0 },
+  step: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    alignSelf: 'start',
+    minWidth: 38,
+    paddingBlock: '3px 4px',
+    paddingInline: 6,
+    color: color.step,
+    backgroundColor: `color-mix(in srgb, ${color.step} 9%, ${color.surface0})`,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: color.step,
+    boxShadow: `0 0 12px -2px ${color.stepGlow}, inset 0 0 10px -4px ${color.stepGlow}`,
+    fontFamily: font.mono,
+    lineHeight: 1,
+    fontVariantNumeric: 'tabular-nums',
+  },
+  stepNumber: { fontSize: 22, fontWeight: 700, textShadow: `0 0 8px ${color.stepGlow}` },
+  stepOf: { marginTop: 3, fontSize: 10, opacity: 0.8 },
   head: {
     display: 'flex',
-    alignItems: 'center',
+    alignItems: 'baseline',
     gap: 8,
     marginBottom: 3,
     color: color.textMuted,
     fontSize: 12,
-    whiteSpace: 'nowrap',
   },
+  // Whole, however long: a line of its own, under who wrote it, wrapping as it must.
   heading: {
-    flexGrow: 0,
-    flexShrink: 1,
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
+    marginBottom: 3,
+    overflowWrap: 'anywhere',
+    fontSize: 12.5,
+    color: color.note,
     fontWeight: 600,
   },
   grow: { flexGrow: 1 },
-  muted: { flexShrink: 0, color: color.textMuted },
+  muted: { flexShrink: 0, color: color.textMuted, whiteSpace: 'nowrap' },
   stale: { marginBottom: 3, color: color.warn, fontSize: 12 },
   staleBody: { opacity: 0.75 },
   next: { marginTop: 6 },
