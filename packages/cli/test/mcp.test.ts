@@ -554,9 +554,9 @@ test('add_inquiry writes an explanation into an open review, checked against the
   // Written again under the same title, it is replaced, and keeps its name; another title is another one.
   // Written as steps, each note shows its number.
   assert.match(String((tool.inputSchema.properties as Record<string, { description?: string }>)['numbered']?.description), /^True when the stops are steps to follow in order/);
-  await add({ title: 'How Two counts', numbered: true, stops: [{ path: 'a.go', line: 3, note: 'It starts at `One`.' }] });
+  await add({ title: 'How Two counts', summary: 'In steps.', numbered: true, stops: [{ path: 'a.go', line: 3, note: 'It starts at `One`.' }] });
   assert.equal((await kept())[0]!.numbered, true);
-  await add({ title: 'Where the module is named', stops: [{ path: 'go.mod', note: 'Here.' }] });
+  await add({ title: 'Where the module is named', summary: 'In `go.mod`.', stops: [{ path: 'go.mod', note: 'Here.' }] });
   assert.deepEqual((await kept()).map((x) => [x.id, x.title, x.stops.length]), [[said.inquiry_id, 'How Two counts', 1], [(await kept())[1]!.id, 'Where the module is named', 1]]);
 
   // A stop that is not there is refused by name, and nothing is kept of that call.
@@ -566,11 +566,16 @@ test('add_inquiry writes an explanation into an open review, checked against the
     [[{ path: 'a.go', end_line: 4, note: 'x' }], 'Stop 1 (a.go): endLine needs a line, and comes after it.'],
     [[{ path: '../outside', note: 'x' }], 'Stop 1 (../outside): there is no such file in the repository as it stands. Paths are from the repository\'s root.'],
   ] as const) {
-    const refused = await add({ title: 'Refused', stops });
+    const refused = await add({ title: 'Refused', summary: 'x', stops });
     assert.deepEqual([refused.isError, textOf(refused)], [true, why]);
   }
   assert.equal((await kept()).length, 2);
-  const none = await client.callTool({ name: 'add_inquiry', arguments: { review_id: 'never-opened', title: 'x', stops: [{ path: 'a.go', note: 'x' }] } });
+  // It opens with its summary, in a panel of its own: one without is refused.
+  const bare = await add({ title: 'Bare', stops: [{ path: 'a.go', note: 'x' }] });
+  assert.deepEqual([bare.isError, /summary/.test(textOf(bare))], [true, true]);
+  assert.match(String((tool.inputSchema.properties as Record<string, { description?: string }>)['summary']?.description), /^The answer to the question, in Markdown/);
+  assert.deepEqual((tool.inputSchema as { required?: string[] }).required?.includes('summary'), true);
+  const none = await client.callTool({ name: 'add_inquiry', arguments: { review_id: 'never-opened', title: 'x', summary: 'x', stops: [{ path: 'a.go', note: 'x' }] } });
   assert.deepEqual([none.isError, textOf(none)], [true, GONE]);
 
   // The reviewer's own note, through the page: on the agent's line of inquiry, under their own name. Git knows none here, so it is "The reviewer".
@@ -609,7 +614,7 @@ test('focus_review folds mechanical lines away, each checked, and configure_revi
   assert.deepEqual([kept.author, kept.folds.map((f) => [f.side, f.line, f.why, f.quote])], ['An agent', [['new', 4, 'a blank line', ''], ['old', 3, 'the value `One` returns', 'func One() int { return 1 }'], ['new', 3, 'the value `One` returns', 'func One() int { return 20 }']]]);
 
   // Each fold is checked, and the first that is wrong is refused by name; nothing of that call is kept.
-  await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'Why Two', stops: [{ path: 'a.go', line: 5, note: 'It doubles `One`.' }] } });
+  await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'Why Two', summary: 'Doubling.', stops: [{ path: 'a.go', line: 5, note: 'It doubles `One`.' }] } });
   for (const [folds, why] of [
     [[{ path: 'a.go', line: 1, why: 'x' }], 'Fold 1 (a.go new 1): line 1 is not a line the change adds. A fold takes changed lines only: describe_review lists them.'],
     [[{ path: 'a.go', line: 5, why: 'x' }], 'Fold 1 (a.go new 5): there is a note on line 5. A place with a note is something to read: it is not folded.'],
@@ -620,7 +625,7 @@ test('focus_review folds mechanical lines away, each checked, and configure_revi
     assert.deepEqual([refused.isError, textOf(refused)], [true, why]);
   }
   // Every changed line of a file is never folded: a whole file is left out by a rule, which is the reviewer's.
-  await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'Why Two', stops: [{ path: 'go.mod', note: 'Elsewhere.' }] } });
+  await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'Why Two', summary: 'Doubling.', stops: [{ path: 'go.mod', note: 'Elsewhere.' }] } });
   const all = await fold([{ path: 'a.go', line: 3, end_line: 5, why: 'x' }, { path: 'a.go', side: 'old', line: 3, why: 'x' }]);
   assert.deepEqual([all.isError, textOf(all)], [true, 'Folds on a.go take every line it changes. A whole file is left out by a rule the reviewer sets, not by a fold: leave its telling lines unfolded.']);
   assert.equal((await focus()).folds.length, 3);

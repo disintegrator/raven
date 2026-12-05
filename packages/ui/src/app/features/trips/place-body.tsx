@@ -46,9 +46,11 @@ function InChange({ target }: { target: Place }) {
   if (view.error) return <Failed error={view.error} live={!client.shared} />;
   if (!view.data) return <Notice>Looking it up…</Notice>;
   return (
-    <Section>
+    <Section flush>
       <FileBlock file={file} view={view.data} whole={false} unit={undefined} hit={undefined} onUnfold={ignore} commentable={false} around={target.line} />
-      <MoveButton path={target.path} line={target.line} />
+      <div {...stylex.props(styles.move)}>
+        <MoveButton path={target.path} line={target.line} />
+      </div>
     </Section>
   );
 }
@@ -85,6 +87,7 @@ function Failed({ error, live }: { error: unknown; live: boolean }) {
 
 const styles = stylex.create({
   about: { paddingBlock: '12px 2px', paddingInline: 14 },
+  move: { paddingInline: 14 },
   where: {
     display: 'flex',
     flexWrap: 'wrap',

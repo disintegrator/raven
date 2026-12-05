@@ -27,6 +27,8 @@ export interface PaneFrameProps {
   focused: boolean;
   /** Your place: the file that is open. */
   current?: boolean;
+  /** A line of inquiry's panel: bordered in the notes' colour, to stand out from the code. */
+  note?: boolean;
   head: ReactNode;
   children: ReactNode;
   /** The map's scale, while the map is shown. */
@@ -35,7 +37,7 @@ export interface PaneFrameProps {
   height: number;
 }
 
-export function PaneFrame({ id, tree, name, label, focused, current, head, children, map, height }: PaneFrameProps) {
+export function PaneFrame({ id, tree, name, label, focused, current, note, head, children, map, height }: PaneFrameProps) {
   const trip = id !== 'home';
   return (
     <section
@@ -45,9 +47,9 @@ export function PaneFrame({ id, tree, name, label, focused, current, head, child
       {...(trip ? {} : { 'data-root': tree })}
       {...(current ? { 'data-place': tree } : {})}
       data-focus={focused ? '' : undefined}
-      {...stylex.props(styles.pane, styles.tall(height), trip && styles.trip, map !== undefined && focused && styles.mapFocus(2 / map))}
+      {...stylex.props(styles.pane, styles.tall(height), trip && styles.trip, note && styles.note, map !== undefined && focused && styles.mapFocus(2 / map))}
     >
-      <header {...stylex.props(styles.head, focused && styles.focused)}>{head}</header>
+      <header {...stylex.props(styles.head, focused && (note ? styles.focusedNote : styles.focused))}>{head}</header>
       {children}
       {map !== undefined ? <MapCard id={id} tree={tree} label={label} scale={map} /> : null}
     </section>
@@ -105,6 +107,7 @@ const styles = stylex.create({
   },
   tall: (height: number) => ({ height }),
   trip: { backgroundColor: color.surface0 },
+  note: { borderColor: color.note },
   mapFocus: (width: number) => ({ outlineWidth: width, outlineStyle: 'solid', outlineColor: color.accentText }),
   head: {
     display: 'flex',
@@ -121,6 +124,7 @@ const styles = stylex.create({
     backgroundColor: color.surface0,
   },
   focused: { boxShadow: `inset 0 2px 0 ${color.accentText}` },
+  focusedNote: { boxShadow: `inset 0 2px 0 ${color.note}` },
   card: {
     position: 'absolute',
     inset: 0,

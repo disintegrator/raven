@@ -50,6 +50,12 @@ export const PaneTarget = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('history'), path: z.string(), start: z.number().int(), end: z.number().int(), name: z.string() }),
   /** One commit: its message, author, pull request and files. */
   z.object({ kind: z.literal('commit'), sha: z.string(), label: z.string().optional() }),
+  /**
+   * A line of inquiry's opening panel: its question, who began it, its summary in Markdown, and its
+   * stops. Found by the inquiry's id, which stays when it is written again; the title is what the
+   * pane is called when the inquiry is gone. New in version 2 of the canvas.
+   */
+  z.object({ kind: z.literal('inquiry'), id: z.string(), title: z.string() }),
 ]);
 export type PaneTarget = z.infer<typeof PaneTarget>;
 
@@ -81,10 +87,11 @@ export const CanvasPane = z.object({
 export type CanvasPane = z.infer<typeof CanvasPane>;
 
 export const CANVAS_FORMAT = 'raven.canvas';
-export const CANVAS_VERSION = 1;
+/** Version 2 adds a pane on a line of inquiry. A version 1 canvas is read as it is, and saved as version 2. */
+export const CANVAS_VERSION = 2;
 export const Canvas = z.object({
   format: z.literal(CANVAS_FORMAT),
-  version: z.literal(CANVAS_VERSION),
+  version: z.union([z.literal(1), z.literal(CANVAS_VERSION)]),
   /** Files listed as an outline of the change, or as files in their folders. */
   mode: z.enum(['outline', 'files']),
   /** The file that is "your place": one of the roots. */
@@ -128,7 +135,10 @@ export type NoteStop = z.infer<typeof NoteStop>;
 export const Inquiry = z.object({
   id: z.string(),
   title: z.string(),
-  /** About the change as a whole: what the stops add up to. */
+  /**
+   * About the change as a whole: what the stops add up to, in Markdown. It opens the line of
+   * inquiry, in a panel of its own before the stops. A reviewer's own notes have none.
+   */
   summary: z.string().optional(),
   /**
    * The stops are steps, to be read one after another: each note shows its number. Set by whoever

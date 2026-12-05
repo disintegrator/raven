@@ -51,6 +51,7 @@ function sameTarget(a: PaneTarget, b: PaneTarget): boolean {
   if (a.kind === 'place' && b.kind === 'place') return a.path === b.path && a.line === b.line;
   if (a.kind === 'history' && b.kind === 'history') return a.path === b.path && a.start === b.start && a.end === b.end;
   if (a.kind === 'commit' && b.kind === 'commit') return a.sha === b.sha;
+  if (a.kind === 'inquiry' && b.kind === 'inquiry') return a.id === b.id;
   return false;
 }
 
@@ -60,6 +61,7 @@ export function label(target: PaneTarget): string {
     case 'place': return target.label ?? `${target.path.slice(target.path.lastIndexOf('/') + 1)}:${target.line}`;
     case 'history': return `${target.name} history`;
     case 'commit': return target.label ?? target.sha.slice(0, 10);
+    case 'inquiry': return target.title;
   }
 }
 

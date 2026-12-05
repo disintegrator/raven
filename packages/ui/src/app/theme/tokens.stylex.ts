@@ -23,11 +23,10 @@ export const color = stylex.defineVars({
   bad: '#d8847b',
   // What explains the code, as against what the reviewer says about it: neon, so that it stands
   // apart from the code, the diff and the app around it. `step` is the number of a stop on a line
-  // of inquiry; the glows are what each casts, and next to nothing on a light page.
+  // of inquiry. `noteGlow` is what a note casts, and next to nothing on a light page.
   note: '#ff7a1a',
   noteGlow: 'rgba(255,122,26,.45)',
   step: '#2ef2ff',
-  stepGlow: 'rgba(46,242,255,.55)',
   added: '#4ade80',
   removed: '#ef4444',
   addedBackground: 'rgba(74,222,128,.09)',

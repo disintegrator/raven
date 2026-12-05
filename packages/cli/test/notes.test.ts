@@ -116,18 +116,20 @@ test('what an agent writes out shows in the review as it arrives, under the line
   // Not written as steps: no number beside it.
   assert.equal(await note.locator('[data-note-step]').count(), 0);
 
-  // Walked (walk.test.ts follows the panes it lays out): the outline says what it adds up to, in the agent's name, and lists the stops.
+  // Walked (walk.test.ts follows the panes it lays out): it opens with its panel, which says what it
+  // adds up to, in Markdown, in the agent's name, and lists the stops. The outline only lists it.
   await page.locator('[data-inquiry]').click();
-  const walked = page.locator('[data-walked]');
-  await walked.waitFor();
+  const opening = page.locator('[data-opening]');
+  await opening.waitFor();
   assert.equal(await page.locator('[data-inquiry]').getAttribute('aria-current'), 'true');
-  assert.equal(await walked.locator('div').first().innerText(), 'Begun by An agent. It explains; it asks nothing of anybody.');
-  assert.deepEqual(await walked.locator('[data-prose] p').evaluateAll((els) => els.map((p) => [p.textContent, [...p.querySelectorAll('code')].map((c) => c.textContent)])), [['It is counted by f100, which the change left alone.', ['f100']], ['The change is in every twelfth.', []]]);
-  assert.deepEqual(await walked.locator('ol li').allTextContents(), ['calc.go:102', 'note.go', 'go.mod:1']);
+  assert.equal(await outline(page).locator('[data-walked], [data-summary], [data-stop]').count(), 0);
+  assert.equal(await opening.getByText('Begun by An agent. It explains; it asks nothing of anybody.').count(), 1);
+  assert.deepEqual(await opening.locator('[data-summary] p').evaluateAll((els) => els.map((p) => [p.textContent, [...p.querySelectorAll('code')].map((c) => c.textContent)])), [['It is counted by f100, which the change left alone.', ['f100']], ['The change is in every twelfth.', []]]);
+  assert.deepEqual(await opening.locator('[data-stop]').allTextContents(), ['calc.go, line 102', 'note.go', 'go.mod, line 1']);
   assert.equal(new URL(page.url()).searchParams.get('inquiry'), (await rpc<{ inquiries: Array<{ id: string }> }>('notes.get')).inquiries[0]!.id, 'the one walked is in the address');
 
-  // The note leads on to the next stop: walk.test.ts walks them, as a line of panes.
-  assert.deepEqual(await note.getByRole('button').allTextContents(), ['Remove', 'Next stop']);
+  // The note leads on to the next stop, and back to the panel: walk.test.ts walks them, as a line of panes.
+  assert.deepEqual(await note.getByRole('button').allTextContents(), ['Remove', 'Back to the start', 'Next stop']);
 
   // Written again by the agent, it is replaced where it stands: one stop now.
   await rpc('notes.put', { ...INQUIRY, stops: [{ path: 'calc.go', line: 14, endLine: 15, body: 'The first of the twelfths.' }] });
@@ -169,7 +171,7 @@ test('the reviewer writes notes of their own, signed with their name, and takes 
   await write(14, 'A thousand `f012`s.');
   await notesCount(page, 1);
   assert.deepEqual(await notes(page), [['Notes, 1 of 1: line 14', me, 'A thousand f012s.']]);
-  assert.equal(await page.locator('[data-walked] div').first().innerText(), `Begun by ${me}. It explains; it asks nothing of anybody.`);
+  assert.equal(await page.locator('[data-inquiry][aria-current="true"]').innerText(), 'Notes\n1 stop');
   // It is kept as a note, not as a comment: nothing is waiting to be sent, and the page does not tell itself what it wrote.
   assert.deepEqual([await unsent(page), (await rpc<{ comments: unknown[] }>('review.get')).comments.length], ['0', 0]);
   await page.waitForTimeout(5500);
@@ -197,6 +199,7 @@ test('the reviewer writes notes of their own, signed with their name, and takes 
   // One note is taken away, then a whole line of inquiry; the last note of one takes it along.
   await page.getByRole('button', { name: 'Remove this note: How the hundredth is counted, 4 of 4: line 26' }).click();
   await notesCount(page, 2);
+  await page.getByRole('button', { name: 'How the hundredth is counted, 3 stops' }).click();
   await page.getByRole('button', { name: 'Remove it from this review' }).click();
   await page.waitForFunction(() => document.querySelectorAll('[data-inquiry]').length === 1);
   await notesCount(page, 1);
@@ -208,7 +211,7 @@ test('the reviewer writes notes of their own, signed with their name, and takes 
 
 test('a note about lines that no longer read as they did says so', { skip }, async () => {
   const { page, rpc, repo } = await open();
-  await rpc('notes.put', { title: 'The first twelfth', author: 'An agent', stops: [{ path: 'calc.go', line: 14, body: 'A thousand times.' }, { path: 'calc.go', line: 3, body: 'Where it starts.' }] });
+  await rpc('notes.put', { title: 'The first twelfth', summary: 'Twelve.', author: 'An agent', stops: [{ path: 'calc.go', line: 14, body: 'A thousand times.' }, { path: 'calc.go', line: 3, body: 'Where it starts.' }] });
   await notesCount(page, 2);
   assert.equal(await page.locator('[data-note][data-stale]').count(), 0);
   // The code moves on under it; the page is opened again on the change as it now stands.
@@ -219,9 +222,10 @@ test('a note about lines that no longer read as they did says so', { skip }, asy
   assert.equal(await stale.locator('[data-note-heading]').innerText(), 'The first twelfth, 1 of 2: line 14');
   await stale.getByText('These lines have changed since this was written.').waitFor();
   assert.equal(await page.locator('[data-note]:not([data-stale])').locator('[data-note-heading]').innerText(), 'The first twelfth, 2 of 2: line 3');
-  // The outline marks it too.
+  // Its panel marks it too.
   await page.locator('[data-inquiry]').click();
-  assert.deepEqual(await page.locator('[data-walked] ol button').evaluateAll((els) => els.map((b) => [b.textContent, b.hasAttribute('data-stale')])), [['calc.go:14', true], ['calc.go:3', false]]);
+  await page.locator('[data-opening]').waitFor();
+  assert.deepEqual(await page.locator('[data-opening] [data-stop]').evaluateAll((els) => els.map((b) => [b.textContent, b.hasAttribute('data-stale')])), [['calc.go, line 14', true], ['calc.go, line 3', false]]);
 });
 
 // Notes go with a shared file (decision 0014, point 12): a reader sees them, and can write none.
@@ -241,9 +245,9 @@ test('a shared copy carries its notes, and its reader can neither write one nor 
   await page.getByRole('heading', { level: 1, name: TITLE }).waitFor();
   await notesCount(page, 1);
   assert.deepEqual(await notes(page), [['How the hundredth is counted, 1 of 3: line 102', 'An agent', 'f100 returns its own number.']]);
-  assert.deepEqual(await page.locator('[data-place] [data-note]').getByRole('button').allTextContents(), ['Next stop']);
+  assert.deepEqual(await page.locator('[data-place] [data-note]').getByRole('button').allTextContents(), ['Back to the start', 'Next stop']);
   await page.locator('[data-inquiry]').click();
-  await page.locator('[data-walked]').waitFor();
+  await page.locator('[data-opening]').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Remove it from this review' }).count(), 0);
   // Walking laid its stops out as panes (walk.test.ts), and the history of the code names its
   // commits above every run of removed lines (history.test.ts): both put away, so that the
@@ -264,7 +268,7 @@ test('a shared copy carries its notes, and its reader can neither write one nor 
   });
   const mine = [
     'button: Next stop, 2 of 3 of How the hundredth is counted',
-    'button: How the hundredth is counted, 3 stops', 'button: calc.go:102', 'button: note.go', 'button: go.mod:1',
+    'button: Back to the start of How the hundredth is counted', 'button: How the hundredth is counted, 3 stops',
     'textarea: Comment on line 14', 'button: Add comment on line 14', 'button: Cancel the comment on line 14',
   ];
   assert.deepEqual(controls.filter((c) => mine.includes(c)).sort(), [...mine].sort());

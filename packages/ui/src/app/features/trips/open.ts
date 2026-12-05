@@ -34,6 +34,8 @@ export function useCheckTrip(): (id: string, target: PaneTarget) => void {
   const read = (t: PaneTarget): Promise<unknown> => {
     if (t.kind === 'symbol') return queryClient.fetchQuery(lookupQuery(client, change.id, t));
     if (t.kind === 'commit') return queryClient.fetchQuery(commitQuery(client, change.id, t.sha));
+    // A line of inquiry's panel shows the notes, which a copy carries whole.
+    if (t.kind === 'inquiry') return Promise.resolve();
     if (t.kind === 'history') return queryClient.fetchQuery(linesHistoryQuery(client, change.id, t.path, t.start, t.end));
     const f = change.files.find((x) => x.path === t.path);
     return f && (f.newBlob || f.oldBlob) ? queryClient.fetchQuery(fileQuery(client, change.id, t.path)) : queryClient.fetchQuery(textQuery(client, change.id, t.path, t.line));

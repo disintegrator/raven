@@ -67,7 +67,11 @@ export function NoteCard({ note, place, style }: NoteCardProps) {
               <Button look="link" aria-label={`Previous stop, ${index} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index - 1)}>
                 Previous stop
               </Button>
-            ) : null}
+            ) : (
+              <Button look="link" aria-label={`Back to the start of ${inquiry.title}`} onClick={() => walk(inquiry)}>
+                Back to the start
+              </Button>
+            )}
             {index < inquiry.stops.length - 1 ? (
               <Button look="link" aria-label={`Next stop, ${index + 2} of ${inquiry.stops.length} of ${inquiry.title}`} onClick={() => walk(inquiry, index + 1)}>
                 Next stop
@@ -136,12 +140,11 @@ const styles = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.step,
-    boxShadow: `0 0 12px -2px ${color.stepGlow}, inset 0 0 10px -4px ${color.stepGlow}`,
     fontFamily: font.mono,
     lineHeight: 1,
     fontVariantNumeric: 'tabular-nums',
   },
-  stepNumber: { fontSize: 22, fontWeight: 700, textShadow: `0 0 8px ${color.stepGlow}` },
+  stepNumber: { fontSize: 22, fontWeight: 700 },
   stepOf: { marginTop: 3, fontSize: 10, opacity: 0.8 },
   head: {
     display: 'flex',

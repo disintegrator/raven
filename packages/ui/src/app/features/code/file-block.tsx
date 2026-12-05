@@ -324,6 +324,10 @@ const styles = stylex.create({
   foldWhy: { minWidth: 0 },
   foldCode: { paddingInline: 3, backgroundColor: color.surface2, fontFamily: font.mono, fontSize: '0.92em' },
   block: {
+    // Code is not wrapped finer than this: a narrower pane scrolls across instead. Room for the
+    // history lane when it is shown (blamed), the line numbers, and 64 columns of code (a monospaced
+    // column is about 0.6em).
+    minWidth: `calc(58px + 104px + 64 * 0.6 * ${font.codeSize})`,
     marginBottom: 12,
     borderWidth: 1,
     borderStyle: 'solid',
@@ -381,6 +385,7 @@ const styles = stylex.create({
     tabSize: 4,
   },
   // The history lane takes its width: the commit's name, or the start of it.
+  // The history lane's width: the block's minWidth makes room for it.
   blamed: { [lane.width]: '58px' },
   origin: {
     paddingBlock: 4,

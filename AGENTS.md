@@ -60,14 +60,15 @@ Everything is under `packages/ui/src/app`.
     sheets. `answer`, `share`, `bases`: the bars under the header, and what ends a review.
   - `canvas`: the canvas, kept outside React in `store.ts` and read with `useCanvas`: the files open,
     their side trips on lanes, the map, the keys that move about it, and walking a line of inquiry
-    (`walk.tsx`). `trips`: what a side trip shows (a name, a place, a unit's history, a commit), and
-    `useOpenTrip` to open one.
+    (`walk.tsx`). `trips`: what a side trip shows (a name, a place, a unit's history, a commit, the panel a
+    line of inquiry opens with), and `useOpenTrip` to open one.
   - `place`: a file open on the canvas, and your place among them; find in it (`find.tsx`, which the
     header reaches too). `code`: a file's code, its lines and units, and the history lane at their
     left. `notes`: the notes written into a review, and the seam the canvas walks through.
     `focus`: what an agent folded away, the view a file's code shows in (Focus, Diff or File), and
     an agent's choice of view reaching a page that is open (decision 0016).
 - `components/`: the controls the features are built from. Each is a ui-sdk part with its look.
+  `markdown.tsx` draws Markdown somebody else wrote, raw HTML as text.
 - `data/`: what is read from the host. `queries.ts` has a query for each thing, `load.ts` reads the
   change, and the hooks in `change.ts` give it to a feature.
 - `theme/`: the variables every style uses (`tokens.stylex.ts`), and how a host's theme sets them.

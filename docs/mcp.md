@@ -82,20 +82,22 @@ The dialog holds the agent's call until you answer it, and while it is up it tak
 ## Having a change explained
 
 Ask the agent a question about the change: "explain to me how renewal works in this PR". It answers
-in the review itself, as a line of inquiry: the answer in a few sentences, and the places in the code
-that show it, each with a note.
+in the review itself, as a line of inquiry: the answer, written in Markdown, and the places in the
+code that show it, each with a note.
 
 1. The agent calls `open_review`, and gives you the link if you do not have it.
 2. It calls `describe_review` to learn what the review compares, its files, and the changed
    declarations with their lines; then it reads the code.
-3. It calls `add_inquiry` with a title (your question), a summary (the answer), and the stops in the
-   order to read them. A stop is a file and its lines, with a note; with no line, the note is about
+3. It calls `add_inquiry` with a title (your question), a summary (the answer, in Markdown), and
+   the stops in the order to read them. A stop is a file and its lines, with a note; with no line, the note is about
    the file as a whole. A file the change did not touch can be a stop. When the stops are steps to
    follow in order, it sets `numbered`, and each note shows its number ("2 / 5") so you keep your
    place.
 4. The page says that a line of inquiry was written, and lists it at the top of the outline. Click
-   it to walk it: its stops open as a line of panes, each with its note under the lines it is about.
-   **Next stop** and **Previous stop** on a note lead along.
+   it to walk it: it opens with a panel beside the code, which shows the summary as Markdown and
+   lists the stops, and then its stops open as a line of panes after it, each with its note under
+   the lines it is about. **Next stop** and **Previous stop** on a note lead along, and **Back to the
+   start** on the first goes back to the panel.
 
 What holds:
 
@@ -109,7 +111,7 @@ What holds:
 - **They stay when the code moves on.** A note whose lines no longer read as they did is kept, and
   says that the lines have changed since.
 - **Written again, an inquiry is replaced.** The agent can refine one by writing it again under the
-  same title. **Remove** on a note, or "Remove it from this review" in the outline, takes them away.
+  same title. **Remove** on a note, or "Remove it from this review" in its panel, takes them away.
 - **They go with a shared file**, with the code each stop shows.
 
 ## A focused review

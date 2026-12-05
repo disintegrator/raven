@@ -104,31 +104,42 @@ and let them decide whether to look again.
 ## Explaining a change
 
 When the user asks how something works in a change ("explain how X works in this PR", "walk me
-through what you did"), write the answer into the review as a line of inquiry: the answer in a few
-sentences, and the places in the code that show it, each with a note. They walk it there, stop by
-stop, with the code in front of them. This needs the tools.
+through what you did"), write the answer into the review as a line of inquiry: the answer in a
+summary, and the places in the code that show it, each with a note. Walking it opens the summary
+first, in a panel of its own beside the code, then each stop in turn, with the code in front of
+them. This needs the tools.
 
 1. Call `open_review` for the checkout, and give the user the link.
 2. Call `describe_review` with the `review_id`. It says what the review compares, its files, and
    the changed declarations with their lines.
 3. Read the code. An explanation is only as good as your reading of it.
 4. Call `add_inquiry`: a `title` that is the user's question, a `summary` that answers it, and the
-   `stops` in the order to read them: where it starts, then what that calls or changes. A stop is a
-   file and its lines with a `note`; with no line, the note is about the file as a whole. A file
-   the change did not touch can be a stop too. Set `numbered: true` when the stops are steps to
-   follow in order, as a flow through the code nearly always is (a request from where it arrives to
-   where it is answered, a value from where it is made to where it is used): each note then shows
-   its number, "2 / 5", so the user keeps their place as they walk it. Leave it out only for stops
-   that stand apart and can be read in any order, such as "the places that touch the cache".
-5. Tell the user it is there, under "Lines of inquiry" in the review's outline.
+   `stops` in the order to read them.
+
+   The summary is required, and is Markdown: it is the panel the walk starts from, so write it for
+   that. Answer the question first, then give what no one place in the code shows: how the pieces
+   fit, the order things happen in, what to look out for. Headings, lists, `code`, short code blocks
+   and tables show as such; raw HTML shows as text. Leave to the stops what their lines show, rather
+   than a second copy of their notes.
+
+   The stops go from where it starts to what that calls or changes. A stop is a file and its lines
+   with a `note`; with no line, the note is about the file as a whole. A file the change did not
+   touch can be a stop too. Set `numbered: true` when the stops are steps to follow in order, as a
+   flow through the code nearly always is (a request from where it arrives to where it is answered,
+   a value from where it is made to where it is used): each note then shows its number, "2 / 5", so
+   the user keeps their place as they walk it. Leave it out only for stops that stand apart and can
+   be read in any order, such as "the places that touch the cache".
+5. Tell the user it is there, under "Lines of inquiry" in the review's outline: walking it opens
+   the summary, then the stops.
 
 Keep a note to what the lines in front of the reader show and why it matters to the question; put
-names from the code in backticks. Most stops are lines: a note under the code it is about is the
-one the reader can check against what is in front of them. A note about a whole file stands above
-its diff; it suits what no lines show alone, such as what a file's change adds up to, and goes
-beside notes on lines, not in place of them. Five good stops beat fifteen. A stop whose file or lines are not
-there is refused, and the result says which: fix it and call again. Writing one of the same title
-again replaces it, so you can put it right.
+names from the code in backticks. A note is plain text, not Markdown: only the summary is. Most
+stops are lines: a note under the code it is about is the one the reader can check against what is
+in front of them. A note about a whole file stands above its diff; it suits what no lines show
+alone, such as what a file's change adds up to, and goes beside notes on lines, not in place of
+them. Five good stops beat fifteen. A stop whose file or lines are not there is refused, and the
+result says which: fix it and call again. Writing one of the same title again replaces it, so you
+can put it right.
 
 An explanation is not a review comment. It asks nothing of the user, so do not call
 `wait_for_review` for it: wait only when you want their review. They can add notes of their own

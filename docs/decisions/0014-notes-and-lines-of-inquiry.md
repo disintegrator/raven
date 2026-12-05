@@ -1,6 +1,7 @@
 # 0014 Notes, and lines of inquiry written out
 
-Status: built on the branch `notes`, 2026-11-28. Guides: "Having a change explained" in
+Status: built on the branch `notes`, 2026-11-28. Points 5 and 13 changed by decision 0017: a line
+of inquiry opens with a panel on the canvas, and its summary is Markdown. Guides: "Having a change explained" in
 `docs/mcp.md`, "The notes" in `docs/records.md`.
 
 ## Question

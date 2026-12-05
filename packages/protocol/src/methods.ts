@@ -53,12 +53,14 @@ export const methods = {
   /** The lines of inquiry written out for this review, each stop saying whether its lines have changed since. */
   'notes.get': { input: ChangeSetRef, output: z.object({ inquiries: z.array(Inquiry) }) },
   /**
-   * Writes a line of inquiry out, or writes one again: the one of the same title is replaced. Every
-   * stop must name a file that is there and lines that it has; one that does not is refused, by name.
+   * Writes a line of inquiry out, or writes one again: the one of the same title is replaced. It
+   * opens with its summary, in a panel of its own, so it has one. Every stop must name a file that is there and lines that it has; one that does not is refused, by name.
    */
   'notes.put': {
     input: z.object({
-      changeSetId: z.string(), title: z.string().min(1).max(200), summary: z.string().max(4000).optional(), author: z.string().max(80).optional(),
+      changeSetId: z.string(), title: z.string().min(1).max(200),
+      /** The panel that opens it, in Markdown: the answer to the question, which the stops then show. */
+      summary: z.string().trim().min(1).max(12000), author: z.string().max(80).optional(),
       /** Each note shows its number: the stops are steps to read in order. */
       numbered: z.boolean().optional(),
       stops: z.array(z.object({

@@ -27,7 +27,6 @@ function values(t: HostTheme): Array<[variable: string, value: string | undefine
     [color.note, t.dark ? '#ff7a1a' : '#c2410c'],
     [color.noteGlow, t.dark ? 'rgba(255,122,26,.45)' : 'rgba(194,65,12,.16)'],
     [color.step, t.dark ? '#2ef2ff' : '#0e7490'],
-    [color.stepGlow, t.dark ? 'rgba(46,242,255,.55)' : 'rgba(14,116,144,.14)'],
     [color.added, t.dark ? '#4ade80' : '#15803d'],
     [color.removed, t.dark ? '#ef4444' : '#b91c1c'],
     [color.addedBackground, t.dark ? 'rgba(74,222,128,.09)' : 'rgba(21,128,61,.08)'],

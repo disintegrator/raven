@@ -7,7 +7,7 @@ misreading it.
 | Record | `format` | Version | Where | Holds |
 |---|---|---|---|---|
 | Review log | `raven.review` | 1 | `<state>/<repository>/<review>.jsonl` | What a reviewer did: marks, comments, choices |
-| Canvas | `raven.canvas` | 1 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
+| Canvas | `raven.canvas` | 2 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
 | Notes | `raven.notes` | 1 | `<state>/<repository>/<review>.notes.json` | What was written to explain the change |
 | Focus | `raven.focus` | 1 | `<state>/<repository>/<review>.focus.json` | What an agent folded away, and the view it asked for |
 | Snapshot | `raven.snapshot` | 1 | Inside a shared file (`docs/sharing.md`) | A whole review, to hand to somebody |
@@ -63,7 +63,7 @@ Where the reviewer is and went: one document, written whole each time it changes
 
 ```json
 {
-  "format": "raven.canvas", "version": 1,
+  "format": "raven.canvas", "version": 2,
   "mode": "outline",
   "place": "app.go",
   "focus": "t2",
@@ -82,7 +82,10 @@ Where the reviewer is and went: one document, written whole each time it changes
   one is a fork. That is the order they were opened in, until a pane in the middle of a line is
   closed and what was opened from it takes its place.
 - A pane's `target` is what it shows: a name looked up (`symbol`), lines of a file (`place`), the
-  commits behind a declaration (`history`), or one commit (`commit`).
+  commits behind a declaration (`history`), one commit (`commit`), or the panel a line of inquiry
+  opens with (`inquiry`, by the inquiry's `id`, with its `title` to name it by when it is gone).
+- Version 2 added the `inquiry` pane. A version 1 canvas is read as it is, and saved as version 2;
+  a raven that knows only version 1 refuses a version 2 canvas and never writes over it.
 
 A page puts the canvas back when it opens and saves it a moment after it changes. One canvas is kept
 for a review: with the same review open in two pages, the one that changed last is the one kept.
@@ -112,6 +115,8 @@ places that show it. One document, written whole each time it changes.
   whole when it has no `line`. Any file of the repository, changed or not.
 - `quote` is what the lines said when the note was written. When they no longer say that, the note
   is given out as `stale`: it is kept, and says that the code has changed since.
+- `summary` is Markdown, and opens the line of inquiry in a panel of its own (decision 0017). An
+  agent's always has one; a reviewer's own notes have none. Raw HTML in it is shown as text.
 - `numbered` says the stops are steps to read in order: each note then shows its number beside it.
   Left out, the notes show none, as with a reviewer's own. It needs no new version: a reader that
   does not know it shows the notes as before.

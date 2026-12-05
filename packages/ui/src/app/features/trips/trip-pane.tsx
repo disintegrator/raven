@@ -17,6 +17,7 @@ import { CLOSE_HINT, PaneFrame } from '../canvas/pane-frame.tsx';
 import { WidthChoice } from '../canvas/width-choice.tsx';
 import { CommitBody } from './commit-body.tsx';
 import { HistoryBody } from './history-body.tsx';
+import { InquiryBody } from './inquiry-body.tsx';
 import { PlaceBody } from './place-body.tsx';
 import { SymbolBody } from './symbol.tsx';
 
@@ -57,6 +58,7 @@ export const TripPane = memo(function TripPane({ id, target, tree, from, fromTex
       name={`Side trip: ${name}`}
       label={name}
       focused={focused}
+      note={target.kind === 'inquiry'}
       map={map}
       height={height}
       head={
@@ -95,6 +97,8 @@ function TripBody({ id, target, tree, marked }: { id: string; target: PaneTarget
       return <HistoryBody target={target} />;
     case 'commit':
       return <CommitBody target={target} />;
+    case 'inquiry':
+      return <InquiryBody target={target} />;
   }
 }
 

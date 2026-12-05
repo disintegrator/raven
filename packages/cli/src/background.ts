@@ -41,7 +41,8 @@ export interface FocusInput {
 /** A line of inquiry as whoever writes it gives it: a title, what it adds up to, and the places that show it. */
 export interface InquiryInput {
   title: string;
-  summary?: string;
+  /** In Markdown: it opens the line of inquiry, in a panel of its own. */
+  summary: string;
   /** Each note shows its number: the stops are steps to read in order. */
   numbered?: boolean;
   author?: string;

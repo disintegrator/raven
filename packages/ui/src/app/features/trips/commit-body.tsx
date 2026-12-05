@@ -6,11 +6,10 @@
 // request's description as its message: then it is shown once.
 import * as stylex from '@stylexjs/stylex';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { Markdown, type MarkdownComponents } from '@tanstack/markdown/react';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible';
-import type { ComponentProps, ReactNode } from 'react';
 import type { CommitDetail, MethodOutput, PaneTarget } from '@raven/protocol';
 import { ago, dateOf, sameText } from '../../../model/history.ts';
+import { Markdown, Outside } from '../../components/markdown.tsx';
 import { Tag } from '../../components/tag.tsx';
 import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
@@ -100,8 +99,8 @@ function PullRequest({ number, pull }: { number: number; pull: Pull }) {
               {pr.mergedAt ? `, merged ${pr.mergedAt.slice(0, 10)}` : ''}
             </p>
             {body ? (
-              <div data-description="" {...stylex.props(styles.markdown)}>
-                <Markdown components={DESCRIPTION}>{body}</Markdown>
+              <div data-description="">
+                <Markdown source={body} />
               </div>
             ) : (
               <p {...stylex.props(styles.muted)}>It has no description.</p>
@@ -132,48 +131,11 @@ function Files({ commit: c }: { commit: CommitDetail }) {
   );
 }
 
-/** A link out of the review: it opens in a tab of its own, and the page it opens knows nothing of this one. */
-function Outside({ href, children, style }: { href?: string | undefined; children: ReactNode; style?: stylex.StyleXStyles }) {
-  return (
-    <a href={href} target="_blank" rel="noopener noreferrer" {...stylex.props(styles.link, style)}>
-      {children}
-    </a>
-  );
-}
-
-// What the description's Markdown is drawn as: each element in the review's own look, since nothing
-// is styled from outside a part.
-const DESCRIPTION: MarkdownComponents = {
-  a: ({ href, children }: ComponentProps<'a'>) => <Outside href={href}>{children}</Outside>,
-  img: ({ src, alt }: ComponentProps<'img'>) => <Outside href={typeof src === 'string' ? src : undefined}>{alt || 'An image'}</Outside>,
-  p: ({ children }: ComponentProps<'p'>) => <p {...stylex.props(md.block)}>{children}</p>,
-  h1: ({ children }: ComponentProps<'h1'>) => <h4 {...stylex.props(md.block, md.heading)}>{children}</h4>,
-  h2: ({ children }: ComponentProps<'h2'>) => <h4 {...stylex.props(md.block, md.heading)}>{children}</h4>,
-  h3: ({ children }: ComponentProps<'h3'>) => <h4 {...stylex.props(md.block, md.heading)}>{children}</h4>,
-  h4: ({ children }: ComponentProps<'h4'>) => <h4 {...stylex.props(md.block, md.heading)}>{children}</h4>,
-  h5: ({ children }: ComponentProps<'h5'>) => <h4 {...stylex.props(md.block, md.heading)}>{children}</h4>,
-  h6: ({ children }: ComponentProps<'h6'>) => <h4 {...stylex.props(md.block, md.heading)}>{children}</h4>,
-  ul: ({ children }: ComponentProps<'ul'>) => <ul {...stylex.props(md.block, md.list, md.bullets)}>{children}</ul>,
-  ol: ({ children, start }: ComponentProps<'ol'>) => (
-    <ol start={start} {...stylex.props(md.block, md.list, md.numbers)}>
-      {children}
-    </ol>
-  ),
-  blockquote: ({ children }: ComponentProps<'blockquote'>) => <blockquote {...stylex.props(md.block, md.quote)}>{children}</blockquote>,
-  pre: ({ children }: ComponentProps<'pre'>) => <pre {...stylex.props(md.block, md.pre)}>{children}</pre>,
-  code: ({ children }: ComponentProps<'code'>) => <code {...stylex.props(md.code)}>{children}</code>,
-  hr: () => <hr {...stylex.props(md.rule)} />,
-  table: ({ children }: ComponentProps<'table'>) => <table {...stylex.props(md.block, md.table)}>{children}</table>,
-  th: ({ children }: ComponentProps<'th'>) => <th {...stylex.props(md.cell, md.th)}>{children}</th>,
-  td: ({ children }: ComponentProps<'td'>) => <td {...stylex.props(md.cell)}>{children}</td>,
-};
-
 const styles = stylex.create({
   about: { paddingBlock: '12px 2px', paddingInline: 14 },
   subject: { fontSize: 15, fontWeight: 600, lineHeight: 1.35 },
   tags: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 },
   sub: { display: 'flex', flexWrap: 'wrap', rowGap: 4, columnGap: 14, marginTop: 6, color: color.textMuted, fontSize: 12 },
-  link: { color: color.accentText, textDecorationLine: 'underline', textUnderlineOffset: 2 },
   lead: { maxWidth: '72ch', marginBlock: '2px 8px', lineHeight: 1.5 },
   muted: { color: color.textMuted },
   summary: {
@@ -189,35 +151,10 @@ const styles = stylex.create({
     outlineWidth: { default: 0, ':focus-visible': 2 },
   },
   message: { maxWidth: '78ch', lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-  markdown: { maxWidth: '78ch', lineHeight: 1.5, overflowWrap: 'anywhere' },
   file: { display: 'flex', gap: 8, minWidth: 0, paddingBlock: 2, fontSize: 12 },
   path: { minWidth: 0, fontFamily: font.mono },
   grow: { flexGrow: 1 },
   code: { fontFamily: font.mono, fontSize: font.codeSize },
   added: { color: color.added },
   removed: { color: color.removed },
-});
-
-const md = stylex.create({
-  block: { marginBlock: '0 8px' },
-  heading: { fontSize: 13, fontWeight: 650 },
-  list: { paddingInlineStart: 22 },
-  bullets: { listStyleType: 'disc' },
-  numbers: { listStyleType: 'decimal' },
-  quote: { paddingInlineStart: 10, borderLeftWidth: 3, borderLeftStyle: 'solid', borderLeftColor: color.lineStrong, color: color.textMuted },
-  pre: {
-    overflow: 'auto',
-    paddingBlock: 6,
-    paddingInline: 10,
-    backgroundColor: color.surface1,
-    fontFamily: font.mono,
-    fontSize: font.codeSize,
-    lineHeight: font.codeLine,
-    whiteSpace: 'pre',
-  },
-  code: { paddingInline: 3, backgroundColor: color.surface2, fontFamily: font.mono, fontSize: '0.92em' },
-  rule: { marginBlock: 10, borderWidth: 0, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: color.line },
-  table: { borderCollapse: 'collapse' },
-  cell: { paddingBlock: 3, paddingInline: 8, borderWidth: 1, borderStyle: 'solid', borderColor: color.line, textAlign: 'start' },
-  th: { fontWeight: 600 },
 });

@@ -2,7 +2,7 @@
 // them, the map's scale, where the view comes to rest, and the record it is kept as. Every file
 // opened is the root of a tree of side trips; the trees stand one below the other, each line of
 // inquiry on a lane of its own (decision 0005). Nothing here measures a page: the view's size comes in.
-import type { Canvas, PaneTarget } from '@raven/protocol';
+import type { Canvas, CANVAS_VERSION, PaneTarget } from '@raven/protocol';
 import { fileName } from './outline.ts';
 import { label, placeOf, WIDTHS, type Pane } from './trail.ts';
 
@@ -312,7 +312,8 @@ export function canvasRecord(roots: readonly CanvasRoot[], at: { place: string; 
   const open = roots.filter((r) => r.path);
   return {
     format: 'raven.canvas',
-    version: 1,
+    // Written out, so the page carries none of the protocol's code; checked against it by type.
+    version: 2 satisfies typeof CANVAS_VERSION,
     mode: at.mode,
     ...(at.place ? { place: at.place } : {}),
     focus: at.focus === 'out' ? 'home' : at.focus,
@@ -340,4 +341,4 @@ export function fromRecord(doc: Canvas, shown: ReadonlySet<string>): { roots: Ca
 }
 
 /** What a side trip's header calls what it shows. */
-export const KIND_WORD: Record<PaneTarget['kind'], string> = { symbol: 'name', place: 'place', history: 'history', commit: 'commit' };
+export const KIND_WORD: Record<PaneTarget['kind'], string> = { symbol: 'name', place: 'place', history: 'history', commit: 'commit', inquiry: 'inquiry' };

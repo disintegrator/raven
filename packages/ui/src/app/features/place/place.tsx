@@ -333,11 +333,11 @@ const styles = stylex.create({
     overscrollBehaviorY: 'contain',
     // The place is kept by the app when the code is drawn again (keep-place.ts), not by the browser's guess.
     overflowAnchor: 'none',
+    // The code runs to the pane's edges: only the lines of text above and below it are set in.
     paddingBlock: '12px 80px',
-    paddingInline: 18,
   },
-  crumb: { marginBottom: 6, color: color.textMuted, fontSize: 12 },
-  foot: { display: 'flex', gap: 8, marginTop: 7 },
+  crumb: { marginBottom: 6, paddingInline: 12, color: color.textMuted, fontSize: 12 },
+  foot: { display: 'flex', gap: 8, marginTop: 7, paddingInline: 12 },
   hint: { alignSelf: 'center', color: color.textMuted },
   empty: {
     display: 'flex',

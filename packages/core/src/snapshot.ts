@@ -58,11 +58,12 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
       }
     } else if (t.kind === 'history') {
       put('history.lines', { path: t.path, start: t.start, end: t.end }, await engine.lineHistory(changeSetId, t.path, t.start, t.end));
-    } else {
+    } else if (t.kind === 'commit') {
       const commit = await engine.commit(changeSetId, t.sha);
       put('history.commit', { sha: t.sha }, commit);
       if (commit.pr) put('history.pullRequest', { number: commit.pr }, await engine.pullRequest(changeSetId, commit.pr).catch(() => ({ unavailable: 'it could not be read when this review was shared' })));
     }
+    // A line of inquiry's panel shows what the notes hold, and they are carried below.
   };
   // The lines of inquiry written out for the review, and the place of each stop, so that a reader can walk them.
   const inquiries = await engine.inquiries(changeSetId);

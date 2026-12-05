@@ -459,6 +459,17 @@ export class CanvasStore {
     if (Math.abs(to.x - strip.scrollLeft) > 0.5 || Math.abs(to.y - strip.scrollTop) > 0.5) this.scrollTo(to.x, to.y, how === 'smooth');
   }
 
+  /**
+   * Brings a pane into view as the first of two: at the view's left edge, with `next` (a pane opened
+   * from it) beside it, where both fit. Where they do not, the pane alone. The focus is not moved.
+   */
+  revealLeading(id: string, next: string) {
+    const { layout } = this.view();
+    const a = layout.boxes.get(this.boxKey(id));
+    const b = layout.boxes.get(this.boxKey(next));
+    this.reveal(a && b && b.x + b.w - a.x <= layout.viewWidth + 0.5 ? next : id);
+  }
+
   private scrollTo(x: number, y: number, smooth: boolean) {
     this.goal = smooth ? { x, y, until: performance.now() + GLIDE_MS } : undefined;
     this.strip?.scrollTo({ left: x, top: y, behavior: smooth ? 'smooth' : 'auto' });

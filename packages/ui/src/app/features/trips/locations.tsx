@@ -25,9 +25,9 @@ export interface From {
 }
 
 /** A part of a side trip, under a heading with a count beside it. */
-export function Section({ title, count, hint, children }: { title?: string; count?: string; hint?: string; children: ReactNode }) {
+export function Section({ title, count, hint, flush, children }: { title?: string; count?: string; hint?: string; flush?: boolean; children: ReactNode }) {
   return (
-    <section data-section={title} {...stylex.props(styles.section)}>
+    <section data-section={title} {...stylex.props(styles.section, flush && styles.flush)}>
       {title ? (
         <h3 title={hint} {...stylex.props(styles.heading)}>
           {title}
@@ -184,6 +184,8 @@ export function OutsideSection({ target, outside, sameName, source, from }: { ta
 
 const styles = stylex.create({
   section: { paddingBlock: '2px 10px', paddingInline: 14 },
+  // A file's code runs to the pane's edges, as it does in your place.
+  flush: { paddingInline: 0 },
   heading: {
     display: 'flex',
     alignItems: 'center',
