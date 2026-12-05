@@ -144,15 +144,15 @@ test('a file shows as its diff or whole, with the change still marked, and the r
   assert.equal(await page.locator('[data-place]').getAttribute('data-place'), 'calc.go');
 
   // As it opens: the diff. The changed lines, three kept around each, and the rest folded away.
-  assert.deepEqual(await shown(page), { rows: ROWS.diff, folds: ROWS.folds, units: CHANGED, added: CHANGED, removed: CHANGED, marks: '+−', on: 'Diff', checked: 'true,false' });
-  assert.deepEqual(await choice(page).getByRole('radio').allTextContents(), ['Diff', 'File']);
+  assert.deepEqual(await shown(page), { rows: ROWS.diff, folds: ROWS.folds, units: CHANGED, added: CHANGED, removed: CHANGED, marks: '+−', on: 'Focus', checked: 'true,false,false' });
+  assert.deepEqual(await choice(page).getByRole('radio').allTextContents(), ['Focus', 'Diff', 'File']);
   assert.equal(inAddress(page, 'view'), null);
 
   // File: every line of it. Nothing is folded, and each changed line is marked as it was: the
   // removed lines stand before the ones that took their place, the units keep their headings.
   await show(page, 'File');
   await rowCount(page, ROWS.whole);
-  assert.deepEqual(await shown(page), { rows: ROWS.whole, folds: 0, units: CHANGED, added: CHANGED, removed: CHANGED, marks: '+−', on: 'File', checked: 'false,true' });
+  assert.deepEqual(await shown(page), { rows: ROWS.whole, folds: 0, units: CHANGED, added: CHANGED, removed: CHANGED, marks: '+−', on: 'File', checked: 'false,false,true' });
   await page.waitForFunction(() => new URL(location.href).searchParams.get('view') === 'file');
   // The reader had not scrolled, and still has not: the file begins at its first line.
   assert.deepEqual([await page.$eval('[data-place-body]', (el) => el.scrollTop), (await top(page)).line], [0, '1']);
@@ -174,17 +174,19 @@ test('a file shows as its diff or whole, with the change still marked, and the r
   await rowCount(page, ROWS.diff);
   const folded = await top(page);
   assert.deepEqual([folded.line, folded.text, Math.abs(folded.y - was.y) <= 1], ['35', fn(33), true], `the next line shown, where the other stood: ${JSON.stringify([was, folded])}`);
-  await page.waitForFunction(() => !new URL(location.href).searchParams.has('view'));
+  // The reviewer's choice is in the address, Diff too: it stands over the view the review opens in.
+  await page.waitForFunction(() => new URL(location.href).searchParams.get('view') === 'diff');
   // And back: the same line, at the same height, with the file's other lines around it again.
   await show(page, 'File');
   await rowCount(page, ROWS.whole);
   const back = await top(page);
   assert.deepEqual([back.line, Math.abs(back.y - was.y) <= 1], ['35', true]);
 
-  // f does the same from the keyboard, which still belongs to the review after a choice was clicked.
+  // f goes back from the whole file to the view the review opens in (Focus) from the keyboard, which
+  // still belongs to the review after a choice was clicked. Nothing is folded here: it shows the diff.
   await page.keyboard.press('f');
   await rowCount(page, ROWS.diff);
-  assert.equal((await shown(page)).on, 'Diff');
+  assert.equal((await shown(page)).on, 'Focus');
   assert.equal((await top(page)).line, '35');
 });
 
@@ -207,10 +209,10 @@ test('a folded run opens where its button was, and the pane says that it shows t
   await page.keyboard.press('j');
   await arrive(page, 'note.go');
 
-  // The next file is its diff. A new file's diff is all of it: the choice says that both show the same.
-  assert.equal((await shown(page)).on, 'Diff');
+  // The next file opens in Focus. A new file's diff is all of it and nothing is folded: the choice says that all show the same.
+  assert.equal((await shown(page)).on, 'Focus');
   const same = page.locator('[data-shown-same]');
-  assert.equal(await same.getAttribute('title'), 'Every line of this file is in the diff: both show the same');
+  assert.equal(await same.getAttribute('title'), 'Nothing of this file is folded: every view shows the same');
   // And calc.go is still whole on return.
   await goTo(page, 'calc.go');
   assert.deepEqual([(await shown(page)).on, (await shown(page)).rows, await same.count()], ['File', ROWS.whole, 0]);
@@ -234,9 +236,9 @@ test('the choice is in the address: it stays as files pass, and a reload comes b
   await page.reload();
   await arrive(page, 'calc.go');
   assert.deepEqual([(await shown(page)).on, (await shown(page)).rows], ['File', ROWS.whole]);
-  // The diff, which is what a file shows when nothing says otherwise, is not written out.
+  // Every choice is written out, the diff too: the view the review opens in may be another (decision 0016).
   await show(page, 'Diff');
-  await page.waitForFunction(() => !new URL(location.href).searchParams.has('view'));
+  await page.waitForFunction(() => new URL(location.href).searchParams.get('view') === 'diff');
   await page.reload();
   await arrive(page, 'calc.go');
   assert.deepEqual([(await shown(page)).on, (await shown(page)).rows], ['Diff', ROWS.diff]);

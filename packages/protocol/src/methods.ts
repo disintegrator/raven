@@ -5,7 +5,7 @@ import {
   ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,
   PullRequestInfo, ReviewState, Rule, RuleValue, Segment,
 } from './model.ts';
-import { Canvas, Inquiry, Snapshot } from './records.ts';
+import { Canvas, FocusFold, Inquiry, ShownAs, Snapshot } from './records.ts';
 
 const ChangeSetRef = z.object({ changeSetId: z.string() });
 
@@ -80,6 +80,33 @@ export const methods = {
   },
   /** Removes a line of inquiry, or with `stop` one note of it. One left with no note goes with its last. */
   'notes.remove': { input: z.object({ changeSetId: z.string(), id: z.string(), stop: z.string().optional() }), output: z.object({}) },
+  /**
+   * The runs an agent folded, each saying whether its lines have changed since, and the view a page
+   * opens in: the one an agent asked for last, else the one the person's settings name.
+   */
+  'focus.get': {
+    input: ChangeSetRef,
+    output: z.object({
+      folds: z.array(FocusFold), author: z.string().optional(), at: z.string().optional(),
+      view: z.object({ shown: ShownAs, by: z.enum(['agent', 'settings']), at: z.string().optional() }),
+    }),
+  },
+  /**
+   * Folds runs of changed lines away, in place of any folded before; none takes them all away. Each
+   * must be changed lines of one side of a file the review shows, with no note on them, and never
+   * every changed line of its file. The first that is not is refused, by name.
+   */
+  'focus.put': {
+    input: z.object({
+      changeSetId: z.string(), author: z.string().max(80).optional(),
+      folds: z.array(z.object({
+        path: z.string().min(1), side: z.enum(['new', 'old']), line: z.number().int().positive(), endLine: z.number().int().positive().optional(), why: z.string().min(1).max(300),
+      })).max(400),
+    }),
+    output: z.object({ folds: z.array(FocusFold) }),
+  },
+  /** Shows the review in this view, on every page open on it, until the reviewer chooses another there. */
+  'focus.view': { input: z.object({ changeSetId: z.string(), shown: ShownAs }), output: z.object({ shown: ShownAs, at: z.string() }) },
   'comment.upsert': {
     input: z.object({ changeSetId: z.string(), id: z.string().optional(), anchor: CommentAnchor, body: z.string().min(1) }),
     output: Comment,

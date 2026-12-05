@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
-  Inquiry, NoteStop,
+  FocusFold, Inquiry, NoteStop, ShownAs,
   BaseOption, Canvas, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer,
   LspStatus, NavResult, PreciseAnswer, PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Snapshot, Totals,
 } from '@raven/protocol';
@@ -824,6 +824,90 @@ export class ReviewEngine {
       const stops = stop ? q.stops.filter((s) => s.id !== stop) : [];
       return stops.length ? [{ ...q, stops }] : [];
     }));
+  }
+
+  /**
+   * What an agent did to focus this review: its folds, each marked stale when its lines no longer
+   * read as they did, and the view a page opens in, the agent's when it asked for one, else the
+   * person's settings.
+   */
+  async focus(changeSetId: string): Promise<{ folds: FocusFold[]; author?: string; at?: string; view: { shown: ShownAs; by: 'agent' | 'settings'; at?: string } }> {
+    const set = this.get(changeSetId);
+    const kept = await set.store.focus();
+    const folds = kept.folds.map((f) => (this.foldLines(changeSetId, f) === f.quote ? f : { ...f, stale: true }));
+    const view = kept.view ? { shown: kept.view.shown, by: 'agent' as const, at: kept.view.at } : { shown: (await this.lsp()).settings.review.view, by: 'settings' as const };
+    return { folds, ...(kept.author ? { author: kept.author } : {}), ...(kept.at ? { at: kept.at } : {}), view };
+  }
+
+  /** The lines a fold is about, as that side of its file reads now; undefined when they are not there. */
+  private foldLines(changeSetId: string, f: { path: string; side: 'new' | 'old'; line: number; endLine?: number | undefined }): string | undefined {
+    let text: string | undefined;
+    try {
+      text = this.text(changeSetId, f.path, f.side);
+    } catch {
+      return undefined;
+    }
+    if (text === undefined) return undefined;
+    const lines = text.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    const end = f.endLine ?? f.line;
+    return end <= lines.length ? lines.slice(f.line - 1, end).join('\n') : undefined;
+  }
+
+  /**
+   * Folds runs of changed lines away for the Focus view, in place of any folded before. Each is
+   * checked: changed lines of one side of a file the review shows, on no other fold, with nothing
+   * said about them (a note, a comment), and never every changed line of its file. The first that
+   * is not is refused by name, and nothing of the call is kept.
+   */
+  async putFocus(changeSetId: string, input: { author?: string | undefined; folds: Array<{ path: string; side: 'new' | 'old'; line: number; endLine?: number | undefined; why: string }> }): Promise<{ folds: FocusFold[] }> {
+    const set = this.get(changeSetId);
+    const inquiries = await this.inquiries(changeSetId);
+    const comments = (await set.store.state(this.segments(changeSetId))).comments;
+    const taken = new Map<string, Set<number>>();
+    const folds: FocusFold[] = [];
+    for (const [i, f] of input.folds.entries()) {
+      const path = f.path.replace(/^\.\//, '');
+      const end = f.endLine ?? f.line;
+      const where = `Fold ${i + 1} (${path} ${f.side} ${f.line}${end !== f.line ? `-${end}` : ''})`;
+      if (end < f.line) throw new Error(`${where}: end_line comes before line.`);
+      const file = set.summary.files.find((x) => x.path === path);
+      if (!file || file.disposition === 'skipped') throw new Error(`${where}: the review shows no such file. Folds are for files of the change, by their paths from the repository's root.`);
+      const view = this.file(changeSetId, path);
+      const changed = f.side === 'new' ? view.added : view.removed;
+      const isChanged = (n: number) => changed.some(([a, b]) => n >= a && n <= b) || (f.side === 'new' ? view.oldText === undefined && view.newText !== undefined : view.newText === undefined && view.oldText !== undefined);
+      for (let n = f.line; n <= end; n++) {
+        if (!isChanged(n)) throw new Error(`${where}: line ${n} is not a ${f.side === 'new' ? 'line the change adds' : 'line the change removes'}. A fold takes changed lines only: describe_review lists them.`);
+      }
+      const side = taken.get(`${f.side}:${path}`) ?? new Set<number>();
+      for (let n = f.line; n <= end; n++) {
+        if (side.has(n)) throw new Error(`${where}: line ${n} is on another fold already.`);
+        side.add(n);
+      }
+      taken.set(`${f.side}:${path}`, side);
+      if (f.side === 'new') {
+        const noted = inquiries.flatMap((q) => q.stops).find((s) => s.path === path && s.line !== undefined && !s.stale && s.line <= end && (s.endLine ?? s.line) >= f.line);
+        if (noted) throw new Error(`${where}: there is a note on line ${noted.line}. A place with a note is something to read: it is not folded.`);
+      }
+      const said = comments.find((c) => c.anchor.path === path && c.anchor.side === f.side && c.anchor.line <= end && (c.anchor.endLine ?? c.anchor.line) >= f.line);
+      if (said) throw new Error(`${where}: the reviewer commented on line ${said.anchor.line}. A place with a comment is not folded.`);
+      folds.push({ id: randomUUID().slice(0, 8), path, side: f.side, line: f.line, ...(end !== f.line ? { endLine: end } : {}), why: f.why.trim(), quote: this.foldLines(changeSetId, { ...f, path }) ?? '' });
+    }
+    for (const file of set.summary.files) {
+      const folded = (taken.get(`new:${file.path}`)?.size ?? 0) + (taken.get(`old:${file.path}`)?.size ?? 0);
+      if (folded && folded >= file.additions + file.deletions) throw new Error(`Folds on ${file.path} take every line it changes. A whole file is left out by a rule the reviewer sets, not by a fold: leave its telling lines unfolded.`);
+    }
+    const author = input.author?.trim() || 'An agent';
+    const at = new Date().toISOString();
+    await set.store.changeFocus((focus) => (folds.length ? { ...focus, folds, author, at } : (({ author: _a, at: _t, ...rest }) => ({ ...rest, folds: [] }))(focus)));
+    return { folds };
+  }
+
+  /** Shows the review in this view on every page open on it, until the reviewer chooses another there. */
+  async setFocusView(changeSetId: string, shown: ShownAs): Promise<{ shown: ShownAs; at: string }> {
+    const view = { shown, at: new Date().toISOString() };
+    await this.get(changeSetId).store.changeFocus((focus) => ({ ...focus, view }));
+    return view;
   }
 
   /** Adds or edits a comment. The quoted code is taken from the change, so it reads even after edits. */

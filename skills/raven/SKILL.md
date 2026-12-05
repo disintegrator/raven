@@ -1,8 +1,8 @@
 ---
 name: raven
-description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, describe_review, add_inquiry) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
+description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, describe_review, add_inquiry, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
 license: MIT
-compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, describe_review, add_inquiry) or as the raven command in a shell. Explaining a change needs the tools.
+compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, describe_review, add_inquiry, focus_review, configure_review) or as the raven command in a shell. Explaining and focusing a change need the tools.
 ---
 
 # Driving raven
@@ -20,7 +20,8 @@ itself, as notes on the code that they walk through: "Explaining a change" below
 ## Two ways in
 
 - **Tools.** When your host offers `open_review` and `wait_for_review`, use them. `describe_review`
-  and `add_inquiry` come with them, for explaining a change.
+  and `add_inquiry` come with them, for explaining a change, and `focus_review` and
+  `configure_review`, for what the review shows.
 - **The command.** Otherwise run `raven` in a shell.
 
 Both lead to the same review. There is one page for a checkout, whoever asks, and the user's marks
@@ -132,6 +133,32 @@ again replaces it, so you can put it right.
 An explanation is not a review comment. It asks nothing of the user, so do not call
 `wait_for_review` for it: wait only when you want their review. They can add notes of their own
 beside yours, and those are theirs: explanations too, not work for you.
+
+## Focusing a review
+
+A review opens in the Focus view: the changes, where any run of changed lines you folded with
+`focus_review` is one row saying why, which the user can open. Folded lines are never counted as
+read. Folding is for a change with mechanical churn around what matters: imports, a rename repeated
+at each call, the same edit made in many places, regenerated tables. A change that is all meaning
+needs no folds, and most small changes need none.
+
+1. Call `describe_review`. For each file it lists the runs of lines the change adds (`added`, in the
+   file as it stands) and removes (`removed`, in the file as it was): a fold takes only those.
+2. Call `focus_review` with the folds: a `path`, a `side` (`new` for added lines, `old` for removed
+   ones), `line` and `end_line`, and a `why` in a few words that lets the user judge without opening
+   it ("the rename of `getUser` to `loadUser`, at a call"). A removed line and the line that replaced
+   it, given the same `why`, show as one row.
+
+Fold only what you are sure carries no meaning, and leave one example of a repeated change unfolded
+so the user sees what the rest are. Anything that decides behaviour stays: a condition, an error
+path, a changed value. A fold is refused, by name, where its lines are not changed lines, where a
+note or a comment is on them (a place with a note is something to read), or where folds would take
+every changed line of a file. Each call replaces the folds before it; an empty list unfolds all.
+
+`configure_review` sets the view every page open on the review shows: `focus`, `diff` (every
+changed line) or `file` (every line). It overrides the user's setting and what the page showed, so
+use it when the user asks, not to undo their choice: they can pick another view in the page, and
+theirs stands until you call it again.
 
 ## What is the user's alone
 

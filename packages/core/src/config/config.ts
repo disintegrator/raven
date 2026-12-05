@@ -58,6 +58,15 @@ export interface WebSettings {
   idleMs: number;
 }
 
+/** How a review is shown. */
+export interface ReviewSettings {
+  /**
+   * The view a file's code opens in: its changes with what an agent folded away (focus), its
+   * changes (diff), or every line (file). An agent can ask for another; the reviewer chooses last.
+   */
+  view: 'focus' | 'diff' | 'file';
+}
+
 export interface Settings {
   /** The file settings were read from, whether or not it exists. */
   file: string;
@@ -68,6 +77,7 @@ export interface Settings {
   languages: Record<string, string>;
   lsp: LspSettings;
   web: WebSettings;
+  review: ReviewSettings;
 }
 
 const GIB = 1024 ** 3;
@@ -117,6 +127,7 @@ export function defaultSettings(file = configFile()): Settings {
       servers: BUILT_IN_SERVERS.map((s) => ({ ...s })),
     },
     web: { tailscale: false, port: 7283, idleMs: 30 * 60_000 },
+    review: { view: 'focus' },
   };
 }
 
@@ -171,7 +182,18 @@ export function settingsFrom(doc: unknown, file: string): Settings {
     }
   };
   if (!isTable(doc)) return out;
-  unknown(doc, '', ['languages', 'lsp', 'web']);
+  unknown(doc, '', ['languages', 'lsp', 'web', 'review']);
+  if (doc.review !== undefined) {
+    if (!isTable(doc.review)) bad('review', 'must be a table');
+    else {
+      unknown(doc.review, 'review', ['view']);
+      const view = doc.review.view;
+      if (view !== undefined) {
+        if (view === 'focus' || view === 'diff' || view === 'file') out.review.view = view;
+        else bad('review.view', 'must be "focus", "diff" or "file"');
+      }
+    }
+  }
   if (doc.web !== undefined) {
     if (!isTable(doc.web)) bad('web', 'must be a table');
     else {

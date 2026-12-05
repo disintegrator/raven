@@ -5,7 +5,7 @@ import type { ChangedFile, Comment, Segment } from '@raven/protocol';
 import type { Tok } from './highlight.ts';
 import type { OriginPiece } from './history.ts';
 import { noteLine, type NoteAt } from './notes.ts';
-import type { GapRow, LineRow, Row } from './rows.ts';
+import type { FoldRow, GapRow, LineRow, Row, ShownRow } from './rows.ts';
 
 /**
  * One thing in the code, top to bottom: a unit's heading, a line, a folded run, or something said
@@ -16,6 +16,7 @@ export type CodeItem =
   | { kind: 'unit'; key: string; unit: Segment }
   | { kind: 'line'; key: string; row: LineRow }
   | { kind: 'gap'; key: string; row: GapRow }
+  | { kind: 'fold'; key: string; row: FoldRow }
   | { kind: 'composer'; key: string; at: LineAt }
   | { kind: 'note'; key: string; note: NoteAt }
   | { kind: 'comment'; key: string; comment: Comment }
@@ -47,7 +48,7 @@ export interface Said {
  * said of it: the comment being written first, then the notes about it, then the comments on it.
  * In a new file every line is changed, and the heading stands before the unit's first line.
  */
-export function codeItems(rows: readonly Row[], units: readonly Segment[], status: ChangedFile['status'], said: Said = {}): CodeItem[] {
+export function codeItems(rows: readonly ShownRow[], units: readonly Segment[], status: ChangedFile['status'], said: Said = {}): CodeItem[] {
   const byKey = new Map(units.map((u) => [u.key, u]));
   const headed = new Set<string>();
   const comments = group(said.comments ?? [], (c) => lineAtKey({ side: c.anchor.side, line: c.anchor.endLine ?? c.anchor.line }));
@@ -57,6 +58,16 @@ export function codeItems(rows: readonly Row[], units: readonly Segment[], statu
   for (const row of rows) {
     if (row.kind === 'gap') {
       items.push({ kind: 'gap', key: `gap:${row.oldStart}:${row.newStart}`, row });
+      continue;
+    }
+    // A fold is changed lines: the unit they are of is headed above it, when nothing of it was shown before.
+    if (row.kind === 'fold') {
+      const unit = row.segmentKey ? byKey.get(row.segmentKey) : undefined;
+      if (unit && !headed.has(unit.key)) {
+        headed.add(unit.key);
+        items.push({ kind: 'unit', key: `unit:${unit.key}`, unit });
+      }
+      items.push({ kind: 'fold', key: `fold:${row.fold.id}`, row });
       continue;
     }
     const unit = row.segmentKey ? byKey.get(row.segmentKey) : undefined;

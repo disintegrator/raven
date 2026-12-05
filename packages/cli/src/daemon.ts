@@ -205,6 +205,14 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           (err: unknown) => say(socket, { event: 'error', message: err instanceof Error ? err.message : String(err) }),
         );
       }
+      if (message.op === 'focus' || message.op === 'view') {
+        const entry = byId.get(message.id);
+        if (!entry) return say(socket, { event: 'error', message: 'That review is not open any more: the background process has ended or closed it since. Ask for it again.' });
+        entry.session.lastActive = Date.now();
+        const fail = (err: unknown) => say(socket, { event: 'error', message: err instanceof Error ? err.message : String(err) });
+        if (message.op === 'focus') return void entry.session.putFocus(message.focus).then((folds) => say(socket, { event: 'focused', folds, ...info(entry) }), fail);
+        return void entry.session.setView(message.shown).then((shown) => say(socket, { event: 'shown', shown, ...info(entry) }), fail);
+      }
       if (message.op === 'inquiry') {
         const entry = byId.get(message.id);
         if (!entry) return say(socket, { event: 'error', message: 'That review is not open any more: the background process has ended or closed it since. Ask for it again.' });

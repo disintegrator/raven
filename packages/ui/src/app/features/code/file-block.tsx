@@ -4,6 +4,10 @@
 // whole file stands above its code. The diff keeps a line a note is about in view, as it does a
 // changed one (decision 0014, point 7).
 //
+// In the Focus view (decision 0016), each run of changed lines an agent folded away is one row that
+// says how many and why, and opens in place; a fold with a note or a comment on its lines is not
+// applied (model/focus.ts).
+//
 // While the code shows its history (the address's `history`), each line the change keeps or removes
 // has the commit that last changed it in a lane at its left, and above each run of removed lines is
 // said which commits wrote it. The history is read once the code is there, and when it comes the
@@ -14,10 +18,11 @@ import { getRouteApi } from '@tanstack/react-router';
 import { memo, useCallback, useMemo, useRef, useState, type MouseEvent, type Ref } from 'react';
 import type { ChangedFile, FileView, ReviewState } from '@raven/protocol';
 import { codeItems, lineAtKey, windowAround, type CodeItem, type LineAt } from '../../../model/code.ts';
+import { focusRows } from '../../../model/focus.ts';
 import { laneCells, withOrigins, type OriginPiece } from '../../../model/history.ts';
-import { notedLines } from '../../../model/notes.ts';
+import { notedLines, prose } from '../../../model/notes.ts';
 import { decisionInWords, fileName, folderOf } from '../../../model/outline.ts';
-import { foldRows, type GapRow, type LineRow } from '../../../model/rows.ts';
+import { foldRows, type FoldRow, type GapRow, type LineRow } from '../../../model/rows.ts';
 import { Button } from '../../components/button.tsx';
 import { Tag } from '../../components/tag.tsx';
 import { useChange } from '../../data/change.ts';
@@ -26,6 +31,7 @@ import { blameQuery } from '../../data/queries.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
 import { Composer } from '../comments/composer.tsx';
 import { LineComment } from '../comments/line-comment.tsx';
+import { useFoldsOf } from '../focus/focus.ts';
 import { NoteCard } from '../notes/note-card.tsx';
 import { useNotesOf } from '../notes/notes.ts';
 import { keepPlace, type LinePlace } from './keep-place.ts';
@@ -42,6 +48,8 @@ export interface FileBlockProps {
   view: FileView;
   /** Every line, and not only the diff. */
   whole: boolean;
+  /** The Focus view: what an agent folded away is one row a run. */
+  focus?: boolean;
   /** The key of the unit in focus. */
   unit: string | undefined;
   /** The line find in file is on. */
@@ -57,7 +65,7 @@ export interface FileBlockProps {
 const NO_UNITS: never[] = [];
 const route = getRouteApi('/');
 
-export function FileBlock({ file, view, whole, unit, hit, onUnfold, commentable = true, around }: FileBlockProps) {
+export function FileBlock({ file, view, whole, focus = false, unit, hit, onUnfold, commentable = true, around }: FileBlockProps) {
   const { client, queryClient } = useReviewContext();
   const { change, review } = useChange();
   const history = route.useSearch({ select: (s) => s.history });
@@ -92,7 +100,12 @@ export function FileBlock({ file, view, whole, unit, hit, onUnfold, commentable 
   const { all, diff } = rowsOf(view);
   const noted = useMemo(() => notedLines(notes), [notes]);
   const folded = useMemo(() => (noted ? foldRows(all, 3, noted) : diff), [all, diff, noted]);
-  const rows = useMemo(() => (around !== undefined ? windowAround(all, around) : whole ? all : folded), [around, all, whole, folded]);
+  // The folds opened here, by their ids: each shows its lines again, where its row was.
+  const agentFolds = useFoldsOf(view.path);
+  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
+  const openFold = useCallback((ids: readonly string[]) => setOpenFolds((now) => new Set([...now, ...ids])), []);
+  const focused = useMemo(() => (focus && agentFolds.length ? focusRows(all, agentFolds, openFolds, 3, noted) : undefined), [focus, agentFolds, all, openFolds, noted]);
+  const rows = useMemo(() => (around !== undefined ? windowAround(all, around) : whole ? all : (focused ?? folded)), [around, all, whole, focused, folded]);
   const units = around !== undefined ? NO_UNITS : view.segments;
   const said = useMemo(() => codeItems(rows, units, file.status, { comments, notes, composing }), [rows, units, file.status, comments, notes, composing]);
   const items = useMemo(() => (history && blame ? withOrigins(said, blame) : said), [history, blame, said]);
@@ -160,6 +173,7 @@ export function FileBlock({ file, view, whole, unit, hit, onUnfold, commentable 
                 mark={mark}
                 arrive={arrive}
                 onUnfold={onUnfold}
+                onOpenFold={openFold}
                 path={view.path}
                 commentable={commentable}
                 onComposed={endComposing}
@@ -182,6 +196,7 @@ interface LinesProps {
   mark: (keys: string[], viewed: boolean) => Promise<unknown>;
   arrive: Ref<HTMLDivElement>;
   onUnfold: (at: LinePlace) => void;
+  onOpenFold: (ids: readonly string[]) => void;
   path: string;
   commentable: boolean;
   onComposed: (at: LineAt) => void;
@@ -191,7 +206,7 @@ interface LinesProps {
 // long file would walk thousands of lines to find that none of them changed.
 // What is said under a line changes the items, not the lines: each line is the same row as before,
 // and is not drawn again.
-const Lines = memo(function Lines({ items, tokens, oneSide, hit, unit, viewed, mark, arrive, onUnfold, path, commentable, onComposed }: LinesProps) {
+const Lines = memo(function Lines({ items, tokens, oneSide, hit, unit, viewed, mark, arrive, onUnfold, onOpenFold, path, commentable, onComposed }: LinesProps) {
   return items.map((item) => {
     switch (item.kind) {
       case 'line':
@@ -200,6 +215,8 @@ const Lines = memo(function Lines({ items, tokens, oneSide, hit, unit, viewed, m
         return <UnitHead key={item.key} unit={item.unit} state={viewed[item.unit.key]} current={item.unit.key === unit} arrive={item.unit.key === unit ? arrive : undefined} mark={mark} />;
       case 'gap':
         return <Gap key={item.key} row={item.row} onUnfold={onUnfold} />;
+      case 'fold':
+        return <Fold key={item.key} row={item.row} onOpen={onOpenFold} />;
       case 'composer':
         return <Composer key={item.key} path={path} at={item.at} oneSide={oneSide} onDone={onComposed} />;
       case 'note':
@@ -247,7 +264,65 @@ function Gap({ row, onUnfold }: { row: GapRow; onUnfold: (at: LinePlace) => void
   );
 }
 
+/**
+ * A run of changed lines an agent folded away: how many, on which side, and why, in the agent's
+ * words with `names` set as code. Pressed, it opens where it stands. Never counted as read.
+ */
+function Fold({ row, onOpen }: { row: FoldRow; onOpen: (ids: readonly string[]) => void }) {
+  const { fold, added, removed } = row;
+  const lines = (n: number, kind: string) => `${n} ${kind} line${n === 1 ? '' : 's'}`;
+  const what = added && removed ? lines(added + removed, 'changed') : added ? lines(added, 'added') : lines(removed, 'removed');
+  return (
+    <Button look="link" title="Show the folded lines" aria-label={`Show ${what}, folded by an agent: ${fold.why}`} data-fold={row.ids.join(' ')} onClick={() => onOpen(row.ids)} style={[styles.fold, added && removed ? styles.foldBoth : removed ? styles.foldOld : styles.foldNew]}>
+      <span {...stylex.props(styles.foldMark)}>⋯</span>
+      <span {...stylex.props(styles.foldWhat)}>{`${what} folded:`}</span>
+      <span {...stylex.props(styles.foldWhy)}>
+        {prose(fold.why)
+          .flat()
+          .map((piece, i) =>
+            piece.code ? (
+              <code key={i} {...stylex.props(styles.foldCode)}>
+                {piece.text}
+              </code>
+            ) : (
+              piece.text
+            ),
+          )}
+      </span>
+    </Button>
+  );
+}
+
 const styles = stylex.create({
+  fold: {
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: 8,
+    width: '100%',
+    paddingBlock: 4,
+    paddingInline: '22px 12px',
+    borderTopWidth: 1,
+    borderTopStyle: 'dashed',
+    borderTopColor: color.lineStrong,
+    borderBottomWidth: 1,
+    borderBottomStyle: 'dashed',
+    borderBottomColor: color.lineStrong,
+    borderRadius: 0,
+    color: color.textMuted,
+    textDecorationLine: 'none',
+    fontFamily: font.ui,
+    fontSize: 12,
+    lineHeight: 1.45,
+    textAlign: 'start',
+    whiteSpace: 'normal',
+  },
+  foldNew: { backgroundColor: { default: `color-mix(in srgb, ${color.added} 5%, ${color.surface1})`, ':hover': `color-mix(in srgb, ${color.added} 10%, ${color.surface1})` } },
+  foldBoth: { backgroundColor: { default: color.surface1, ':hover': color.surface2 } },
+  foldOld: { backgroundColor: { default: `color-mix(in srgb, ${color.removed} 5%, ${color.surface1})`, ':hover': `color-mix(in srgb, ${color.removed} 10%, ${color.surface1})` } },
+  foldMark: { flexShrink: 0, color: color.text, fontFamily: font.mono, fontWeight: 700 },
+  foldWhat: { flexShrink: 0, color: color.text, fontWeight: 600 },
+  foldWhy: { minWidth: 0 },
+  foldCode: { paddingInline: 3, backgroundColor: color.surface2, fontFamily: font.mono, fontSize: '0.92em' },
   block: {
     marginBottom: 12,
     borderWidth: 1,

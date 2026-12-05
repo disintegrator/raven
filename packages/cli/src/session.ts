@@ -9,8 +9,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handlers, type Handlers, type ReviewEngine } from '@raven/core';
-import { methods, type ChangeSetSummary, type Comment, type Inquiry, type MethodName } from '@raven/protocol';
-import type { Described, InquiryInput } from './background.ts';
+import { methods, type ChangeSetSummary, type Comment, type FocusFold, type Inquiry, type MethodName, type ShownAs } from '@raven/protocol';
+import type { Described, FocusInput, InquiryInput } from './background.ts';
 import { body, HttpError, pageHeaders, pageHtml, pageScript, send } from './front.ts';
 import { shareFile } from './share.ts';
 
@@ -115,9 +115,44 @@ export class ReviewSession {
     }
     return {
       base: summary.baseRef, head: summary.worktree ? 'the working tree' : summary.head,
-      files: summary.files.map((f) => ({ path: f.path, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.disposition === 'skipped' ? { skipped: true as const } : {}), units: units.get(f.path) ?? [] })),
+      files: summary.files.map((f) => {
+        const changed = f.disposition === 'skipped' || f.binary ? undefined : this.changedLines(summary.id, f.path);
+        return { path: f.path, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.disposition === 'skipped' ? { skipped: true as const } : {}), units: units.get(f.path) ?? [], ...changed };
+      }),
       inquiries: (await this.engine.inquiries(summary.id)).map((q) => ({ title: q.title, author: q.author, stops: q.stops.length })),
+      focus: await this.engine.focus(summary.id).then((f) => ({ folds: f.folds.filter((x) => !x.stale).length, view: f.view.shown, by: f.view.by })),
     };
+  }
+
+  /** The runs of lines a file's change adds and removes, as a fold names them. */
+  private changedLines(changeSetId: string, path: string): { added: Array<[number, number]>; removed: Array<[number, number]> } | undefined {
+    try {
+      const view = this.engine.file(changeSetId, path);
+      const whole = (text: string | undefined): Array<[number, number]> => {
+        const n = text === undefined ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+        return n ? [[1, n]] : [];
+      };
+      // A file added or removed whole has every line changed on its one side.
+      if (view.oldText === undefined) return { added: whole(view.newText), removed: [] };
+      if (view.newText === undefined) return { added: [], removed: whole(view.oldText) };
+      return { added: view.added, removed: view.removed };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Folds runs of changed lines away in this review, checked against the change as it stands now. */
+  async putFocus(input: FocusInput): Promise<FocusFold[]> {
+    await this.opened;
+    const { id } = await this.open(undefined);
+    return (await this.engine.putFocus(id, input)).folds;
+  }
+
+  /** Shows this review in a view, on every page open on it. */
+  async setView(shown: ShownAs): Promise<ShownAs> {
+    await this.opened;
+    const { id } = await this.open(undefined);
+    return (await this.engine.setFocusView(id, shown)).shown;
   }
 
   /** Writes a line of inquiry out in this review, checked against the checkout as it stands now. */

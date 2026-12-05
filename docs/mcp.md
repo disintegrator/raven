@@ -32,6 +32,8 @@ The host starts `raven mcp` itself, so `raven` must be on the host's `PATH` (see
 | `wait_for_review` | Waits for your answer to an open review, and returns it |
 | `describe_review` | Says what an open review holds: its files, and the changed declarations with their lines |
 | `add_inquiry` | Writes an explanation into an open review, for you to walk there |
+| `focus_review` | Folds runs of changed lines that need no reading away, each with why |
+| `configure_review` | Sets the view every page open on the review shows: Focus, Diff or File |
 
 They are two because a tool's result reaches the agent only when the tool ends: the link has to be
 in your hands before anybody waits on it. A review goes like this:
@@ -51,7 +53,8 @@ the call itself waits, a while at a time: "How long a call waits".
 `base`, `head` and `title`, as `raven review` does. Asked again for the same checkout, it returns
 the same page, with your marks and comments as you left them.
 
-The last two are for explaining a change, not for reviewing it: "Having a change explained" below.
+`describe_review` and `add_inquiry` are for explaining a change, not for reviewing it: "Having a
+change explained" below. The last two shape what the review shows: "A focused review" below.
 
 ## Getting the link to you
 
@@ -108,6 +111,35 @@ What holds:
 - **Written again, an inquiry is replaced.** The agent can refine one by writing it again under the
   same title. **Remove** on a note, or "Remove it from this review" in the outline, takes them away.
 - **They go with a shared file**, with the code each stop shows.
+
+## A focused review
+
+A large change made by an agent is often mostly churn: imports, a rename at every call, the same
+edit in many places. The agent that made it knows which lines those are, so it can fold them away,
+and you read what carries meaning. That is the Focus view, which a review opens in unless your
+settings say otherwise (`[review]` in `docs/settings.md`).
+
+1. The agent calls `describe_review`, which lists for each file the runs of lines it adds and
+   removes.
+2. It calls `focus_review` with runs of those lines, each with a few words of why. Each call
+   replaces the folds before it.
+3. In the page, each run is one row: "2 changed lines folded: the rename of `getUser` to `loadUser`,
+   at a call". Press it and its lines are back where it stood. The Diff view shows every changed
+   line, folded or not.
+
+What holds, since the agent that made the change is the one choosing what you do not read:
+
+- **A fold is never hidden.** It is a row that says how many lines and why, and opens in one click.
+- **Folded lines are not counted as read**, nor as to be read: the progress at the top leaves them
+  out, and says how many there are.
+- **What is said stays in view.** A fold is refused where a note or a comment is on its lines, and a
+  note or comment written later lets the fold go.
+- **A whole file is never folded.** That is what rules are for, and rules are yours.
+- **Only changed lines.** A fold of lines that change again since is let go.
+
+`configure_review` sets the view every page open on the review shows. It overrides your settings
+and what the page showed. You can choose another view in the page, and yours stands until the agent
+asks again.
 
 ## The skill
 

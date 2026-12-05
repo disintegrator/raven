@@ -11,6 +11,7 @@ import { appHotkeys } from '../../hotkeys.ts';
 import { count, plural } from '../../lib/format.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
 import { FoldButton } from '../canvas/dock.tsx';
+import { FocusWatch } from '../focus/watch.tsx';
 import { NotesWatch } from '../notes/watch.tsx';
 import { Inquiries } from './inquiries.tsx';
 import { Skipped } from './skipped.tsx';
@@ -45,6 +46,7 @@ export function Outline() {
         </div>
         <Inquiries />
         <NotesWatch />
+        <FocusWatch />
         {mode === 'outline' ? (
           <p {...stylex.props(styles.note)}>Grouped by package, largest change first; tests after the code they test. An agent-written guide will replace this order.</p>
         ) : null}

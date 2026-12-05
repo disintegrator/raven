@@ -42,20 +42,27 @@ export function outlineGroups(mode: OutlineMode, files: readonly ChangedFile[]):
 export const outlineOrder = (groups: readonly FileGroup[]): ChangedFile[] => groups.flatMap((g) => g.files);
 
 export interface Progress {
-  /** Changed lines in units marked as viewed. */
+  /** Changed lines in units marked as viewed, but for those folded away. */
   done: number;
+  /** Changed lines to read: every one but those folded away. */
   total: number;
   percent: number;
+  /** Changed lines an agent folded away: never counted as read, nor as to be read (decision 0016). */
+  folded: number;
 }
 
-export function progressOf(segments: readonly Segment[], viewed: ReviewState['viewed']): Progress {
+export function progressOf(segments: readonly Segment[], viewed: ReviewState['viewed'], foldedIn: ReadonlyMap<string, number> = new Map()): Progress {
   let done = 0;
   let total = 0;
+  let folded = 0;
   for (const s of segments) {
-    total += s.additions + s.deletions;
-    if (viewed[s.key] === 'viewed') done += s.additions + s.deletions;
+    const changed = s.additions + s.deletions;
+    const away = Math.min(changed, foldedIn.get(s.key) ?? 0);
+    folded += away;
+    total += changed - away;
+    if (viewed[s.key] === 'viewed') done += changed - away;
   }
-  return { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
+  return { done, total, percent: total ? Math.round((done / total) * 100) : 0, folded };
 }
 
 /** Where a file stands: every unit of it viewed, or some unit changed since it was viewed. */

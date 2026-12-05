@@ -2,7 +2,8 @@
 // review's page is, and what its answer is. What `raven mcp` builds on (mcp.ts for a call that
 // waits, tasks.ts for a wait that runs as a task). The command line asks the same process in its
 // own way (review.ts), since it also has things to print while it waits.
-import { connect, ensure, hear, say, type Event, type InquiryInput, type Request } from './background.ts';
+import { connect, ensure, hear, say, type Event, type FocusInput, type InquiryInput, type Request } from './background.ts';
+import type { ShownAs } from '@raven/protocol';
 
 /** One question about a review that is open already, and its one answer. */
 async function once<K extends Event['event']>(request: Request, kind: K, env: Record<string, string | undefined>): Promise<Extract<Event, { event: K }>> {
@@ -55,6 +56,12 @@ export async function pageFor(request: Extract<Request, { op: 'review' }>, env: 
 
 /** Writes a line of inquiry out in an open review. Says where the review's page is, for whoever reads it. */
 export const inquire = (id: string, inquiry: InquiryInput, env: Record<string, string | undefined>) => once({ op: 'inquiry', id, inquiry }, 'inquiry', env);
+
+/** Folds runs of changed lines away in an open review. */
+export const focusOn = (id: string, focus: FocusInput, env: Record<string, string | undefined>) => once({ op: 'focus', id, focus }, 'focused', env);
+
+/** Shows an open review in a view, on every page open on it. */
+export const showAs = (id: string, shown: ShownAs, env: Record<string, string | undefined>) => once({ op: 'view', id, shown }, 'shown', env);
 
 export interface Waiting {
   /** How long to wait, in milliseconds. */

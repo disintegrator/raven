@@ -126,9 +126,12 @@ test('a snapshot holds the change, the review, the canvas and what each pane sho
     captureKey('history.commit', { sha: repo.first }),
     // The lines of inquiry written out for the review: none here.
     captureKey('notes.get', {}),
+    captureKey('focus.get', {}),
   ];
   assert.deepEqual(Object.keys(snapshot.captures).sort(), expected.sort());
   assert.deepEqual(snapshot.captures[captureKey('notes.get', {})], { inquiries: [] });
+  // What an agent folded away goes with it, and the view the review opens in: here nothing, and the settings' Focus.
+  assert.deepEqual(snapshot.captures[captureKey('focus.get', {})], { folds: [], view: { shown: 'focus', by: 'settings' } });
   assert.deepEqual(snapshot.captures[captureKey('file.get', { path: 'square.go' })], JSON.parse(JSON.stringify(e.file(id, 'square.go'))));
   const view = snapshot.captures[captureKey('file.get', { path: 'shape.go' })] as FileView;
   assert.equal(view.newText, SHAPE);
@@ -482,11 +485,12 @@ test("a shared file opens from disk with no server: the author's place, side tri
   // A copy shows a file as its diff or whole as well: it carries both sides of every file it shows.
   const choice = page.locator('[data-place]').getByRole('radiogroup', { name: 'How much of the file is shown' });
   const diff = await shows(page);
-  assert.match(diff, /^Diff \d+$/);
+  assert.match(diff, /^Focus \d+$/, 'a copy opens in the view the review opens in');
   await choice.getByRole('radio', { name: 'File' }).click();
   await page.waitForFunction(() => document.querySelector('[data-place] [role="radiogroup"] [aria-checked="true"]')?.textContent === 'File');
   assert.notEqual(await shows(page), diff);
-  await choice.getByRole('radio', { name: 'Diff' }).click();
+  // Back in Focus, with nothing folded: the same lines as before.
+  await choice.getByRole('radio', { name: 'Focus' }).click();
   await page.waitForFunction((was) => {
     const place = document.querySelector('[data-place]')!;
     return `${place.querySelector('[role="radiogroup"] [aria-checked="true"]')?.textContent} ${place.querySelectorAll('[data-line]').length}` === was;

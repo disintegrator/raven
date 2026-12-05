@@ -97,7 +97,7 @@ test('the server says what it is for, and offers two tools that say how they go 
   assert.match(client.getInstructions() ?? '', /\n2\. Call wait_for_review .* call it again\. On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again\.\n/);
 
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry']);
+  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'focus_review', 'configure_review']);
   const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
   assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Write the link in your reply to the user \(they see your reply, not tool results\), then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
   assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
@@ -350,7 +350,7 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
     if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
     else assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry']);
+    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'focus_review', 'configure_review']);
     // The skill comes over the same wire.
     const offered = new SkillsClient(client);
     assert.equal((await offered.read((await offered.list()).skills[0]!)).text, skillInRepo());
@@ -525,10 +525,10 @@ test('add_inquiry writes an explanation into an open review, checked against the
   const described = await client.callTool({ name: 'describe_review', arguments: { review_id: opened.review_id } });
   assert.ok(!described.isError, textOf(described));
   assert.deepEqual(described.structuredContent, {
-    title: 'feature', base: 'base', head: 'the working tree', link: opened.link, inquiries: [],
-    files: [{ path: 'a.go', status: 'modified', additions: 2, deletions: 0, units: [{ name: 'Two', kind: 'func', lines: [5, 5] }] }],
+    title: 'feature', base: 'base', head: 'the working tree', link: opened.link, inquiries: [], focus: { folds: 0, view: 'focus', by: 'settings' },
+    files: [{ path: 'a.go', status: 'modified', additions: 2, deletions: 0, units: [{ name: 'Two', kind: 'func', lines: [5, 5] }], added: [[4, 5]], removed: [] }],
   });
-  assert.equal(textOf(described), 'The review of "feature" compares the working tree against base: 1 file.\na.go (modified, +2 -0): Two 5-5');
+  assert.equal(textOf(described), 'The review of "feature" compares the working tree against base: 1 file.\na.go (modified, +2 -0): Two 5-5; adds 4-5\nIt opens in the focus view (the user\'s settings).');
   assert.deepEqual([(await client.callTool({ name: 'describe_review', arguments: { review_id: 'never-opened' } })).isError, (await client.listTools()).tools.find((t) => t.name === 'describe_review')!.annotations?.readOnlyHint], [true, true]);
 
   // Three stops: lines of a changed file, a file as a whole, and a file the change did not touch.
@@ -582,6 +582,60 @@ test('add_inquiry writes an explanation into an open review, checked against the
   writeFileSync(join(repo.dir, 'a.go'), 'package app\n\nfunc One() int { return 2 }\n\nfunc Two() int { return One() + One() }\n');
   const moved = String((await call(at, '/api/open', { scope: 'all' })).json.id);
   assert.deepEqual(((await call(at, '/api/rpc/notes.get', { changeSetId: moved })).json as { inquiries: Array<{ stops: Array<{ stale?: boolean }> }> }).inquiries.map((x) => x.stops.map((s) => s.stale ?? false)), [[true], [false]]);
+});
+
+test('focus_review folds mechanical lines away, each checked, and configure_review sets the view every page shows', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  // Uncommitted work too: One returns 20 now. The change adds lines 3 to 5 and removes the old line 3.
+  // (A file of another size: git takes one of the same size, written in the same second, as unchanged.)
+  writeFileSync(join(repo.dir, 'a.go'), 'package app\n\nfunc One() int { return 20 }\n\nfunc Two() int { return One() + One() }\n');
+  const client = await host(w, repo.dir);
+  const { opened } = await open(client, { base: 'base' });
+  const at = pageAt(opened.link);
+  const change = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  const focus = async () => (await call(at, '/api/rpc/focus.get', { changeSetId: change })).json as { folds: Array<{ path: string; side: string; line: number; endLine?: number; why: string; quote: string }>; author?: string; view: { shown: string; by: string } };
+  const fold = (folds: unknown[]) => client.callTool({ name: 'focus_review', arguments: { review_id: opened.review_id, folds } });
+
+  // What a fold can take: describe_review lists each file's added and removed lines.
+  const described = (await client.callTool({ name: 'describe_review', arguments: { review_id: opened.review_id } })).structuredContent as { files: Array<{ added: unknown; removed: unknown }>; focus: unknown };
+  assert.deepEqual([described.files[0]!.added, described.files[0]!.removed, described.focus], [[[3, 5]], [[3, 3]], { folds: 0, view: 'focus', by: 'settings' }]);
+
+  // Two folds: the blank line, and the old line with the one that took its place, said the same way.
+  const done = await fold([{ path: 'a.go', line: 4, why: 'a blank line' }, { path: 'a.go', side: 'old', line: 3, why: 'the value `One` returns' }, { path: 'a.go', line: 3, why: 'the value `One` returns' }]);
+  assert.ok(!done.isError, textOf(done));
+  assert.deepEqual(done.structuredContent, { folds: 3, lines: 3, link: opened.link, message: '3 runs of changed lines (3 lines) are folded in the review of "feature". In the Focus view each shows as one row saying why, which the user can open; they are not counted as read. This replaces any folded before.' });
+  const kept = await focus();
+  assert.deepEqual([kept.author, kept.folds.map((f) => [f.side, f.line, f.why, f.quote])], ['An agent', [['new', 4, 'a blank line', ''], ['old', 3, 'the value `One` returns', 'func One() int { return 1 }'], ['new', 3, 'the value `One` returns', 'func One() int { return 20 }']]]);
+
+  // Each fold is checked, and the first that is wrong is refused by name; nothing of that call is kept.
+  await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'Why Two', stops: [{ path: 'a.go', line: 5, note: 'It doubles `One`.' }] } });
+  for (const [folds, why] of [
+    [[{ path: 'a.go', line: 1, why: 'x' }], 'Fold 1 (a.go new 1): line 1 is not a line the change adds. A fold takes changed lines only: describe_review lists them.'],
+    [[{ path: 'a.go', line: 5, why: 'x' }], 'Fold 1 (a.go new 5): there is a note on line 5. A place with a note is something to read: it is not folded.'],
+    [[{ path: 'b.go', line: 1, why: 'x' }], 'Fold 1 (b.go new 1): the review shows no such file. Folds are for files of the change, by their paths from the repository\'s root.'],
+    [[{ path: 'a.go', line: 3, end_line: 4, why: 'x' }, { path: 'a.go', line: 4, why: 'y' }], 'Fold 2 (a.go new 4): line 4 is on another fold already.'],
+  ] as const) {
+    const refused = await fold([...folds]);
+    assert.deepEqual([refused.isError, textOf(refused)], [true, why]);
+  }
+  // Every changed line of a file is never folded: a whole file is left out by a rule, which is the reviewer's.
+  await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'Why Two', stops: [{ path: 'go.mod', note: 'Elsewhere.' }] } });
+  const all = await fold([{ path: 'a.go', line: 3, end_line: 5, why: 'x' }, { path: 'a.go', side: 'old', line: 3, why: 'x' }]);
+  assert.deepEqual([all.isError, textOf(all)], [true, 'Folds on a.go take every line it changes. A whole file is left out by a rule the reviewer sets, not by a fold: leave its telling lines unfolded.']);
+  assert.equal((await focus()).folds.length, 3);
+
+  // The view: the user's settings, until an agent asks for another, on every page.
+  assert.deepEqual((await focus()).view, { shown: 'focus', by: 'settings' });
+  const set = await client.callTool({ name: 'configure_review', arguments: { review_id: opened.review_id, view: 'file' } });
+  assert.match(textOf(set), /^The review of "feature" now shows the file view, on every page open on it\./);
+  assert.deepEqual([(await focus()).view.shown, (await focus()).view.by], ['file', 'agent']);
+  const wrong = await client.callTool({ name: 'configure_review', arguments: { review_id: opened.review_id, view: 'split' } });
+  assert.equal(wrong.isError, true);
+
+  // An empty list unfolds everything.
+  assert.equal(textOf(await fold([])), 'Nothing is folded in the review of "feature" now.');
+  assert.deepEqual([(await focus()).folds, (await focus()).author], [[], undefined]);
 });
 
 test('raven mcp --no-tasks has every host wait in the call, and says nothing of tasks', async () => {

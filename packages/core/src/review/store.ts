@@ -12,7 +12,7 @@ import { appendFile, copyFile, mkdir, readFile, rename, writeFile } from 'node:f
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import {
-  Canvas, CANVAS_FORMAT, CANVAS_VERSION, emptyCanvas, Notes, NOTES_FORMAT, NOTES_VERSION, REVIEW_LOG_FORMAT, REVIEW_LOG_VERSION, versionOf,
+  Canvas, CANVAS_FORMAT, CANVAS_VERSION, emptyCanvas, Focus, FOCUS_FORMAT, FOCUS_VERSION, Notes, NOTES_FORMAT, NOTES_VERSION, REVIEW_LOG_FORMAT, REVIEW_LOG_VERSION, versionOf,
   type Comment, type Inquiry, type CommentAnchor, type ReviewState, type Segment, type ViewedState,
 } from '@raven/protocol';
 
@@ -65,12 +65,44 @@ export class ReviewStore {
   readonly canvasFile: string;
   /** What was written to explain the change: a record of its own as well. */
   readonly notesFile: string;
+  /** What an agent folded away, and the view it asked for: a record of its own too. */
+  readonly focusFile: string;
 
   constructor(commonDir: string, reviewId: string, root = stateRoot()) {
     const name = join(root, repoSlug(commonDir), reviewId.replace(/[^\w.-]/g, '_'));
     this.file = `${name}.jsonl`;
     this.canvasFile = `${name}.canvas.json`;
     this.notesFile = `${name}.notes.json`;
+    this.focusFile = `${name}.focus.json`;
+  }
+
+  /**
+   * What an agent did to focus this review. Read from the file each time, as the notes are: an
+   * agent's host writes it through another process. Nothing folded when nothing is kept, or what is
+   * kept is not a focus; a record from a newer raven is refused, and so never written over.
+   */
+  async focus(): Promise<Focus> {
+    const none: Focus = { format: FOCUS_FORMAT, version: FOCUS_VERSION, folds: [] };
+    if (!existsSync(this.focusFile)) return none;
+    let record: unknown;
+    try {
+      record = JSON.parse(await readFile(this.focusFile, 'utf8'));
+    } catch {
+      return none;
+    }
+    if (versionOf(record, FOCUS_FORMAT, FOCUS_VERSION) === undefined) return none;
+    const parsed = Focus.safeParse(record);
+    return parsed.success ? parsed.data : none;
+  }
+
+  /** Changes the focus, one change after another. */
+  async changeFocus(change: (focus: Focus) => Focus): Promise<void> {
+    const done = this.writes.then(async () => {
+      const focus = change(await this.focus());
+      await writeWhole(this.focusFile, `${JSON.stringify(focus, null, 1)}\n`);
+    });
+    this.writes = done.catch(() => {});
+    await done;
   }
 
   /**

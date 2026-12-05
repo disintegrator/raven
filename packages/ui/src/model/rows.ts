@@ -1,6 +1,6 @@
 // The rows of a unified diff, rebuilt from both texts and the exact changed lines. Unchanged lines appear
 // in the same order on both sides, so a two-pointer walk is enough; no patch text is needed.
-import type { FileView, Segment } from '@raven/protocol';
+import type { FileView, FocusFold, Segment } from '@raven/protocol';
 
 export type LineRow = {
   kind: 'line';
@@ -14,6 +14,19 @@ export type LineRow = {
 /** A run of unchanged lines folded away; `start` is the first old and new line it hides. */
 export type GapRow = { kind: 'gap'; oldStart: number; newStart: number; count: number };
 export type Row = LineRow | GapRow;
+/** A run of changed lines an agent folded away, shut: one row saying how many and why (model/focus.ts). */
+export type FoldRow = {
+  kind: 'fold';
+  /** The first fold of the run, which says why. */
+  fold: FocusFold;
+  /** Every fold of the run: folds side by side that say the same are one row (a line removed, and the line that took its place). */
+  ids: string[];
+  added: number;
+  removed: number;
+  segmentKey?: string;
+};
+/** A row as the code shows it: in the Focus view, some are folds. */
+export type ShownRow = Row | FoldRow;
 
 const toSet = (ranges: Array<[number, number]>) => {
   const s = new Set<number>();

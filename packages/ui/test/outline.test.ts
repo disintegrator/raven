@@ -44,10 +44,10 @@ test('grouping leaves the list it was given as it was', () => {
 
 test('progress counts the changed lines of the units that are viewed', () => {
   const units = [unit('a.go', 'One', 4, 2), unit('a.go', 'Two', 3), unit('b.go', 'Three', 1)];
-  assert.deepEqual(progressOf(units, {}), { done: 0, total: 10, percent: 0 });
+  assert.deepEqual(progressOf(units, {}), { done: 0, total: 10, percent: 0, folded: 0 });
   // A unit that changed after it was viewed is to be read again: it does not count.
-  assert.deepEqual(progressOf(units, { 'a.go#One': 'viewed', 'a.go#Two': 'changed' }), { done: 6, total: 10, percent: 60 });
-  assert.deepEqual(progressOf([], {}), { done: 0, total: 0, percent: 0 });
+  assert.deepEqual(progressOf(units, { 'a.go#One': 'viewed', 'a.go#Two': 'changed' }), { done: 6, total: 10, percent: 60, folded: 0 });
+  assert.deepEqual(progressOf([], {}), { done: 0, total: 0, percent: 0, folded: 0 });
 });
 
 test('a file is done when every unit of it is viewed, and changed when one changed since', () => {

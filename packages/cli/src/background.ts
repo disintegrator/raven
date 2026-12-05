@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateRoot } from '@raven/core';
 import { compiled, version } from './build-info.ts';
-import type { Comment, Inquiry } from '@raven/protocol';
+import type { Comment, FocusFold, Inquiry, ShownAs } from '@raven/protocol';
 
 /** A review as an agent needs to know it to write about it: what it compares, its files, and the units of each. */
 export interface Described {
@@ -23,8 +23,19 @@ export interface Described {
     skipped?: true;
     /** The changed declarations, each with its lines in the file as it stands. */
     units: Array<{ name: string; kind: string; lines?: [number, number] }>;
+    /** The lines the change adds, in the file as it stands, and removes, in the file as it was: first and last of each run. */
+    added?: Array<[number, number]>;
+    removed?: Array<[number, number]>;
   }>;
   inquiries: Array<{ title: string; author: string; stops: number }>;
+  /** How many runs an agent folded away, and the view the review opens in. */
+  focus: { folds: number; view: ShownAs; by: 'agent' | 'settings' };
+}
+
+/** Runs of changed lines to fold away in the Focus view, as an agent gives them. */
+export interface FocusInput {
+  author?: string;
+  folds: Array<{ path: string; side: 'new' | 'old'; line: number; endLine?: number; why: string }>;
 }
 
 /** A line of inquiry as whoever writes it gives it: a title, what it adds up to, and the places that show it. */
@@ -51,6 +62,10 @@ export type Request =
   | { op: 'inquiry'; id: string; inquiry: InquiryInput }
   /** What an open review holds: its files and their units, and what has been written to explain it. */
   | { op: 'describe'; id: string }
+  /** Folds runs of changed lines away in an open review, in place of those folded before. */
+  | { op: 'focus'; id: string; focus: FocusInput }
+  /** Shows an open review in this view, on every page open on it. */
+  | { op: 'view'; id: string; shown: ShownAs }
   /** The command has the answer it was sent. */
   | { op: 'ack' }
   | { op: 'status' }
@@ -75,6 +90,8 @@ export type Event =
   | { event: 'status'; pid: number; port: number; fingerprint: string; startedAt: string; sessions: SessionInfo[]; published?: string; unpublished?: string }
   | ({ event: 'inquiry'; inquiry: Inquiry } & SessionInfo)
   | ({ event: 'described'; change: Described } & SessionInfo)
+  | ({ event: 'focused'; folds: FocusFold[] } & SessionInfo)
+  | ({ event: 'shown'; shown: ShownAs } & SessionInfo)
   | { event: 'stopping' }
   | { event: 'error'; message: string };
 

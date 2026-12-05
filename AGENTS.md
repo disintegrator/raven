@@ -65,6 +65,8 @@ Everything is under `packages/ui/src/app`.
   - `place`: a file open on the canvas, and your place among them; find in it (`find.tsx`, which the
     header reaches too). `code`: a file's code, its lines and units, and the history lane at their
     left. `notes`: the notes written into a review, and the seam the canvas walks through.
+    `focus`: what an agent folded away, the view a file's code shows in (Focus, Diff or File), and
+    an agent's choice of view reaching a page that is open (decision 0016).
 - `components/`: the controls the features are built from. Each is a ui-sdk part with its look.
 - `data/`: what is read from the host. `queries.ts` has a query for each thing, `load.ts` reads the
   change, and the hooks in `change.ts` give it to a feature.
@@ -72,10 +74,11 @@ Everything is under `packages/ui/src/app`.
 - `hotkeys.ts`: every key, named. `lib/`: small things with no better home.
 - What has no need of React or of a page stays outside the app, in `packages/ui/src/model`, with
   its tests in `packages/ui/test`: the outline's order, the canvas's layout, the code's rows and
-  what stands under them, notes, history, comments and the answer, the language servers.
+  what stands under them, notes, what an agent folded, history, comments and the answer, the
+  language servers.
 
 The app's tests are in `packages/cli/test`, one file for each part (`app`, `header`, `code`,
-`canvas`, `comments`, `history`, `lookups`, `servers`, `notes`, `walk`, `share`): a real browser, on
+`canvas`, `comments`, `history`, `lookups`, `servers`, `notes`, `walk`, `share`, `focus`): a real browser, on
 the page the real server gives and on a shared file. `ui.test.ts` drives it on a large change when a
 clone of gram is at `/tmp/raven-scratch/gram`.
 

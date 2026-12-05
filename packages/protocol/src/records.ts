@@ -147,6 +147,50 @@ export const NOTES_VERSION = 1;
 export const Notes = z.object({ format: z.literal(NOTES_FORMAT), version: z.literal(NOTES_VERSION), inquiries: z.array(Inquiry) });
 export type Notes = z.infer<typeof Notes>;
 
+// ------------------------------------------------------------------ the focus
+
+/** How a file's code is shown: its changes with what an agent folded away, its changes, or every line. */
+export const ShownAs = z.enum(['focus', 'diff', 'file']);
+export type ShownAs = z.infer<typeof ShownAs>;
+
+/**
+ * A run of changed lines an agent judged mechanical, folded away in the Focus view with why. Lines
+ * of one side: the file as it stands (`new`), or as it was (`old`, removed lines). Never every
+ * changed line of a file.
+ */
+export const FocusFold = z.object({
+  id: z.string(),
+  path: z.string(),
+  side: z.enum(['new', 'old']),
+  line: z.number().int().positive(),
+  endLine: z.number().int().positive().optional(),
+  /** Why these lines need no reading: "the rename of `cc_delim_re`, at each call". */
+  why: z.string(),
+  /** The lines as they read when folded, so a fold of lines that have changed since is let go. */
+  quote: z.string(),
+  /** Said when read, never kept: the lines no longer read as they did, and the fold is not applied. */
+  stale: z.boolean().optional(),
+});
+export type FocusFold = z.infer<typeof FocusFold>;
+
+/**
+ * What an agent did to focus a review: the runs it folded, and the view it asked the page to show.
+ * Folds are written whole each time; the view is set apart from them, each time it is asked for.
+ */
+export const FOCUS_FORMAT = 'raven.focus';
+export const FOCUS_VERSION = 1;
+export const Focus = z.object({
+  format: z.literal(FOCUS_FORMAT),
+  version: z.literal(FOCUS_VERSION),
+  folds: z.array(FocusFold),
+  /** Who folded them, and when. */
+  author: z.string().optional(),
+  at: z.string().optional(),
+  /** The view an agent asked for, and when: a page that sees a newer one shows it, whatever was chosen there. */
+  view: z.object({ shown: ShownAs, at: z.string() }).optional(),
+});
+export type Focus = z.infer<typeof Focus>;
+
 // ------------------------------------------------------------------ the snapshot
 
 export const SNAPSHOT_FORMAT = 'raven.snapshot';

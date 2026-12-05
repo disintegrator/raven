@@ -5,6 +5,7 @@ import { useHotkey } from '@tanstack/react-hotkeys';
 import { getRouteApi } from '@tanstack/react-router';
 import { Meter, MeterIndicator, MeterTrack } from '@ui-sdk/react/meter';
 import { useMemo } from 'react';
+import { foldedByUnit } from '../../../model/focus.ts';
 import { fileName, progressOf } from '../../../model/outline.ts';
 import { Button } from '../../components/button.tsx';
 import { Count } from '../../components/count.tsx';
@@ -21,6 +22,7 @@ import { WaitingBar } from '../answer/waiting-bar.tsx';
 import { BaseBar } from '../bases/base-bar.tsx';
 import { Journey } from '../canvas/journey.tsx';
 import { CommentsButton } from '../comments/comments-button.tsx';
+import { useFolds, useShownAs } from '../focus/focus.ts';
 import { LookupsButton } from '../servers/lookups-button.tsx';
 import { useFind } from '../place/find.tsx';
 import { CopyBar } from '../share/copy-bar.tsx';
@@ -62,8 +64,12 @@ export function Header() {
   useHotkey(appHotkeys['outline.mode'], () => chooseMode(shownMode === 'outline' ? 'files' : 'outline'));
   useHotkey(appHotkeys['rules.open'], openRules);
 
-  const progress = useMemo(() => progressOf(segments, review.viewed), [segments, review.viewed]);
+  // What an agent folded away is never counted as read, nor as to be read (decision 0016).
+  const folds = useFolds();
+  const shownAs = useShownAs();
+  const progress = useMemo(() => progressOf(segments, review.viewed, foldedByUnit(folds, segments)), [segments, review.viewed, folds]);
   const viewed = `${progress.percent}% viewed: ${count(progress.done)} of ${plural(progress.total, 'changed line')} in ${plural(change.shown.files, 'file')}`;
+  const showFolded = () => void navigate({ search: (s) => ({ ...s, view: 'diff' as const }) });
 
   return (
     <header {...stylex.props(styles.header)}>
@@ -117,6 +123,17 @@ export function Header() {
       </Meter>
       <div {...stylex.props(styles.caption)}>
         <span>{viewed}</span>
+        {progress.folded ? (
+          <span data-folded="" {...stylex.props(styles.folded)}>
+            {`${plural(progress.folded, 'changed line')} folded by an agent, not counted`}
+            {shownAs === 'focus' ? (
+              <Button look="link" title="Show every changed line: the Diff view" onClick={showFolded}>
+                Show them
+              </Button>
+            ) : null}
+          </span>
+        ) : null}
+        <span {...stylex.props(styles.grow)} />
         <span>
           {plural(change.skipped.files, 'file')} skipped by rules ({plural(change.skipped.additions + change.skipped.deletions, 'line')}), not counted
         </span>
@@ -194,4 +211,6 @@ const styles = stylex.create({
     color: color.textMuted,
     fontSize: 12,
   },
+  folded: { display: 'inline-flex', gap: 8, color: color.text },
+  grow: { flexGrow: 1 },
 });

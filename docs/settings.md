@@ -44,6 +44,9 @@ zig = [".zig", ".zon"]               # a language, and the file endings or whole
 tailscale = false                    # true: publish review pages over your tailnet; see below
 port = 7283                          # where the background process serves review pages
 idle = "30m"                         # it ends after this long with no page open and no command waiting
+
+[review]
+view = "focus"                       # the view a file's code opens in: "focus", "diff" or "file"; see below
 ```
 
 Every key is optional. A row for a built-in server keeps the built-in value of whatever it leaves
@@ -169,6 +172,20 @@ process runs. `--tailscale` and `--no-tailscale` say the same for one run.
 `port` is where the background process serves the pages, so that their address is the same from
 day to day; when another program has the port, any free one is used and the command says so. `idle`
 is how long the process stays when no review is open in a browser and no command is waiting.
+
+## `[review]`: the view a review opens in
+
+A file's code shows in one of three views, chosen above it in the page:
+
+- **Focus**: the changes, where any run of changed lines an agent folded away (`focus_review`,
+  `docs/mcp.md`) is one row saying why, which opens where it stands. Folded lines are not counted as
+  read, nor as to be read. With nothing folded, it shows what Diff shows.
+- **Diff**: every changed line, with the lines around it.
+- **File**: every line, with the changed lines marked.
+
+`view` is the one a review opens in. An agent can ask for another (`configure_review`), and its
+choice then shows on every page open on the review; your choice in the page comes last, and stands
+until the agent asks again.
 
 ## Memory
 

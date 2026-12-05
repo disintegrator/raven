@@ -1,6 +1,6 @@
 # The records raven keeps
 
-raven writes four kinds of record. Each one says what it is and which version of that it is, so
+raven writes five kinds of record. Each one says what it is and which version of that it is, so
 that a later raven can read it, and an earlier raven refuses it in so many words instead of
 misreading it.
 
@@ -9,6 +9,7 @@ misreading it.
 | Review log | `raven.review` | 1 | `<state>/<repository>/<review>.jsonl` | What a reviewer did: marks, comments, choices |
 | Canvas | `raven.canvas` | 1 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
 | Notes | `raven.notes` | 1 | `<state>/<repository>/<review>.notes.json` | What was written to explain the change |
+| Focus | `raven.focus` | 1 | `<state>/<repository>/<review>.focus.json` | What an agent folded away, and the view it asked for |
 | Snapshot | `raven.snapshot` | 1 | Inside a shared file (`docs/sharing.md`) | A whole review, to hand to somebody |
 
 `<state>` is `$XDG_STATE_HOME/raven`, usually `~/.local/state/raven`. `<repository>` is the
@@ -117,6 +118,30 @@ places that show it. One document, written whole each time it changes.
 - `author` on an inquiry is who began it; on a stop, who wrote that note when it was somebody else.
 - Notes are apart from the review log on purpose. The log is what the reviewer did, and its
   comments are what an agent is sent. A note explains, and is never sent.
+
+## The focus: `raven.focus`
+
+What an agent did to focus the review (decision 0016): the runs of changed lines it folded away,
+and the view it asked pages to show. One document, written whole each time it changes.
+
+```json
+{
+  "format": "raven.focus", "version": 1,
+  "folds": [
+    { "id": "1df265aa", "path": "api/handlers.go", "side": "new", "line": 15, "why": "the rename of `getUser`, at a call", "quote": "\tu := loadUser(r)" }
+  ],
+  "author": "An agent", "at": "…",
+  "view": { "shown": "focus", "at": "…" }
+}
+```
+
+- A fold is lines of one side: the file as it stands (`new`, added lines) or as it was (`old`,
+  removed lines). `quote` is what they said when folded; a fold whose lines no longer say that is
+  given out as `stale`, and not applied.
+- `folds` are replaced whole by each `focus_review`; `author` and `at` go with them. `view` is set
+  apart, by `configure_review`, and `at` is how an open page tells a new request from an old one.
+- A page applies a fold only while no note and no comment is on its lines. That is worked out when
+  the page draws it, not kept: a note written later lets the fold go at once.
 
 ## The snapshot: `raven.snapshot`
 

@@ -190,3 +190,12 @@ test('a repository is trusted when it, or a folder above it, is listed', () => {
   assert.equal(isTrusted(s, ['/tmp/worktrees/x']), false);
   assert.equal(isTrusted(read(''), ['/home/ada/work/api']), false);
 });
+
+test('the view a review opens in is Focus, unless the settings name another; a wrong one is reported', () => {
+  assert.equal(read('').review.view, 'focus');
+  assert.equal(read('[review]\nview = "diff"').review.view, 'diff');
+  assert.equal(read('[review]\nview = "file"').review.view, 'file');
+  const wrong = read('[review]\nview = "split"\nfold = true');
+  assert.equal(wrong.review.view, 'focus');
+  assert.deepEqual(wrong.problems, ['review.fold is not a setting this version knows (review has "view")', 'review.view must be "focus", "diff" or "file"']);
+});

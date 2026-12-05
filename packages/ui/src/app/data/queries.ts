@@ -1,7 +1,7 @@
 // What the app reads from its host, each as a query: a key to keep the answer under, and how to ask.
 // A component that needs one reads it with useSuspenseQuery; the route has asked by then.
 import { queryOptions } from '@tanstack/react-query';
-import type { PaneTarget, PreciseAnswer } from '@raven/protocol';
+import type { MethodOutput, PaneTarget, PreciseAnswer } from '@raven/protocol';
 import { placeLines } from '@raven/protocol/capture';
 import type { ReviewClient } from '../../client.ts';
 
@@ -56,6 +56,16 @@ export const agentsQuery = (client: ReviewClient) =>
  */
 export const notesQuery = (client: ReviewClient, changeSetId: string) =>
   queryOptions({ queryKey: ['notes', changeSetId], queryFn: async () => (await client.call('notes.get', { changeSetId })).inquiries });
+
+/** What a review is focused by when its host cannot say: nothing folded, and the Focus view. */
+export const NO_FOCUS: MethodOutput<'focus.get'> = { folds: [], view: { shown: 'focus', by: 'settings' } };
+
+/**
+ * What an agent folded away in the review, and the view it opens in (decision 0016). A copy of a
+ * review shared before there were folds, or a host that cannot say, has none.
+ */
+export const focusQuery = (client: ReviewClient, changeSetId: string) =>
+  queryOptions({ queryKey: ['focus', changeSetId], queryFn: () => client.call('focus.get', { changeSetId }).catch(() => NO_FOCUS) });
 
 /** A name clicked in the code, as a lookup asks about it: where it was clicked, on which side, at which column. */
 type Named = Extract<PaneTarget, { kind: 'symbol' }>;

@@ -28,7 +28,7 @@ import { CLIENT_CAPABILITIES_META_KEY, inputRequired, McpServer, MissingRequired
 import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
-import { answerOf, describe, inquire, pageFor, WHO, type Answer, type Page } from './ask.ts';
+import { answerOf, describe, focusOn, inquire, pageFor, showAs, WHO, type Answer, type Page } from './ask.ts';
 import { version } from './build-info.ts';
 import { openInBrowser } from './open.ts';
 import { SKILL_NAME, skillText } from './skill.ts';
@@ -87,6 +87,7 @@ const instructions = (asTasks: boolean) => [
   `2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${asTasks ? ' On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again.' : ''}`,
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
   'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a few sentences and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it.',
+  'To spare the user lines that need no reading: call describe_review, then focus_review with runs of changed lines to fold, each with why; configure_review sets the view the review shows.',
   // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
   `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
 ].join('\n');
@@ -165,11 +166,31 @@ const DescribedOut = z.object({
     path: z.string(), status: z.string(), additions: z.number().int(), deletions: z.number().int(),
     skipped: z.boolean().optional().describe('True when a rule leaves the file out of the review: generated code, a lockfile.'),
     units: z.array(z.object({ name: z.string(), kind: z.string(), lines: z.tuple([z.number().int(), z.number().int()]).optional().describe('First and last line in the file as it stands; absent for a declaration the change removed.') })).describe('The changed declarations: what the review shows the user, one at a time.'),
+    added: z.array(z.tuple([z.number().int(), z.number().int()])).optional().describe('The runs of lines the change adds, first and last, in the file as it stands: what a fold on the new side can take.'),
+    removed: z.array(z.tuple([z.number().int(), z.number().int()])).optional().describe('The runs of lines the change removes, first and last, in the file as it was: what a fold on the old side can take.'),
   })),
   more_files: z.number().int().optional().describe('How many more files the change has than are listed here.'),
   inquiries: z.array(z.object({ title: z.string(), author: z.string(), stops: z.number().int() })).describe('The lines of inquiry already written into this review.'),
+  focus: z.object({ folds: z.number().int(), view: z.enum(['focus', 'diff', 'file']), by: z.enum(['agent', 'settings']) }).describe('How many runs are folded away, and the view the review opens in: one an agent asked for, or the user\'s settings.'),
   link: z.string(),
 });
+const Ranges = (r: Array<[number, number]> | undefined) => (r ?? []).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(' ');
+const FocusInput = z.object({
+  review_id: z.string().describe('The review_id that open_review returned.'),
+  folds: z.array(z.object({
+    path: z.string().describe('A file of the change, from the repository\'s root.'),
+    side: z.enum(['new', 'old']).default('new').describe('new: lines the change adds, numbered in the file as it stands. old: lines it removes, numbered in the file as it was.'),
+    line: z.number().int().positive().describe('The first line to fold.'),
+    end_line: z.number().int().positive().optional().describe('The last line to fold, when more than one.'),
+    why: z.string().min(1).max(300).describe('What the folded lines are, in a few words, so the user can judge without reading them: "the rename of `cc_delim_re`, at each call", "imports", "the same assertion for each case".'),
+  })).max(400).describe('Runs of changed lines that need no reading. An empty list unfolds everything.'),
+});
+const Focused = z.object({ folds: z.number().int(), lines: z.number().int().describe('How many changed lines the folds take.'), link: z.string(), message: z.string() });
+const ConfigureInput = z.object({
+  review_id: z.string().describe('The review_id that open_review returned.'),
+  view: z.enum(['focus', 'diff', 'file']).describe('focus: the changes, with the runs you folded shown as one row each. diff: every changed line. file: every line of each file.'),
+});
+const Configured = z.object({ view: z.enum(['focus', 'diff', 'file']), link: z.string(), message: z.string() });
 /** No more files than this are listed: a larger change is described by its largest files. */
 const DESCRIBE_FILES = 300;
 const Inquired = z.object({
@@ -353,17 +374,47 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
       const files = all.slice(0, DESCRIBE_FILES);
       const lines = [
         `The review of "${said.title}" compares ${head} against ${base}: ${all.length} file${all.length === 1 ? '' : 's'}.`,
-        ...files.map((f) => `${f.path} (${f.status}, +${f.additions} -${f.deletions}${f.skipped ? ', skipped by a rule' : ''})${f.units.length ? `: ${f.units.map((u) => `${u.name}${u.lines ? ` ${u.lines[0]}-${u.lines[1]}` : ' (removed)'}`).join(', ')}` : ''}`),
+        ...files.map((f) => `${f.path} (${f.status}, +${f.additions} -${f.deletions}${f.skipped ? ', skipped by a rule' : ''})${f.units.length ? `: ${f.units.map((u) => `${u.name}${u.lines ? ` ${u.lines[0]}-${u.lines[1]}` : ' (removed)'}`).join(', ')}` : ''}${f.added?.length ? `; adds ${Ranges(f.added)}` : ''}${f.removed?.length ? `; removes ${Ranges(f.removed)}` : ''}`),
         ...(all.length > files.length ? [`And ${all.length - files.length} more files, each smaller than these.`] : []),
         ...(inquiries.length ? [`Lines of inquiry already written: ${inquiries.map((q) => `"${q.title}" by ${q.author}`).join(', ')}.`] : []),
+        `It opens in the ${said.change.focus.view} view (${said.change.focus.by === 'agent' ? 'asked for by an agent' : 'the user\'s settings'})${said.change.focus.folds ? `, with ${said.change.focus.folds} run${said.change.focus.folds === 1 ? '' : 's'} folded` : ''}.`,
       ];
       return {
         content: [text(lines.join('\n'))],
         structuredContent: {
           title: said.title, base, head, files: files.map((f) => ({ ...f, ...(f.skipped ? { skipped: true } : {}) })),
-          ...(all.length > files.length ? { more_files: all.length - files.length } : {}), inquiries, link: said.tailnet ?? said.url,
+          ...(all.length > files.length ? { more_files: all.length - files.length } : {}), inquiries, focus: said.change.focus, link: said.tailnet ?? said.url,
         },
       };
+    } catch (err) {
+      return failed(err);
+    }
+  };
+
+  const focusReview = async ({ review_id: id, folds }: z.infer<typeof FocusInput>): Promise<ToolResult> => {
+    try {
+      const said = await focusOn(id, {
+        author: WHO,
+        folds: folds.map((f) => ({ path: f.path, side: f.side, line: f.line, ...(f.end_line !== undefined ? { endLine: f.end_line } : {}), why: f.why })),
+      }, env);
+      const link = said.tailnet ?? said.url;
+      const n = said.folds.length;
+      const lines = said.folds.reduce((sum, f) => sum + (f.endLine ?? f.line) - f.line + 1, 0);
+      const message = n
+        ? `${n} run${n === 1 ? '' : 's'} of changed lines (${lines} line${lines === 1 ? '' : 's'}) ${n === 1 ? 'is' : 'are'} folded in the review of "${said.title}". In the Focus view each shows as one row saying why, which the user can open; they are not counted as read. This replaces any folded before.`
+        : `Nothing is folded in the review of "${said.title}" now.`;
+      return { content: [text(message)], structuredContent: { folds: n, lines, link, message } };
+    } catch (err) {
+      return failed(err);
+    }
+  };
+
+  const configureReview = async ({ review_id: id, view }: z.infer<typeof ConfigureInput>): Promise<ToolResult> => {
+    try {
+      const said = await showAs(id, view, env);
+      const link = said.tailnet ?? said.url;
+      const message = `The review of "${said.title}" now shows the ${said.shown} view, on every page open on it. The user can choose another there, and theirs stands until you ask again.`;
+      return { content: [text(message)], structuredContent: { view: said.shown, link, message } };
     } catch (err) {
       return failed(err);
     }
@@ -432,6 +483,29 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, addInquiry);
 
+  server.registerTool('focus_review', {
+    title: 'Fold what needs no reading',
+    description: [
+      'Folds runs of changed lines away in a review that open_review opened, so the user reads what carries meaning: the Focus view, which a review opens in unless the user chose otherwise, shows each run as one row saying why, that they can open.',
+      'Fold what you are sure is mechanical: imports, a rename repeated at each call, the same edit across many places once one is shown, regenerated tables. Leave anything that decides behaviour, and leave one example of a repeated change unfolded.',
+      'Call describe_review first: it lists the lines each file adds and removes, which are what a fold can take. A fold is refused, by name, when its lines are not changed lines, when a note or comment is on them, or when folds would take every changed line of a file. Folded lines are never counted as read.',
+      'Each call replaces the folds before it; an empty list unfolds everything.',
+    ].join(' '),
+    inputSchema: FocusInput,
+    outputSchema: Focused,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, focusReview);
+  server.registerTool('configure_review', {
+    title: 'Choose how the review is shown',
+    description: [
+      'Sets the view a review that open_review opened shows, on every page open on it: focus (the changes, with what you folded with focus_review as one row each), diff (every changed line) or file (every line of each file).',
+      'It takes the place of the user\'s own setting and of what the page showed. The user can still choose another view in the page, and theirs stands until you call this again, so call it only when the user asks, or when a view clearly serves what you are showing them.',
+    ].join(' '),
+    inputSchema: ConfigureInput,
+    outputSchema: Configured,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, configureReview);
+
   // Calls are answered here and not by the SDK's own handler, which holds every result to the tool's
   // declared output: a task is the one answer that is not that. So the two things that handler did
   // for these tools are done here: an unknown tool is refused, and arguments are checked.
@@ -446,6 +520,14 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     if (name === 'describe_review') {
       const args = DescribeInput.safeParse(given);
       return args.success ? describeReview(args.data) : refused(name, args.error);
+    }
+    if (name === 'focus_review') {
+      const args = FocusInput.safeParse(given);
+      return args.success ? focusReview(args.data) : refused(name, args.error);
+    }
+    if (name === 'configure_review') {
+      const args = ConfigureInput.safeParse(given);
+      return args.success ? configureReview(args.data) : refused(name, args.error);
     }
     if (name === 'add_inquiry') {
       const args = InquiryInput.safeParse(given);

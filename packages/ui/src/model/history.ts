@@ -3,7 +3,7 @@
 // about where it came from, and how a commit and its age are named.
 import type { CommitBrief, FileBlame } from '@raven/protocol';
 import type { CodeItem } from './code.ts';
-import type { Row } from './rows.ts';
+import type { ShownRow } from './rows.ts';
 
 const DAY = 86_400;
 const nowSeconds = () => Date.now() / 1000;
@@ -65,7 +65,7 @@ export function shaAt(blame: FileBlame): Map<number, string> {
  * The lane beside each line shown that was there at the merge base, by its old number. A commit is
  * named on the first line of each run of lines it last changed, as they are shown.
  */
-export function laneCells(rows: readonly Row[], blame: FileBlame, now = nowSeconds()): Map<number, LaneCell> {
+export function laneCells(rows: readonly ShownRow[], blame: FileBlame, now = nowSeconds()): Map<number, LaneCell> {
   const at = shaAt(blame);
   const cells = new Map<number, LaneCell>();
   let named = '';

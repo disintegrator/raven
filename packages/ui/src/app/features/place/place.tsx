@@ -1,14 +1,15 @@
 // A file open on the canvas: the root of its tree of side trips. The one the address names is your
-// place, where the reviewer is: its code as its diff or whole, the way to find in it, and the way on
-// to the next file. Whether a file shows whole is in the address; what was unfolded in a file, and
-// find, are its pane's own, and stay with it while another file is your place.
+// place, where the reviewer is: its code in Focus (its changes, with what an agent folded away as
+// one row each), as its diff, or whole; the way to find in it, and the way on to the next file. The
+// view the reviewer chose is in the address (focus/focus.ts); what was unfolded in a file, and find,
+// are its pane's own, and stay with it while another file is your place.
 import * as stylex from '@stylexjs/stylex';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import { getRouteApi } from '@tanstack/react-router';
 import { memo, Suspense, useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import type { ChangedFile, PaneTarget } from '@raven/protocol';
+import type { ChangedFile, PaneTarget, ShownAs } from '@raven/protocol';
 import { findHits, foldsIn, stepHit } from '../../../model/code.ts';
 import { notedLines } from '../../../model/notes.ts';
 import { foldRows } from '../../../model/rows.ts';
@@ -31,14 +32,15 @@ import { FindBar } from '../code/find-bar.tsx';
 import { keepPlace, type LinePlace } from '../code/keep-place.ts';
 import { useMarkViewed } from '../code/marks.ts';
 import { rowsOf } from '../code/rows.ts';
+import { useFocusRecord, useFoldsOf, useShownAs } from '../focus/focus.ts';
 import { useNotesOf } from '../notes/notes.ts';
 import { useFind } from './find.tsx';
 
 const route = getRouteApi('/');
 
-type Shown = 'diff' | 'file';
 const SHOWN = [
-  { value: 'diff', label: 'Diff', hint: 'The changed lines, with the lines around them (f)' },
+  { value: 'focus', label: 'Focus', hint: 'The changed lines, with what an agent folded away shown as one row each' },
+  { value: 'diff', label: 'Diff', hint: 'Every changed line, with the lines around them' },
   { value: 'file', label: 'File', hint: 'The whole file, with the changed lines marked in it (f)' },
 ] as const;
 
@@ -63,7 +65,9 @@ export interface RootPaneProps {
 export const RootPane = memo(function RootPane({ path, current, focused, width, widths, forks, marked, map, height }: RootPaneProps) {
   const { host, canvas } = useReviewContext();
   const { order, unitsByPath } = useOutline();
-  const { view, unit, mode } = route.useSearch();
+  const { unit, mode } = route.useSearch();
+  const view = useShownAs();
+  const { view: opensIn } = useFocusRecord();
   const navigate = route.useNavigate();
   const file = order.find((f) => f.path === path);
   const units = unitsByPath.get(path) ?? [];
@@ -88,8 +92,9 @@ export const RootPane = memo(function RootPane({ path, current, focused, width, 
     },
     [canvas, path],
   );
-  const [shown, choose] = usePending<Shown>(view, (next) => navigate({ search: (s) => ({ ...s, view: next }) }));
+  const [shown, choose] = usePending<ShownAs>(view, (next) => navigate({ search: (s) => ({ ...s, view: next }) }));
   const whole = shown === 'file' || unfolded;
+  const focus = shown === 'focus' && !whole;
   const name = fileName(path);
 
   const step = (by: number) => {
@@ -100,12 +105,14 @@ export const RootPane = memo(function RootPane({ path, current, focused, width, 
   const markFile = async () => {
     if (units.length) await marking.mutateAsync({ keys: units.map((u) => u.key), viewed: true });
   };
-  /** Shows the file as its diff or whole: the choice is what every file shows from now on. */
-  const showWhole = (next: boolean) =>
+  /** Shows the file in a view: the choice is what every file shows from now on. */
+  const show = (next: ShownAs) =>
     keepPlace(scroller.current, () => {
-      choose(next ? 'file' : 'diff');
-      if (!next) setUnfolded(false);
+      choose(next);
+      if (next !== 'file') setUnfolded(false);
     });
+  /** f: the whole file, and back to the view the review opens in (Focus, when that is the whole file too). */
+  const showWhole = (next: boolean) => show(next ? 'file' : opensIn.shown === 'file' ? 'focus' : opensIn.shown);
   const unfold = useCallback(
     (at: LinePlace) => {
       keepPlace(scroller.current, () => setUnfolded(true), at);
@@ -146,8 +153,8 @@ export const RootPane = memo(function RootPane({ path, current, focused, width, 
           <Forks n={forks} of={name} />
           <span {...stylex.props(styles.grow)} />
           {file ? (
-            <Suspense fallback={<ShownChoice of={name} current={current} whole={whole} same={false} onChoose={showWhole} />}>
-              <ShownChoiceOf file={file} current={current} whole={whole} onChoose={showWhole} />
+            <Suspense fallback={<ShownChoice of={name} current={current} shown={whole ? 'file' : shown} same={false} onChoose={show} />}>
+              <ShownChoiceOf file={file} current={current} shown={whole ? 'file' : shown} onChoose={show} />
             </Suspense>
           ) : null}
           {widths ? <WidthChoice of={name} width={width} onChoose={(w) => canvas.setWidth(`root:${path}`, w)} /> : null}
@@ -168,6 +175,7 @@ export const RootPane = memo(function RootPane({ path, current, focused, width, 
             <CodeArea
               file={file}
               whole={whole}
+              focus={focus}
               unit={current ? unit : undefined}
               finding={current && find.open}
               findField={findField}
@@ -214,33 +222,35 @@ export function NoFile() {
 
 interface ShownProps {
   current: boolean;
-  whole: boolean;
-  onChoose: (whole: boolean) => void;
+  shown: ShownAs;
+  onChoose: (shown: ShownAs) => void;
 }
 
 /**
- * Diff | File, for a file whose code has come: where the diff folds nothing, the two are the same.
- * What it folds is counted as the file's code folds it, with the lines notes are about kept in view.
+ * Focus | Diff | File, for a file whose code has come. Where an agent folded nothing in it and the
+ * diff folds nothing, the three are the same. What the diff folds is counted as the file's code
+ * folds it, with the lines notes are about kept in view.
  */
 function ShownChoiceOf({ file, ...rest }: ShownProps & { file: ChangedFile }) {
   const { client } = useReviewContext();
   const { change } = useChange();
   const { data: view } = useSuspenseQuery(fileQuery(client, change.id, file.path));
   const notes = useNotesOf(file.path);
+  const focused = useFoldsOf(file.path);
   const { all, folds } = rowsOf(view);
   const same = useMemo(() => {
     const noted = notedLines(notes);
-    return (noted ? foldsIn(foldRows(all, 3, noted)) : folds) === 0;
-  }, [all, folds, notes]);
+    return focused.length === 0 && (noted ? foldsIn(foldRows(all, 3, noted)) : folds) === 0;
+  }, [all, folds, notes, focused]);
   return <ShownChoice of={fileName(file.path)} same={same} {...rest} />;
 }
 
-function ShownChoice({ of, current, whole, same, onChoose }: ShownProps & { of: string; same: boolean }) {
+function ShownChoice({ of, current, shown, same, onChoose }: ShownProps & { of: string; same: boolean }) {
   // Your place's is the one a test or an agent looks for; another file open on the canvas names its own.
   const label = current ? 'How much of the file is shown' : `How much of ${of} is shown`;
   return (
-    <span data-shown-same={same ? '' : undefined} title={same ? 'Every line of this file is in the diff: both show the same' : undefined} {...stylex.props(same && styles.same)}>
-      <Segmented<Shown> label={label} size="small" value={whole ? 'file' : 'diff'} onChange={(next) => onChoose(next === 'file')} choices={SHOWN} />
+    <span data-shown-same={same ? '' : undefined} title={same ? 'Nothing of this file is folded: every view shows the same' : undefined} {...stylex.props(same && styles.same)}>
+      <Segmented<ShownAs> label={label} size="small" value={shown} onChange={onChoose} choices={SHOWN} />
     </span>
   );
 }
@@ -248,6 +258,8 @@ function ShownChoice({ of, current, whole, same, onChoose }: ShownProps & { of: 
 interface CodeProps {
   file: ChangedFile;
   whole: boolean;
+  /** What an agent folded away is shown as one row a run. */
+  focus: boolean;
   unit: string | undefined;
   finding: boolean;
   findField: (el: HTMLInputElement | null) => void;
@@ -272,7 +284,7 @@ const CodeArea = memo(function CodeArea(props: CodeProps) {
 });
 
 /** The file's code, once the host has given it, with find in it. */
-function Code({ file, whole, unit, finding, findField, scroller, onCloseFind, onUnfold, onFindWhole }: CodeProps) {
+function Code({ file, whole, focus, unit, finding, findField, scroller, onCloseFind, onUnfold, onFindWhole }: CodeProps) {
   const { client } = useReviewContext();
   const { change } = useChange();
   const { data: view } = useSuspenseQuery(fileQuery(client, change.id, file.path));
@@ -296,7 +308,7 @@ function Code({ file, whole, unit, finding, findField, scroller, onCloseFind, on
   return (
     <>
       {finding ? <FindBar query={found.query} at={at} hits={hits.length} field={findField} onFind={find} onClose={onCloseFind} /> : null}
-      <FileBlock file={file} view={view} whole={whole} unit={unit} hit={hit} onUnfold={onUnfold} />
+      <FileBlock file={file} view={view} whole={whole} focus={focus} unit={unit} hit={hit} onUnfold={onUnfold} />
     </>
   );
 }

@@ -67,6 +67,8 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
   // The lines of inquiry written out for the review, and the place of each stop, so that a reader can walk them.
   const inquiries = await engine.inquiries(changeSetId);
   put('notes.get', {}, { inquiries });
+  // What an agent folded away, and the view the review opens in: a reader sees what was focused.
+  put('focus.get', {}, await engine.focus(changeSetId));
   const stop = async (path: string, line: number): Promise<void> => {
     const f = inChange.get(path);
     if (f && (f.newBlob || f.oldBlob)) return file(path);
