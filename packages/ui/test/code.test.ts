@@ -132,7 +132,7 @@ test('tokens travel as runs: each line on its own, plain text between runs, and 
   const drawn = highlightLines('go', text);
   assert.deepEqual(drawn.map((l) => l.map((t) => t.text).join('')), text.split('\n'));
   assert.deepEqual(drawn[0], [{ text: 'package', cls: 'tok-keyword' }, { text: ' ' }, { text: 'x', cls: 'tok-variableName tok-definition', ident: true }]);
-  assert.equal(highlight('python', 'x = 1'), undefined);
+  assert.equal(highlight('gomod', 'module x'), undefined);
   // Lines with no runs, and more lines than were coloured, are plain.
   assert.deepEqual(tokenLines(['a', 'b'], { classes: [], lines: [[]] }), [[{ text: 'a' }], [{ text: 'b' }]]);
 });

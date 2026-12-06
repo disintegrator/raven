@@ -16,18 +16,37 @@ const MANIFESTS = new Set([
 
 const LANGUAGES: Record<string, string> = {
   go: 'go', ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'tsx', js: 'javascript', mjs: 'javascript',
-  cjs: 'javascript', jsx: 'jsx', py: 'python', rs: 'rust', java: 'java', kt: 'kotlin', rb: 'ruby', php: 'php',
-  c: 'c', h: 'c', cc: 'cpp', cpp: 'cpp', hpp: 'cpp', cs: 'csharp', swift: 'swift', sql: 'sql', md: 'markdown',
-  mdx: 'markdown', yaml: 'yaml', yml: 'yaml', json: 'json', toml: 'toml', sh: 'shell', bash: 'shell',
-  zsh: 'shell', proto: 'protobuf', css: 'css', html: 'html',
+  cjs: 'javascript', jsx: 'jsx', py: 'python', pyi: 'python', rs: 'rust', java: 'java', kt: 'kotlin', kts: 'kotlin',
+  rb: 'ruby', rake: 'ruby', gemspec: 'ruby', php: 'php', c: 'c', h: 'c', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', hpp: 'cpp',
+  hh: 'cpp', hxx: 'cpp', cs: 'csharp', swift: 'swift', sql: 'sql', md: 'markdown', mdx: 'markdown', markdown: 'markdown',
+  yaml: 'yaml', yml: 'yaml', json: 'json', jsonc: 'json', toml: 'toml', sh: 'shell', bash: 'shell', zsh: 'shell',
+  ksh: 'shell', proto: 'protobuf', css: 'css', scss: 'scss', sass: 'sass', less: 'less', html: 'html', htm: 'html',
+  xml: 'xml', svg: 'xml', xsd: 'xml', xsl: 'xml', plist: 'xml', csproj: 'xml', scala: 'scala', sc: 'scala',
+  dart: 'dart', mm: 'objectivec', lua: 'lua', pl: 'perl', pm: 'perl', r: 'r', hs: 'haskell', groovy: 'groovy',
+  gradle: 'groovy', ps1: 'powershell', psm1: 'powershell', erl: 'erlang', hrl: 'erlang', clj: 'clojure',
+  cljs: 'clojure', cljc: 'clojure', edn: 'clojure', jl: 'julia', elm: 'elm', ml: 'ocaml', mli: 'ocaml', fs: 'fsharp',
+  fsi: 'fsharp', fsx: 'fsharp', cr: 'crystal', tcl: 'tcl', pas: 'pascal', vb: 'vb', f90: 'fortran', f95: 'fortran',
+  f03: 'fortran', sv: 'verilog', svh: 'verilog', vhd: 'vhdl', vhdl: 'vhdl', coffee: 'coffeescript', hx: 'haxe',
+  styl: 'stylus', pug: 'pug', j2: 'jinja2', jinja: 'jinja2', scm: 'scheme', ss: 'scheme', lisp: 'commonlisp',
+  cl: 'commonlisp', feature: 'gherkin', ini: 'properties', cfg: 'properties', properties: 'properties',
+  cmake: 'cmake', diff: 'diff', patch: 'diff', dockerfile: 'dockerfile',
+};
+
+/** Files known by their whole name. */
+const NAMES: Record<string, string> = {
+  'go.mod': 'gomod', 'go.work': 'gomod', Dockerfile: 'dockerfile', Containerfile: 'dockerfile',
+  'CMakeLists.txt': 'cmake', Gemfile: 'ruby', Rakefile: 'ruby', Jenkinsfile: 'groovy', '.bashrc': 'shell',
+  '.bash_profile': 'shell', '.zshrc': 'shell', '.profile': 'shell', '.envrc': 'shell', '.editorconfig': 'properties',
+  '.gitconfig': 'properties', 'nginx.conf': 'nginx',
 };
 
 export function languageOf(path: string): string | undefined {
   const base = posix.basename(path);
-  if (base === 'go.mod' || base === 'go.work') return 'gomod';
-  if (base === 'Dockerfile') return 'dockerfile';
+  const named = Object.hasOwn(NAMES, base) ? NAMES[base] : undefined;
+  if (named) return named;
+  if (base.startsWith('Dockerfile.')) return 'dockerfile';
   const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1).toLowerCase() : '';
-  return LANGUAGES[ext];
+  return Object.hasOwn(LANGUAGES, ext) ? LANGUAGES[ext] : undefined;
 }
 
 export function classify(path: string, binary: boolean): FileClass {

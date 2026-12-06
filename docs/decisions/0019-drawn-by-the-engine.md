@@ -1,6 +1,6 @@
 # 0019 Diagrams and syntax colours are worked out by the engine
 
-Status: built, 2026-12-06. Adds to point 4 of decision 0017. Point 6 was asked for by the user. Guides: "Having a change explained" in
+Status: built, 2026-12-06. Adds to point 4 of decision 0017. Point 6 was asked for by the user. Decision 0021 colours every language raven knows, not three. Guides: "Having a change explained" in
 `docs/mcp.md`, "Explaining a change" in the raven skill, "The snapshot" in `docs/records.md`.
 
 ## Question

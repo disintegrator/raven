@@ -15,6 +15,7 @@ It runs on your machine as one program. The review opens in your browser, or as 
   moves on, a unit you viewed comes back only if it changed.
 - **The diff, or the whole file.** A file opens as its diff, with the code between the changes
   folded away. One button shows the whole file instead, with every changed line still marked.
+  Code is coloured in about sixty languages.
 - **Code navigation inside the review.** Click a name for its definition and its references, split
   into the lines this change touched and the lines it left alone. A text search answers at once,
   and the language server follows with the precise answer. Go, TypeScript and JavaScript, Rust and
