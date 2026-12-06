@@ -60,7 +60,9 @@ const ELEMENTS: MarkdownComponents = {
 };
 
 const md = stylex.create({
-  root: { maxWidth: '78ch', lineHeight: 1.5, overflowWrap: 'anywhere' },
+  // As wide as the panel it is in. A long word breaks only when nothing else fits it ('break-word',
+  // not 'anywhere'), so a table's columns are never squeezed narrower than their words.
+  root: { lineHeight: 1.5, overflowWrap: 'break-word' },
   link: { color: color.accentText, textDecorationLine: 'underline', textUnderlineOffset: 2 },
   block: { marginBlock: '0 8px' },
   heading: { marginBlockStart: 14, color: color.text, fontSize: 13, fontWeight: 700 },

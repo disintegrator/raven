@@ -136,7 +136,7 @@ const styles = stylex.create({
   subject: { fontSize: 15, fontWeight: 600, lineHeight: 1.35 },
   tags: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 },
   sub: { display: 'flex', flexWrap: 'wrap', rowGap: 4, columnGap: 14, marginTop: 6, color: color.textMuted, fontSize: 12 },
-  lead: { maxWidth: '72ch', marginBlock: '2px 8px', lineHeight: 1.5 },
+  lead: { marginBlock: '2px 8px', lineHeight: 1.5 },
   muted: { color: color.textMuted },
   summary: {
     display: 'block',
@@ -150,7 +150,7 @@ const styles = stylex.create({
     outlineOffset: 1,
     outlineWidth: { default: 0, ':focus-visible': 2 },
   },
-  message: { maxWidth: '78ch', lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  message: { lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' },
   file: { display: 'flex', gap: 8, minWidth: 0, paddingBlock: 2, fontSize: 12 },
   path: { minWidth: 0, fontFamily: font.mono },
   grow: { flexGrow: 1 },

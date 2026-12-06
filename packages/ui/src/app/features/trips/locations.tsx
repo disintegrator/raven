@@ -259,7 +259,7 @@ const styles = stylex.create({
     borderColor: color.line,
     backgroundColor: color.surface0,
   },
-  lead: { maxWidth: '72ch', marginBlock: '2px 8px', lineHeight: 1.5 },
+  lead: { marginBlock: '2px 8px', lineHeight: 1.5 },
   link: { color: color.accentText, textDecorationLine: 'underline', textUnderlineOffset: 2 },
   muted: { color: color.textMuted },
   small: { fontSize: 12, lineHeight: 1.5 },

@@ -177,7 +177,7 @@ const styles = stylex.create({
 });
 
 const places = stylex.create({
-  line: { marginBlock: '4px 6px', marginInlineStart: `calc(104px + ${lane.width})`, maxWidth: 'min(78ch, calc(100% - 120px))' },
-  oneSide: { marginBlock: '4px 6px', marginInlineStart: `calc(72px + ${lane.width})`, maxWidth: 'min(78ch, calc(100% - 120px))' },
-  file: { marginBlock: 8, marginInline: 10, maxWidth: '78ch' },
+  line: { marginBlock: '4px 6px', marginInlineStart: `calc(104px + ${lane.width})`, maxWidth: 'calc(100% - 120px)' },
+  oneSide: { marginBlock: '4px 6px', marginInlineStart: `calc(72px + ${lane.width})`, maxWidth: 'calc(100% - 120px)' },
+  file: { marginBlock: 8, marginInline: 10 },
 });

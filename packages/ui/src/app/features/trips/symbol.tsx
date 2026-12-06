@@ -174,7 +174,6 @@ const styles = stylex.create({
     whiteSpace: 'nowrap',
   },
   doc: {
-    maxWidth: '72ch',
     maxHeight: '9em',
     marginTop: 8,
     overflow: 'auto',
