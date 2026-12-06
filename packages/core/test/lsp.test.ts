@@ -242,11 +242,12 @@ test('memory counts a server with everything it started', () => {
 
 test('a server nobody asks is stopped, and starts again when asked', async () => {
   const { place } = project();
-  const b = broker(settings([{ name: 'go' }], { idleMs: 50 }), { table: async () => [] });
+  // A minute of quiet stops it: long enough that a busy machine never gets there by itself.
+  const b = broker(settings([{ name: 'go' }], { idleMs: 60_000 }), { table: async () => [] });
   const first = (await b.acquire(place, 'shape.go')).session;
   await b.tick();
   assert.equal(first.running, true);
-  first.lastUsed = Date.now() - 1000;
+  first.lastUsed = Date.now() - 120_000;
   await b.tick();
   assert.equal(first.running, false);
   assert.match(first.ended!, /not being asked anything/);
