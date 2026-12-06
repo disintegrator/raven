@@ -228,6 +228,23 @@ export const ReviewState = z.object({
 });
 export type ReviewState = z.infer<typeof ReviewState>;
 
+/**
+ * The syntax colours of lines of code, worked out by the engine (decision 0019). `classes` are the
+ * class names the runs have ("tok-keyword"), each once. `lines` has, for each line, its runs as
+ * numbers in threes: the columns since the run before it on the line ended, how long it is, and its
+ * class's place in `classes` doubled, plus one when it is a name that can be looked up. Text between
+ * runs is plain. Columns count UTF-16 code units, as a string's length does.
+ */
+export const Tokens = z.object({
+  classes: z.array(z.string()),
+  lines: z.array(z.array(z.number().int().min(0))),
+});
+export type Tokens = z.infer<typeof Tokens>;
+
+/** A Mermaid diagram the engine drew: its SVG, or why it was not drawn. */
+export const Diagram = z.union([z.object({ svg: z.string() }), z.object({ error: z.string() })]);
+export type Diagram = z.infer<typeof Diagram>;
+
 /** Everything needed to draw one changed file: both sides' text, what changed, and its segments. */
 export const FileView = z.object({
   path: z.string(),
@@ -235,6 +252,9 @@ export const FileView = z.object({
   /** Absent for added, deleted, binary or very large files on that side. */
   oldText: z.string().optional(),
   newText: z.string().optional(),
+  /** The syntax colours of each side, when its language has them. The old side's only when lines of it are shown. */
+  oldTokens: Tokens.optional(),
+  newTokens: Tokens.optional(),
   added: z.array(LineRange),
   removed: z.array(LineRange),
   segments: z.array(Segment),
@@ -277,7 +297,7 @@ export const NavResult = z.object({
   references: z.array(NavLoc),
   truncated: z.boolean(),
   /** The first definition's declaration, with its doc comment. */
-  preview: z.object({ path: z.string(), start: z.number().int(), lines: z.array(z.string()) }).optional(),
+  preview: z.object({ path: z.string(), start: z.number().int(), lines: z.array(z.string()), tokens: Tokens.optional() }).optional(),
   /** Where definitions were looked for, when the file the name was clicked in narrowed it: "package ci/cmd/shard". */
   scope: z.string().optional(),
   /** Set when the name is defined outside the repository. Definitions are then empty. */
@@ -288,7 +308,7 @@ export const NavResult = z.object({
   /** The language server that answered: "gopls 0.24.0". */
   server: z.string().optional(),
   /** What the server says the name is: its declaration as the server prints it, and its documentation. */
-  hover: z.object({ signature: z.string().optional(), doc: z.string().optional() }).optional(),
+  hover: z.object({ signature: z.string().optional(), signatureTokens: Tokens.optional(), doc: z.string().optional() }).optional(),
   /** Types that implement an interface, or the interface methods a method implements. */
   implementations: z.array(NavLoc).optional(),
   /** For a name defined outside the repository whose source is on this machine: its declaration. */
@@ -298,6 +318,7 @@ export const NavResult = z.object({
     line: z.number().int(),
     start: z.number().int(),
     lines: z.array(z.string()),
+    tokens: Tokens.optional(),
   }).optional(),
   /** Questions the server could not answer, when it answered only some: "implementations: …". */
   gaps: z.array(z.string()).optional(),

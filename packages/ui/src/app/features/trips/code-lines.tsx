@@ -5,8 +5,8 @@
 // one of the lines stands under the last of those it is about.
 import * as stylex from '@stylexjs/stylex';
 import { Fragment, useMemo } from 'react';
-import type { ChangedFile } from '@raven/protocol';
-import { highlightLines } from '../../../model/highlight.ts';
+import type { ChangedFile, Tokens } from '@raven/protocol';
+import { tokenLines } from '../../../model/highlight.ts';
 import { noteLine, type NoteAt } from '../../../model/notes.ts';
 import type { LineRow } from '../../../model/rows.ts';
 import { codeHtml, Line } from '../code/line.tsx';
@@ -16,12 +16,13 @@ import { color, font } from '../../theme/tokens.stylex.ts';
 
 const BY_ENDING: Record<string, string> = { go: 'go', ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mts: 'typescript', cts: 'typescript', mjs: 'javascript', cjs: 'javascript', rs: 'rust', py: 'python' };
 
-/** The language a file is in: as the change says, else by its ending. */
+/** The language a file is in: as the change says, else by its ending. It names where a name outside the repository comes from. */
 export const languageOf = (files: readonly ChangedFile[], path: string) => files.find((f) => f.path === path)?.language ?? BY_ENDING[path.slice(path.lastIndexOf('.') + 1)];
 
 export interface CodeLinesProps {
   path: string;
-  language: string | undefined;
+  /** Their syntax colours, as the engine gave them with the lines. */
+  tokens: Tokens | undefined;
   /** The number of the first line. */
   start: number;
   lines: readonly string[];
@@ -33,14 +34,14 @@ export interface CodeLinesProps {
   notes?: readonly NoteAt[];
 }
 
-export function CodeLines({ path, language, start, lines, mark, quiet, notes }: CodeLinesProps) {
+export function CodeLines({ path, tokens: coloured, start, lines, mark, quiet, notes }: CodeLinesProps) {
   const { rows, tokens } = useMemo(() => {
-    const toks = highlightLines(language, lines.join('\n'));
+    const toks = tokenLines(lines, coloured);
     const rows: LineRow[] = lines.map((text, i) => ({ kind: 'line', type: 'context', oldLine: start + i, newLine: start + i, text }));
     // The tokens of line n are at n - 1, as they are for a whole file.
     const tokens: FileTokens = { old: [], new: [...Array.from({ length: start - 1 }, () => []), ...toks] };
     return { rows, tokens };
-  }, [language, lines, start]);
+  }, [coloured, lines, start]);
   return (
     <div data-path={path} data-quiet={quiet ? '' : undefined} {...stylex.props(styles.code)}>
       {rows.map((row) => (
@@ -54,12 +55,12 @@ export function CodeLines({ path, language, start, lines, mark, quiet, notes }: 
 }
 
 /** A declaration as a language server prints it: coloured, its names not links. */
-export function Declaration({ language, text }: { language: string | undefined; text: string }) {
+export function Declaration({ tokens, text }: { tokens: Tokens | undefined; text: string }) {
   const html = useMemo(() => {
     const lines = text.split('\n');
-    const toks = highlightLines(language, lines.join('\n'));
+    const toks = tokenLines(lines, tokens);
     return lines.map((line, i) => codeHtml(toks[i] ?? [{ text: line }], false)).join('\n');
-  }, [language, text]);
+  }, [tokens, text]);
   return <pre aria-label="Declaration" data-declaration="" dangerouslySetInnerHTML={{ __html: html }} {...stylex.props(styles.declaration)} />;
 }
 

@@ -2,7 +2,7 @@
 // file, and kept as long as that answer is: every part that draws the file shares them.
 import type { FileView } from '@raven/protocol';
 import { foldsIn } from '../../../model/code.ts';
-import { highlightLines, type Tok } from '../../../model/highlight.ts';
+import { tokenLines, type Tok } from '../../../model/highlight.ts';
 import { allRows, foldRows, type LineRow, type Row } from '../../../model/rows.ts';
 
 export interface FileRows {
@@ -33,12 +33,12 @@ export interface FileTokens {
 
 const tokens = new WeakMap<FileView, FileTokens>();
 
-/** The tokens of each line of both texts. The old text is read only when lines of it are shown, as removed. */
-export function tokensOf(view: FileView, language: string | undefined): FileTokens {
+/** The tokens of each line of both texts, as the engine coloured them. The old text is read only when lines of it are shown, as removed. */
+export function tokensOf(view: FileView): FileTokens {
   let known = tokens.get(view);
   if (!known) {
     const removed = view.removed.length > 0 || view.newText === undefined;
-    known = { old: removed ? highlightLines(language, view.oldText ?? '') : [], new: highlightLines(language, view.newText ?? '') };
+    known = { old: removed ? tokenLines(splitLines(view.oldText), view.oldTokens) : [], new: tokenLines(splitLines(view.newText), view.newTokens) };
     tokens.set(view, known);
   }
   return known;
@@ -50,3 +50,5 @@ export function lineTokens(all: FileTokens, row: LineRow): Tok[] {
   const n = row.type === 'remove' ? row.oldLine : row.newLine;
   return (n !== undefined ? side[n - 1] : undefined) ?? [{ text: row.text }];
 }
+
+const splitLines = (text: string | undefined) => (text ?? '').split('\n');

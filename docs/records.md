@@ -183,7 +183,9 @@ history.commit {"sha":"473cbed1…"}
 ```
 
 Captured: the units of the change, the rules, both sides of every shown file with its line history,
-and for each pane on the canvas what it showed. A page that shows a snapshot asks the same
+and for each pane on the canvas what it showed. Code is captured with its syntax colours, and each
+Mermaid diagram in a line of inquiry's summary or a pull request's description it carries as the
+engine drew it (`diagram.draw {"source":"…"}`, decision 0019): a reader has no engine to do either. A page that shows a snapshot asks the same
 questions and is given the same answers; a question that is not there was not part of the review,
 and the page says so. Nothing is recorded while the reviewer works: the snapshot is made by asking
 the engine, at that moment, for everything the page would ask for.

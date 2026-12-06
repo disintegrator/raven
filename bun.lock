@@ -39,8 +39,11 @@
       "dependencies": {
         "@lezer/common": "^1.5.7",
         "@lezer/go": "^1.0.1",
+        "@lezer/highlight": "^1.2.5",
         "@lezer/javascript": "^1.5.7",
         "@raven/protocol": "*",
+        "@tanstack/markdown": "^1.2.1",
+        "pele": "^1.13.0",
         "smol-toml": "^1.9.1",
       },
     },
@@ -72,10 +75,6 @@
       "name": "@raven/ui",
       "version": "0.0.0",
       "dependencies": {
-        "@lezer/common": "^1.5.7",
-        "@lezer/go": "^1.0.1",
-        "@lezer/highlight": "^1.2.5",
-        "@lezer/javascript": "^1.5.7",
         "@raven/protocol": "*",
         "@stylexjs/stylex": "^0.19.2",
         "@tanstack/markdown": "^1.2.1",
@@ -784,6 +783,8 @@
     "path-key": ["path-key@3.1.1", "", {}, "sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q=="],
 
     "pathe": ["pathe@2.0.3", "", {}, "sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w=="],
+
+    "pele": ["pele@1.13.0", "", {}, "sha512-Ie8UKY9x00MsuR3jO6AzUwzK2Z6MIV3Tf4EDdITiuk8Uaz8K7g0R082WqsqNaSU8DdgkrRvZThzhit83mi/uiw=="],
 
     "picocolors": ["picocolors@1.1.1", "", {}, "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA=="],
 

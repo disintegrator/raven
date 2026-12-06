@@ -11,8 +11,11 @@
   "dependencies": {
     "@lezer/common": "^1.5.7",
     "@lezer/go": "^1.0.1",
+    "@lezer/highlight": "^1.2.5",
     "@lezer/javascript": "^1.5.7",
     "@raven/protocol": "*",
+    "@tanstack/markdown": "^1.2.1",
+    "pele": "^1.13.0",
     "smol-toml": "^1.9.1"
   }
 }

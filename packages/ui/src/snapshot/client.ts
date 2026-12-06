@@ -40,6 +40,7 @@ const NOT_SHARED: Partial<Record<MethodName, string>> = {
   'file.get': 'This file was not part of the review that was shared.',
   'history.lines': 'This history was not opened in the review that was shared.',
   'history.commit': 'This commit was not opened in the review that was shared.',
+  'diagram.draw': 'This diagram was not drawn when the review was shared.',
 };
 const FIXED = 'A shared review is a copy of what its author saw: this cannot be changed in it.';
 
@@ -124,7 +125,7 @@ export function snapshotClient(snapshot: Snapshot, keep: Keep, tools: SnapshotTo
         return captured(method, input) ?? { unavailable: 'it was not read in the review that was shared' };
       case 'history.blame':
         return captured(method, input) ?? { at: snapshot.change.mergeBase, runs: [], commits: {} };
-      case 'segments.list': case 'rules.list': case 'file.get': case 'text.read': case 'nav.lookup': case 'history.lines': case 'history.commit': {
+      case 'segments.list': case 'rules.list': case 'file.get': case 'text.read': case 'nav.lookup': case 'history.lines': case 'history.commit': case 'diagram.draw': {
         const answer = captured(method, input);
         if (answer === undefined) throw new Error(NOT_SHARED[method] ?? 'This was not part of the review that was shared.');
         return answer;

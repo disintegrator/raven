@@ -401,9 +401,10 @@ test('no page carries the schemas: a shared file is the review app, the snapshot
     assert.deepEqual(files.filter((f) => /node_modules\/zod\//.test(f)), [], `${entry} is built without the schema library`);
     assert.deepEqual(files.filter((f) => /packages\/(core|cli\/src\/(?!web\/))/.test(f)), [], `${entry} is built without the engine`);
   }
-  // Every shared file carries the viewer whole: 879 KB on 2026-11-28, and kept within 5% of that.
+  // Every shared file carries the viewer whole: 879 KB on 2026-11-28; 735 KB on 2026-12-06, once
+  // the engine coloured code and drew diagrams (decision 0019); and kept within 5% of that.
   const size = Buffer.byteLength(await viewerScript());
-  assert.ok(size < 923_000, `the viewer stays small: it is in every shared file (${size} bytes)`);
+  assert.ok(size < 772_000, `the viewer stays small: it is in every shared file (${size} bytes)`);
 });
 
 const TRIP = 'section[data-pane]:not([data-pane="home"])';
@@ -437,6 +438,7 @@ test("a shared file opens from disk with no server: the author's place, side tri
   const at = { port: Number(url.port), base: '', token: url.searchParams.get('t')! };
   const changeSetId = String((await call(at, '/api/open', { scope: 'all' })).json.id);
   await call(at, '/api/rpc/comment.upsert', { changeSetId, anchor: { path: 'square.go', side: 'new', line: 6 }, body: 'Should this count sides, not squares?' });
+  await call(at, '/api/rpc/notes.put', { changeSetId, title: 'How a square is measured', summary: 'Like this:\n\n```mermaid\ngraph LR\n  Square --> Measure\n```', author: 'An agent', stops: [{ path: 'square.go', line: 6, body: 'Here.' }] });
   const author = await browser!.newPage({ viewport: { width: 1500, height: 900 }, colorScheme: 'dark' });
   author.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));
   await author.goto(`${served.url}&file=square.go`);
@@ -534,6 +536,11 @@ test("a shared file opens from disk with no server: the author's place, side tri
   const back = await saveFrom(page, () => sheet.getByRole('button', { name: 'Save a copy with my comment' }).click());
   assert.equal(back.name, 'count-the-squares.raven.html');
   await said(page, 'Saved count-the-squares.raven.html with your 1 comment. Send it back to whoever shared this review.');
+
+  // A line of inquiry's diagram was drawn when the review was shared: the reader has no engine to draw it.
+  await page.locator('[data-inquiry]').click();
+  await page.locator('[data-summary] [data-diagram] svg').waitFor();
+  assert.deepEqual(await page.locator('[data-summary] [data-diagram] svg text').allTextContents(), ['Square', 'Measure']);
 
   // In all of that the file asked nobody for anything, and the browser had nothing to complain of.
   assert.deepEqual(requested.filter((r) => r !== address && !r.startsWith('blob:')), [], 'the shared file loads and calls nothing');

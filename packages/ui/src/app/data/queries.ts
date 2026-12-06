@@ -21,6 +21,10 @@ export const reviewQuery = (client: ReviewClient, changeSetId: string) =>
 export const fileQuery = (client: ReviewClient, changeSetId: string, path: string) =>
   queryOptions({ queryKey: ['file', changeSetId, path], queryFn: () => client.call('file.get', { changeSetId, path }) });
 
+/** A Mermaid diagram from Markdown, as the engine drew it: its SVG, or why it was not drawn. A diagram is drawn once for its source. */
+export const diagramQuery = (client: ReviewClient, changeSetId: string, source: string) =>
+  queryOptions({ queryKey: ['diagram', source], queryFn: () => client.call('diagram.draw', { changeSetId, source }), staleTime: Infinity });
+
 export const rulesQuery = (client: ReviewClient) =>
   queryOptions({ queryKey: ['rules'], queryFn: async () => (await client.call('rules.list', { dir: client.dir })).rules });
 

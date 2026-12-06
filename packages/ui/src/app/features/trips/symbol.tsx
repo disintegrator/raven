@@ -14,7 +14,7 @@ import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { lookupQuery, preciseQuery } from '../../data/queries.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
-import { Declaration, languageOf } from './code-lines.tsx';
+import { Declaration } from './code-lines.tsx';
 import { LocGroups, LocRow, MoveButton, OutsideSection, Preview, Section, Where, type From } from './locations.tsx';
 import { Notice } from './notice.tsx';
 
@@ -45,7 +45,6 @@ export function SymbolBody({ target, from }: { target: Named; from: From }) {
 }
 
 function SymbolView({ target, result: r, asking, from }: { target: Named; result: NavResult; asking: Asking; from: From }) {
-  const { change } = useChange();
   const navigate = route.useNavigate();
   const o = r.outside;
   const precise = r.precision === 'precise';
@@ -76,7 +75,7 @@ function SymbolView({ target, result: r, asking, from }: { target: Named; result
           {r.implementations?.length ? <Tag>{plural(r.implementations.length, 'implementation', 'implementations')}</Tag> : null}
           <Tag>{`${r.references.length}${r.truncated ? '+' : ''} ${o ? (r.references.length === 1 ? 'use here' : 'uses here') : 'references'}`}</Tag>
         </div>
-        {r.hover?.signature ? <Declaration language={languageOf(change.files, target.path)} text={r.hover.signature} /> : null}
+        {r.hover?.signature ? <Declaration tokens={r.hover.signatureTokens} text={r.hover.signature} /> : null}
         {r.hover?.doc ? (
           <p data-doc="" {...stylex.props(styles.doc)}>
             {r.hover.doc}
@@ -116,7 +115,7 @@ function SymbolView({ target, result: r, asking, from }: { target: Named; result
       ) : r.preview && d ? (
         <Section title="Definition">
           <Where loc={d} />
-          <Preview path={r.preview.path} start={r.preview.start} lines={r.preview.lines} mark={d.line} />
+          <Preview path={r.preview.path} start={r.preview.start} lines={r.preview.lines} tokens={r.preview.tokens} mark={d.line} />
           <MoveButton path={d.path} line={d.line} />
         </Section>
       ) : (

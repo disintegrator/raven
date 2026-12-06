@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import type {
   FocusFold, Inquiry, NoteStop, ShownAs,
   BaseOption, Canvas, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer,
-  LspStatus, NavResult, PreciseAnswer, PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Snapshot, Totals,
+  LspStatus, NavResult, PreciseAnswer, PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Snapshot, Tokens, Totals,
 } from '@raven/protocol';
 import { isTrusted, loadSettings, type Settings } from './config/config.ts';
 import { tildePath } from './config/paths.ts';
@@ -27,6 +27,7 @@ import { approxLookup, type LookupContext } from './nav/approx.ts';
 import { assemblePrecise } from './nav/precise.ts';
 import { unsupported } from './platform.ts';
 import { makeSnapshot } from './snapshot.ts';
+import { highlight } from './syntax/highlight.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
 import { projectIndex, type ProjectIndex } from './nav/project.ts';
 import { ReviewStore, stateRoot } from './review/store.ts';
@@ -99,6 +100,8 @@ interface OpenChangeSet {
   precise?: Map<string, PreciseEntry>;
   /** Every path in the head tree: the files under review, as opposed to what else is in the folder. */
   paths?: Promise<Set<string>>;
+  /** The syntax colours of each side of a changed file, worked out the first time it is asked for. */
+  tokens?: Map<string, { old?: Tokens | undefined; new?: Tokens | undefined }>;
 }
 
 const totals = (files: Array<{ additions: number; deletions: number }>): Totals => ({
@@ -294,10 +297,40 @@ export class ReviewEngine {
     const segments = file.disposition === 'shown'
       ? this.segments(changeSetId).filter((s) => s.path === path)
       : buildSegments({ path, ...(file.language ? { language: file.language } : {}), added: diff.added, removed: diff.removed, ...(newText !== undefined ? { headText: newText } : {}), ...(oldText !== undefined ? { baseText: oldText } : {}) });
+    // The old side is coloured only when lines of it are shown: removed, or the whole file.
+    const known = (set.tokens ??= new Map());
+    let tokens = known.get(path);
+    if (!tokens) {
+      const language = file.language ?? languageOf(path);
+      const oldShown = diff.removed.length > 0 || newText === undefined;
+      tokens = { new: newText !== undefined ? highlight(language, newText) : undefined, old: oldShown && oldText !== undefined ? highlight(language, oldText) : undefined };
+      known.set(path, tokens);
+    }
     return {
       path, ...(file.oldPath ? { oldPath: file.oldPath } : {}),
       ...(oldText !== undefined ? { oldText } : {}), ...(newText !== undefined ? { newText } : {}),
+      ...(tokens.old ? { oldTokens: tokens.old } : {}), ...(tokens.new ? { newTokens: tokens.new } : {}),
       added: diff.added, removed: diff.removed, segments,
+    };
+  }
+
+  /** The language a file is in: as the change says, else by its name. */
+  private languageIn(set: OpenChangeSet, path: string): string | undefined {
+    return set.summary.files.find((f) => f.path === path)?.language ?? languageOf(path);
+  }
+
+  /** A lookup's answer with the syntax colours of the code it shows: its preview, a name's source outside the repository, the declaration a server printed. */
+  private coloured(set: OpenChangeSet, result: NavResult, from?: { path: string }): NavResult {
+    const language = from ? this.languageIn(set, from.path) : undefined;
+    const tokens = (lang: string | undefined, lines: readonly string[]) => highlight(lang, lines.join('\n'));
+    const preview = result.preview && { ...result.preview, ...withTokens(tokens(this.languageIn(set, result.preview.path), result.preview.lines)) };
+    const outsideSource = result.outsideSource && { ...result.outsideSource, ...withTokens(tokens(language, result.outsideSource.lines)) };
+    const signature = result.hover?.signature !== undefined ? highlight(language, result.hover.signature) : undefined;
+    return {
+      ...result,
+      ...(preview ? { preview } : {}),
+      ...(outsideSource ? { outsideSource } : {}),
+      ...(result.hover ? { hover: { ...result.hover, ...(signature ? { signatureTokens: signature } : {}) } } : {}),
     };
   }
 
@@ -310,13 +343,15 @@ export class ReviewEngine {
   }
 
   /** Lines of any file at head (the working tree on disk for worktree reviews). */
-  async read(changeSetId: string, path: string, start: number, end: number): Promise<{ path: string; start: number; lines: string[]; total: number }> {
+  async read(changeSetId: string, path: string, start: number, end: number): Promise<{ path: string; start: number; lines: string[]; tokens?: Tokens; total: number }> {
     const set = this.get(changeSetId);
     const text = await this.headText(set, path);
     const lines = text.split('\n');
     if (lines.at(-1) === '') lines.pop();
     const from = Math.max(1, Math.min(start, lines.length));
-    return { path, start: from, lines: lines.slice(from - 1, Math.max(from, end)), total: lines.length };
+    const some = lines.slice(from - 1, Math.max(from, end));
+    const tokens = highlight(this.languageIn(set, path), some.join('\n'));
+    return { path, start: from, lines: some, ...(tokens ? { tokens } : {}), total: lines.length };
   }
 
   /**
@@ -340,7 +375,7 @@ export class ReviewEngine {
         });
       }
     }
-    return approxLookup(this.navContext(set), name, from, plan);
+    return this.coloured(set, await approxLookup(this.navContext(set), name, from, plan), from);
   }
 
   /** What lookups need to know about a place: whether it is part of the change, and generated. */
@@ -468,7 +503,7 @@ export class ReviewEngine {
       clearTimeout(timer);
     }
     const server = entry.server ? { server: entry.server } : {};
-    if (entry.result) return { status: 'ready', result: entry.result, ...server };
+    if (entry.result) return { status: 'ready', result: this.coloured(set, entry.result, from), ...server };
     if (entry.error !== undefined) {
       // Not kept: the next time the name is looked up, the server is asked afresh.
       entries.delete(key);
@@ -998,3 +1033,5 @@ export class ReviewEngine {
     this.servers = undefined;
   }
 }
+
+const withTokens = (tokens: Tokens | undefined): { tokens?: Tokens } => (tokens ? { tokens } : {});

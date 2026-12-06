@@ -122,6 +122,12 @@ them. This needs the tools.
    and tables show as such; raw HTML shows as text. Leave to the stops what their lines show, rather
    than a second copy of their notes.
 
+   A code block marked `mermaid` is drawn as a diagram, of any kind Mermaid has. One suits what is
+   a shape more than a story: messages passing between parts, the states a thing goes through,
+   branches a request can take, how types or tables relate. Prose and a list suit an answer that is
+   a reason or an order of steps the stops already walk. Keep a diagram to the few boxes the
+   question needs; one that does not parse is shown as its source, with the error.
+
    The stops go from where it starts to what that calls or changes. A stop is a file and its lines
    with a `note`; with no line, the note is about the file as a whole. A file the change did not
    touch can be a stop too. Set `numbered: true` when the stops are steps to follow in order, as a

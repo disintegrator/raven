@@ -2,8 +2,8 @@
 // Paseo RPCs in the plugin, JSON-RPC over stdio or WebSocket in the CLI.
 import { z } from 'zod';
 import {
-  ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,
-  PullRequestInfo, ReviewState, Rule, RuleValue, Segment,
+  ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, Diagram, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,
+  PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Tokens,
 } from './model.ts';
 import { Canvas, FocusFold, Inquiry, ShownAs, Snapshot } from './records.ts';
 
@@ -117,7 +117,7 @@ export const methods = {
   /** Head-side text of any file in the repository, changed or not, for side-trip panes. */
   'text.read': {
     input: z.object({ changeSetId: z.string(), path: z.string(), start: z.number().int().min(1), end: z.number().int().min(1) }),
-    output: z.object({ path: z.string(), start: z.number().int(), lines: z.array(z.string()), total: z.number().int() }),
+    output: z.object({ path: z.string(), start: z.number().int(), lines: z.array(z.string()), tokens: Tokens.optional(), total: z.number().int() }),
   },
   'nav.lookup': {
     input: z.object({
@@ -176,6 +176,8 @@ export const methods = {
     input: z.object({ changeSetId: z.string(), number: z.number().int().positive() }),
     output: z.object({ pr: PullRequestInfo.optional(), unavailable: z.string().optional() }),
   },
+  /** A Mermaid diagram from Markdown in the review, drawn as an SVG (decision 0019). */
+  'diagram.draw': { input: z.object({ changeSetId: z.string(), source: z.string().max(50_000) }), output: Diagram },
   'feedback.preview': {
     input: ChangeSetRef,
     output: z.object({ markdown: z.string(), comments: z.array(Comment) }),

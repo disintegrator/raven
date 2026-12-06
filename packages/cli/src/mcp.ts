@@ -148,7 +148,7 @@ const Answered = z.object({
 const InquiryInput = z.object({
   review_id: z.string().describe('The review_id that open_review returned.'),
   title: z.string().min(1).max(200).describe('The question this answers, as the user would ask it: "How a certificate is renewed". Writing one of the same title again replaces it.'),
-  summary: z.string().trim().min(1).max(12000).describe('The answer to the question, in Markdown: what the stops add up to. It opens the line of inquiry, in a panel of its own beside the code, before the first stop. Headings, lists, `code`, code blocks and tables show as such; raw HTML shows as text.'),
+  summary: z.string().trim().min(1).max(12000).describe('The answer to the question, in Markdown: what the stops add up to. It opens the line of inquiry, in a panel of its own beside the code, before the first stop. Headings, lists, `code`, code blocks and tables show as such; a code block marked mermaid is drawn as a diagram; raw HTML shows as text.'),
   numbered: z.boolean().optional().describe('True when the stops are steps to follow in order, as a flow through the code nearly always is: each note then shows its number ("2 / 5") in large type, so the user keeps their place as they walk it. Leave it out only when the stops are separate places that can be read in any order.'),
   stops: z.array(z.object({
     path: z.string().describe('A file, from the repository\'s root. Any file as it stands in the checkout, changed or not.'),

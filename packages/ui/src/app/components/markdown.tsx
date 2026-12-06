@@ -1,10 +1,12 @@
 // Markdown written by somebody else (a pull request's description, the summary an agent opens a line
 // of inquiry with), drawn by TanStack Markdown in the review's own look. Raw HTML is left as text,
-// links open in a tab of their own, and images are links to them: the page fetches nothing for it.
+// links open in a tab of their own, and images are links to them: the page fetches nothing for it. A
+// `mermaid` code block is a diagram the engine draws (diagram.tsx).
 import * as stylex from '@stylexjs/stylex';
 import { Markdown as Drawn, type MarkdownComponents } from '@tanstack/markdown/react';
 import { isValidElement, type ComponentProps, type ReactNode } from 'react';
 import { color, font } from '../theme/tokens.stylex.ts';
+import { Diagram } from './diagram.tsx';
 
 export function Markdown({ source, style }: { source: string; style?: stylex.StyleXStyles }) {
   return (
@@ -42,8 +44,12 @@ const ELEMENTS: MarkdownComponents = {
     </ol>
   ),
   blockquote: ({ children }: ComponentProps<'blockquote'>) => <blockquote {...stylex.props(md.block, md.quote)}>{children}</blockquote>,
-  // A code block's text, without the look of `code` in a sentence.
-  pre: ({ children }: ComponentProps<'pre'>) => <pre {...stylex.props(md.block, md.pre)}>{isValidElement<{ children?: ReactNode }>(children) ? children.props.children : children}</pre>,
+  // A code block's text, without the look of `code` in a sentence. A `mermaid` block is a diagram.
+  pre: ({ children }: ComponentProps<'pre'>) => {
+    const code = isValidElement<{ children?: ReactNode; className?: string }>(children) ? children.props : undefined;
+    if (code?.className === 'language-mermaid' && typeof code.children === 'string') return <Diagram source={code.children} style={md.block} />;
+    return <pre {...stylex.props(md.block, md.pre)}>{code ? code.children : children}</pre>;
+  },
   strong: ({ children }: ComponentProps<'strong'>) => <strong {...stylex.props(md.strong)}>{children}</strong>,
   em: ({ children }: ComponentProps<'em'>) => <em {...stylex.props(md.em)}>{children}</em>,
   code: ({ children }: ComponentProps<'code'>) => <code {...stylex.props(md.code)}>{children}</code>,

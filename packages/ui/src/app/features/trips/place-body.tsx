@@ -13,7 +13,7 @@ import { color, font } from '../../theme/tokens.stylex.ts';
 import { FileBlock } from '../code/file-block.tsx';
 import { NoteCard } from '../notes/note-card.tsx';
 import { useNotesOf } from '../notes/notes.ts';
-import { CodeLines, languageOf } from './code-lines.tsx';
+import { CodeLines } from './code-lines.tsx';
 import { MoveButton, Section } from './locations.tsx';
 import { Notice } from './notice.tsx';
 
@@ -73,7 +73,7 @@ function Outside({ target }: { target: Place }) {
           <NoteCard key={`${n.inquiry.id}:${n.stop.id}`} note={n} place="file" />
         ))}
       <div {...stylex.props(styles.preview)}>
-        <CodeLines path={target.path} language={languageOf(change.files, target.path)} start={r.start} lines={r.lines} mark={target.line} notes={notes} />
+        <CodeLines path={target.path} tokens={r.tokens} start={r.start} lines={r.lines} mark={target.line} notes={notes} />
       </div>
       <p {...stylex.props(styles.muted)}>{`Lines ${r.start} to ${r.start + r.lines.length - 1} of ${r.total}. This file is not part of the change; it is shown read-only.`}</p>
     </Section>

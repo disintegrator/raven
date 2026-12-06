@@ -1,6 +1,7 @@
 // The one table from protocol method to engine call. Every host routes through it, so adding a method
 // means one schema in the protocol and one line here, never per-host plumbing.
 import type { MethodInput, MethodName, MethodOutput } from '@raven/protocol';
+import { drawDiagram } from './diagram.ts';
 import type { ReviewEngine } from './engine.ts';
 
 export type Handlers = { [M in MethodName]: (input: MethodInput<M>) => Promise<MethodOutput<M>> };
@@ -39,5 +40,7 @@ export function handlers(engine: ReviewEngine): Handlers {
     'history.lines': ({ changeSetId, path, start, end }) => engine.lineHistory(changeSetId, path, start, end),
     'history.commit': ({ changeSetId, sha }) => engine.commit(changeSetId, sha),
     'history.pullRequest': ({ changeSetId, number }) => engine.pullRequest(changeSetId, number),
+    // Any change set the host has open: a diagram is drawn the same for each, but asked for within one, as everything is.
+    'diagram.draw': async ({ changeSetId, source }) => (engine.summary(changeSetId), drawDiagram(source)),
   };
 }

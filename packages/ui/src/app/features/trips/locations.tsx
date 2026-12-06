@@ -2,7 +2,7 @@
 // and its line. Each is a way on: clicked, it opens as a pane of its own from this one.
 import * as stylex from '@stylexjs/stylex';
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible';
-import type { NavLoc, NavOutside, NavResult, PaneTarget } from '@raven/protocol';
+import type { NavLoc, NavOutside, NavResult, PaneTarget, Tokens } from '@raven/protocol';
 import type { ReactNode } from 'react';
 import { fileName } from '../../../model/outline.ts';
 import { Button } from '../../components/button.tsx';
@@ -109,11 +109,10 @@ function Fold({ summary, children }: { summary: string; children: ReactNode }) {
 }
 
 /** A declaration a lookup found, with its line marked: its names are links. */
-export function Preview({ path, start, lines, mark }: { path: string; start: number; lines: readonly string[]; mark?: number }) {
-  const { change } = useChange();
+export function Preview({ path, start, lines, tokens, mark }: { path: string; start: number; lines: readonly string[]; tokens: Tokens | undefined; mark?: number }) {
   return (
     <div {...stylex.props(styles.preview)}>
-      <CodeLines path={path} language={languageOf(change.files, path)} start={start} lines={lines} mark={mark} />
+      <CodeLines path={path} tokens={tokens} start={start} lines={lines} mark={mark} />
     </div>
   );
 }
@@ -167,7 +166,7 @@ export function OutsideSection({ target, outside, sameName, source, from }: { ta
             <Tag>on this machine</Tag>
           </div>
           <div {...stylex.props(styles.preview)}>
-            <CodeLines path={source.label} language={lang} start={source.start} lines={source.lines} mark={source.line} quiet />
+            <CodeLines path={source.label} tokens={source.tokens} start={source.start} lines={source.lines} mark={source.line} quiet />
           </div>
           <p {...stylex.props(styles.muted, styles.small)}>This file is outside the repository, so the names in it are not links.</p>
         </>

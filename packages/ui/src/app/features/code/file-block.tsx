@@ -111,7 +111,7 @@ export function FileBlock({ file, view, whole, focus = false, unit, hit, onUnfol
   const items = useMemo(() => (history && blame ? withOrigins(said, blame) : said), [history, blame, said]);
   const lanes = useMemo(() => (blame ? laneCells(rows, blame) : undefined), [rows, blame]);
   const aboutFile = notes.filter((n) => n.stop.line === undefined);
-  const tokens = tokensOf(view, file.language);
+  const tokens = tokensOf(view);
   const keys = view.segments.map((s) => s.key);
   const allViewed = keys.length > 0 && keys.every((k) => review.viewed[k] === 'viewed');
   const oneSide = file.status === 'added' || file.status === 'deleted';

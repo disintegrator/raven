@@ -14,10 +14,6 @@
     "./build": "./build.ts"
   },
   "dependencies": {
-    "@lezer/common": "^1.5.7",
-    "@lezer/go": "^1.0.1",
-    "@lezer/highlight": "^1.2.5",
-    "@lezer/javascript": "^1.5.7",
     "@raven/protocol": "*",
     "@stylexjs/stylex": "^0.19.2",
     "@tanstack/markdown": "^1.2.1",

@@ -8,6 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { captureKey, placeLines, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, type CanvasPane, type PreciseAnswer, type Snapshot } from '@raven/protocol';
+import { diagramsIn, drawDiagram } from './diagram.ts';
 import type { ReviewEngine } from './engine.ts';
 
 /** How long a language server is given to finish an answer it is still working on, for each pane. */
@@ -61,13 +62,19 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
     } else if (t.kind === 'commit') {
       const commit = await engine.commit(changeSetId, t.sha);
       put('history.commit', { sha: t.sha }, commit);
-      if (commit.pr) put('history.pullRequest', { number: commit.pr }, await engine.pullRequest(changeSetId, commit.pr).catch(() => ({ unavailable: 'it could not be read when this review was shared' })));
+      if (commit.pr) {
+        const pr = await engine.pullRequest(changeSetId, commit.pr).catch(() => ({ unavailable: 'it could not be read when this review was shared' }));
+        put('history.pullRequest', { number: commit.pr }, pr);
+        if ('pr' in pr && pr.pr) markdown.push(pr.pr.body);
+      }
     }
     // A line of inquiry's panel shows what the notes hold, and they are carried below.
   };
   // The lines of inquiry written out for the review, and the place of each stop, so that a reader can walk them.
   const inquiries = await engine.inquiries(changeSetId);
   put('notes.get', {}, { inquiries });
+  /** The Markdown the copy shows: summaries, and the descriptions of pull requests on the canvas. */
+  const markdown: string[] = inquiries.flatMap((q) => (q.summary ? [q.summary] : []));
   // What an agent folded away, and the view the review opens in: a reader sees what was focused.
   put('focus.get', {}, await engine.focus(changeSetId));
   const stop = async (path: string, line: number): Promise<void> => {
@@ -80,6 +87,9 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
 
   // A pane that cannot be read now (its file has gone since) is left out: the page says it is not part of the share.
   await Promise.all(canvas.panes.map((p) => pane(p).catch(() => {})));
+
+  // Every diagram in the Markdown the copy shows, drawn: a reader has no engine to draw them (decision 0019).
+  for (const source of new Set(markdown.flatMap(diagramsIn))) put('diagram.draw', { source }, drawDiagram(source));
 
   return {
     format: SNAPSHOT_FORMAT,

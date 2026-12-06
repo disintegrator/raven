@@ -88,8 +88,8 @@ code that show it, each with a note.
 1. The agent calls `open_review`, and gives you the link if you do not have it.
 2. It calls `describe_review` to learn what the review compares, its files, and the changed
    declarations with their lines; then it reads the code.
-3. It calls `add_inquiry` with a title (your question), a summary (the answer, in Markdown), and
-   the stops in the order to read them. A stop is a file and its lines, with a note; with no line, the note is about
+3. It calls `add_inquiry` with a title (your question), a summary (the answer, in Markdown, where
+   a `mermaid` code block is drawn as a diagram, of any kind: decision 0019), and the stops in the order to read them. A stop is a file and its lines, with a note; with no line, the note is about
    the file as a whole. A file the change did not touch can be a stop. When the stops are steps to
    follow in order, it sets `numbered`, and each note shows its number ("2 / 5") so you keep your
    place.

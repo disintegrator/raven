@@ -60,12 +60,17 @@ test('a precise answer says where a name is defined, used and implemented, laid 
   assert.equal(r.precision, 'precise');
   assert.equal(r.server, 'fake-lsp 1.0');
   assert.deepEqual(r.definitions.map((d) => [d.path, d.line, d.text, d.inChange]), [['shape.go', 7, 'func Measure(s Shape) int {', false]]);
-  assert.deepEqual(r.preview, { path: 'shape.go', start: 7, lines: ['func Measure(s Shape) int {', '\treturn s.Area()', '}'] });
+  const { tokens, ...preview } = r.preview!;
+  assert.deepEqual(preview, { path: 'shape.go', start: 7, lines: ['func Measure(s Shape) int {', '\treturn s.Area()', '}'] });
+  // Its lines come with their colours, a line each (decision 0019).
+  assert.equal(tokens?.lines.length, 3);
   // Uses: the line clicked first (same file), then the rest of the change, then what the change left alone.
   assert.deepEqual(r.references.map((x) => [x.path, x.line, x.changed, x.inChange]), [
     ['square.go', 7, true, true], ['old.go', 3, false, false], ['report.go', 4, true, true],
   ]);
-  assert.deepEqual(r.hover, { signature: 'func Measure(n int) error', doc: 'Measure does what its name says.' });
+  const { signatureTokens, ...hover } = r.hover!;
+  assert.deepEqual(hover, { signature: 'func Measure(n int) error', doc: 'Measure does what its name says.' });
+  assert.deepEqual(signatureTokens?.classes.slice(0, 2), ['tok-keyword', 'tok-variableName tok-definition']);
   assert.equal(r.implementations, undefined);
   assert.equal(r.outside, undefined);
 
@@ -147,7 +152,9 @@ test('a name defined outside the repository shows what it is part of and its sou
   const r = (await e.precise(set.id, 'NewScanner', { path: 'read.go', ...at(text, 'NewScanner') }, 10_000)).result!;
   assert.deepEqual(r.definitions, []);
   assert.deepEqual(r.outside, { module: 'bufio', kind: 'std', certain: true, docs: 'https://docs.example/NewScanner' }, 'the page the server linked to wins over a guessed one');
-  assert.deepEqual(r.outsideSource, { label: 'bufio/scan.go', line: 2, start: 1, lines: ['// NewScanner returns a new Scanner.', 'func NewScanner(r int) int {', '\treturn r', '}'] });
+  const { tokens, ...source } = r.outsideSource!;
+  assert.deepEqual(source, { label: 'bufio/scan.go', line: 2, start: 1, lines: ['// NewScanner returns a new Scanner.', 'func NewScanner(r int) int {', '\treturn r', '}'] });
+  assert.equal(tokens?.lines.length, 4);
   assert.deepEqual(r.references.map((x) => x.path), ['read.go']);
 });
 

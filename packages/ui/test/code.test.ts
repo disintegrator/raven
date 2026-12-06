@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Comment, FileView, Inquiry, Segment } from '@raven/protocol';
 import { atOrPast, codeItems, escapeHtml, findHits, foldsIn, lineAt, lineKey, piecesHtml, piecesOf, stepHit, windowAround } from '../src/model/code.ts';
-import { highlightLines } from '../src/model/highlight.ts';
+import { highlight } from '@raven/core';
+import { tokenLines } from '../src/model/highlight.ts';
 import { notedLines, notesOf } from '../src/model/notes.ts';
 import { allRows, diffRows, foldRows } from '../src/model/rows.ts';
 
+/** A text's tokens as the page has them: coloured by the engine, read by the page (decision 0019). */
+const highlightLines = (language: string, text: string) => tokenLines(text.split('\n'), highlight(language, text));
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n') + '\n';
 const view = (over: Partial<FileView>): FileView => ({ path: 'x.go', added: [], removed: [], segments: [], ...over });
 const unit = (name: string, head: [number, number] | undefined, base?: [number, number]): Segment => ({
@@ -118,4 +121,18 @@ test('a line as HTML: its text made safe, each coloured piece a span, each name 
   assert.equal(html, '<span class="c-keyword">const</span> <span class="c-variableName c-definition" data-name="s" data-col="6">s</span> <span class="c-operator">=</span> <span class="c-string">&quot;&lt;b&gt;&quot;</span> <span class="c-operator">+</span> <span class="c-variableName" data-name="a" data-col="18">a</span><span class="c-operator">.</span><span class="c-propertyName" data-name="b" data-col="20" data-q="a">b</span><span class="c-punctuation">;</span>');
   // Plain text stays text: no span for it.
   assert.equal(piecesHtml([{ text: 'a < b' }], () => undefined), 'a &lt; b');
+});
+
+test('tokens travel as runs: each line on its own, plain text between runs, and none for a language without colours', () => {
+  const text = 'package x\n\nfunc F(a int) string { return "s" }';
+  const tokens = highlight('go', text)!;
+  assert.deepEqual(tokens.lines.slice(0, 2), [[0, 7, 0, 1, 1, 3], []]);
+  assert.equal(tokens.classes[0], 'tok-keyword');
+  assert.equal(tokens.classes[3 >> 1], 'tok-variableName tok-definition');
+  const drawn = highlightLines('go', text);
+  assert.deepEqual(drawn.map((l) => l.map((t) => t.text).join('')), text.split('\n'));
+  assert.deepEqual(drawn[0], [{ text: 'package', cls: 'tok-keyword' }, { text: ' ' }, { text: 'x', cls: 'tok-variableName tok-definition', ident: true }]);
+  assert.equal(highlight('python', 'x = 1'), undefined);
+  // Lines with no runs, and more lines than were coloured, are plain.
+  assert.deepEqual(tokenLines(['a', 'b'], { classes: [], lines: [[]] }), [[{ text: 'a' }], [{ text: 'b' }]]);
 });

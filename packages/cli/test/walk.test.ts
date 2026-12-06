@@ -171,6 +171,26 @@ test('a line of inquiry is walked on a tree of its own: its panel first, then it
   // What an agent wrote is Markdown, never markup: raw HTML is shown as the text it is.
   assert.deepEqual([await panel.locator('[data-summary] img').count(), await panel.locator('[data-summary]').innerText()], [0, 'It is not counted here. <img src="x" onerror="alert(1)">']);
 
+  // A `mermaid` block is a diagram the engine draws, of any kind. Markup in a label is Mermaid's: its
+  // bold is kept, and anything else is dropped, never made an element.
+  const fence = (s: string) => `\n\n\`\`\`mermaid\n${s}\n\`\`\``;
+  // The engine refuses a summary with a diagram it cannot draw, but a pull request's description is
+  // nobody's to refuse: here the engine is made to say one cannot be drawn, and the page shows its
+  // source, with why.
+  const why = "Parse error on line 2:\n  A-->\n------^\nExpecting 'NODE_STRING', got 'EOF'";
+  await page.route('**/api/rpc/diagram.draw', async (route) => {
+    if ((route.request().postDataJSON() as { source: string }).source.startsWith('graph TD')) await route.fulfill({ json: { error: why } });
+    else await route.continue();
+  });
+  await rpc('notes.put', { ...INQUIRY, summary: `Drawn:${fence('graph LR\n  A["<img src=x onerror=alert(1)>"] --> B["<b>f100</b> & 1<2"]')}${fence('pie\n  "a": 1')}${fence('graph TD\n  A-->B')}` });
+  await page.waitForFunction(() => document.querySelectorAll('[data-summary] [data-diagram] svg').length === 2);
+  const diagram = panel.locator('[data-diagram] svg').first();
+  assert.deepEqual([await diagram.locator('text').allTextContents(), await panel.locator('img, a, [onerror]').count()], [[' ', 'f100 & 1<2'], 0]);
+  const failed = panel.locator('[data-diagram-source="failed"]');
+  await failed.waitFor();
+  assert.deepEqual([await failed.locator('pre').textContent(), await failed.locator('p').textContent()], ['graph TD\n  A-->B', why]);
+  await page.unroute('**/api/rpc/diagram.draw');
+
   // Taken away from its panel: the outline lists it no more, its tree closes, and your place is the file again.
   await panel.getByRole('button', { name: 'Remove it from this review' }).click();
   await page.locator('[data-opening]').waitFor({ state: 'detached' });

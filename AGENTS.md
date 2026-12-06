@@ -69,7 +69,11 @@ Everything is under `packages/ui/src/app`.
     `focus`: what an agent folded away, the view a file's code shows in (Focus, Diff or File), and
     an agent's choice of view reaching a page that is open (decision 0016).
 - `components/`: the controls the features are built from. Each is a ui-sdk part with its look.
-  `markdown.tsx` draws Markdown somebody else wrote, raw HTML as text.
+  `markdown.tsx` draws Markdown somebody else wrote, raw HTML as text, and a `mermaid` block
+  as the diagram the engine drew (`diagram.tsx`).
+- The page parses no code and draws no diagram itself: the engine gives the syntax colours of the
+  code it sends (`Tokens`, from `core/src/syntax/highlight.ts`), and draws diagrams with pele
+  (`core/src/diagram.ts`), for every host (decision 0019).
 - `data/`: what is read from the host. `queries.ts` has a query for each thing, `load.ts` reads the
   change, and the hooks in `change.ts` give it to a feature.
 - `theme/`: the variables every style uses (`tokens.stylex.ts`), and how a host's theme sets them.
