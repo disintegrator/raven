@@ -259,7 +259,8 @@ test('a shared copy carries its notes, and its reader can neither write one nor 
   // Walking laid its stops out as panes (walk.test.ts), and the history of the code names its
   // commits above every run of removed lines (history.test.ts): both put away, so that the
   // controls below are among those the bridge lists.
-  await page.getByRole('button', { name: 'Close side trips' }).click();
+  await page.locator('[data-journey] [data-slot="menu-trigger"]').click();
+  await page.getByRole('menuitem', { name: 'Close side trips' }).click();
   await page.waitForFunction(() => !document.querySelector('section[data-pane]:not([data-pane="home"])'));
   await page.getByRole('button', { name: 'Line history' }).click();
   await page.waitForFunction(() => !document.querySelector('[data-origin]'));

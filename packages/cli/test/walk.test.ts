@@ -269,7 +269,8 @@ test("a line of inquiry's tree goes just below the tree you were in, stays your 
   assert.deepEqual(await roots(page), ['calc.go', 'What is new (your place)', 'Where the module is', 'note.go']);
 
   // Close side trips, on a line of inquiry's tree, closes it whole: your place goes back to the file.
-  await page.getByRole('button', { name: 'Close side trips' }).click();
+  await page.locator('[data-journey] [data-slot="menu-trigger"]').click();
+  await page.getByRole('menuitem', { name: 'Close side trips' }).click();
   await page.locator('[data-place="calc.go"]').waitFor();
   assert.deepEqual(await roots(page), ['calc.go (your place)', 'Where the module is', 'note.go']);
   assert.equal(new URL(page.url()).searchParams.get('tree'), null);

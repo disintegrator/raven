@@ -210,6 +210,36 @@ test('a close takes one pane and keeps what was opened from it; with Shift it ta
   await page.close();
 });
 
+test('the trail bar starts with a menu, of the map, the way back and closing side trips, that a long line cannot push away', { skip }, async () => {
+  const { page } = await open(repository(), 'square.go', { width: 900, height: 700 });
+  await page.locator('[data-place] [data-name="Measure"]').first().click();
+  await trip(page, 'Measure').locator('[data-loc="shape.go:3"]').click();
+  await trip(page, 'shape.go:3').locator('[data-name="n"]').first().click();
+  await trip(page, 'n').locator('[data-name-looked-up]').waitFor();
+  // It is the first thing in the bar, and in sight however long the line in view is.
+  const bar = page.locator('[data-journey]');
+  const menu = bar.locator('[data-slot="menu-trigger"]');
+  assert.equal(await bar.evaluate((e) => e.firstElementChild?.getAttribute('data-slot')), 'menu-trigger');
+  const [b, m] = await Promise.all([bar.boundingBox(), menu.boundingBox()]);
+  assert.ok(b && m && m.x >= b.x && m.x + m.width <= b.x + b.width, 'the menu is in sight');
+  assert.equal(await tally(page), '1 line of inquiry');
+  await menu.click();
+  await page.getByRole('menuitemcheckbox', { name: /^Map/ }).click();
+  await page.waitForFunction(() => document.querySelector('[data-canvas]')?.hasAttribute('data-map'));
+  await menu.click();
+  assert.equal(await page.getByRole('menuitemcheckbox', { name: /^Map/ }).getAttribute('aria-checked'), 'true');
+  await page.getByRole('menuitemcheckbox', { name: /^Map/ }).click();
+  await page.waitForFunction(() => !document.querySelector('[data-canvas]')?.hasAttribute('data-map'));
+  await trip(page, 'n').click();
+  await menu.click();
+  await page.getByRole('menuitem', { name: /^Back to my place/ }).click();
+  await page.waitForFunction(() => document.querySelector('[data-place][data-focus]'));
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'Close side trips' }).click();
+  await count(page, 0);
+  await page.close();
+});
+
 test('on the map, a close button says what it left standing', { skip }, async () => {
   const { page } = await open(repository(), 'square.go');
   await page.locator('[data-place] [data-name="Measure"]').first().click();

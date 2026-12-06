@@ -1,11 +1,13 @@
-// The trail bar, under the header once there is a side trip or a second file: the line of inquiry
-// in view, from its root (a file, or a line of inquiry's panel) to the line's end, each pane a way back to it; how many lines there are;
-// and the map, the way back to your place, and the way to close the side trips.
+// The trail bar, under the header once there is a side trip or a second file. It starts with how many
+// lines there are, a menu of the map, the way back to your place and the way to close the side trips;
+// then the line of inquiry in view, from its root (a file, or a line of inquiry's panel) to the
+// line's end, each pane a way back to it. The menu comes first, so a long line cannot push it away.
 import * as stylex from '@stylexjs/stylex';
 import { useSyncExternalStore } from 'react';
 import { inSight, journeyOf, rootKey, rootName, tallyOf, type Layout } from '../../../model/canvas.ts';
 import { label, type Pane } from '../../../model/trail.ts';
-import { Button } from '../../components/button.tsx';
+import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
+import { Button, buttonStyles } from '../../components/button.tsx';
 import { useReviewContext } from '../../data/context.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
 import { useCanvas, useGoToFile } from './use-canvas.ts';
@@ -28,25 +30,39 @@ export function Journey() {
   };
   return (
     <div role="group" aria-label="This line of inquiry" data-journey="" {...stylex.props(styles.bar)}>
+      <Menu>
+        <MenuTrigger title="The map, the way back to your place, and closing side trips" {...stylex.props(buttonStyles('outline', 'small'), styles.trigger)}>
+          <span data-tally="">{tallyOf(roots)}</span>
+          <span aria-hidden="true" {...stylex.props(styles.caret)}>
+            ▾
+          </span>
+        </MenuTrigger>
+        <MenuContent sideOffset={4} align="start" {...stylex.props(styles.list)}>
+          <MenuCheckboxItem value="map" checked={state.map} closeOnSelect onCheckedChange={(on) => canvas.toggleMap(on)} {...stylex.props(styles.item)}>
+            <MenuItemIndicator keepMounted {...stylex.props(styles.check)}>
+              ✓
+            </MenuItemIndicator>
+            <span {...stylex.props(styles.text)}>Map</span>
+            <kbd {...stylex.props(styles.key)}>M</kbd>
+          </MenuCheckboxItem>
+          <MenuItem value="home" onSelect={() => canvas.goHome()} {...stylex.props(styles.item)}>
+            <span {...stylex.props(styles.check)} />
+            <span {...stylex.props(styles.text)}>Back to my place</span>
+            <kbd {...stylex.props(styles.key)}>Esc</kbd>
+          </MenuItem>
+          <MenuItem
+            value="close"
+            title={at.root.panel && owner === place ? 'Close this line of inquiry, its panel and its stops' : 'Close the side trips of this file. Close other trees from the map.'}
+            onSelect={() => go(canvas.closeAll())}
+            {...stylex.props(styles.item)}
+          >
+            <span {...stylex.props(styles.check)} />
+            <span {...stylex.props(styles.text)}>Close side trips</span>
+          </MenuItem>
+        </MenuContent>
+      </Menu>
       <span {...stylex.props(styles.label)}>This line</span>
       <Chips owner={owner} name={rootName(at.root)} line={at.line} layout={layout} focus={owner === place ? state.focus : ''} map={state.map} onGo={to} />
-      <span {...stylex.props(styles.grow)} />
-      <span data-tally="" {...stylex.props(styles.label, styles.tally)}>
-        {tallyOf(roots)}
-      </span>
-      <Button size="small" pressed={state.map} title="Every line of inquiry at once (m)" onClick={() => canvas.toggleMap()}>
-        Map
-      </Button>
-      <Button size="small" title="Esc" onClick={() => canvas.goHome()}>
-        Back to my place
-      </Button>
-      <Button
-        size="small"
-        title={at.root.panel && owner === place ? 'Close this line of inquiry, its panel and its stops' : 'Close the side trips of this file. Close other trees from the map.'}
-        onClick={() => go(canvas.closeAll())}
-      >
-        Close side trips
-      </Button>
     </div>
   );
 }
@@ -98,8 +114,34 @@ const styles = stylex.create({
     fontSize: 12,
   },
   label: { flexGrow: 0, flexShrink: 0, color: color.textMuted },
-  tally: { marginRight: 4 },
-  grow: { flexGrow: 1 },
+  trigger: { flexGrow: 0, flexShrink: 0, gap: 6, marginRight: 6 },
+  caret: { color: color.textMuted, fontSize: 10 },
+  list: {
+    minWidth: 220,
+    margin: 0,
+    paddingBlock: 4,
+    paddingInline: 0,
+    borderWidth: 1,
+    borderStyle: 'solid',
+    borderColor: color.lineStrong,
+    borderRadius: 6,
+    backgroundColor: color.surface0,
+    color: color.text,
+    fontSize: 12,
+  },
+  item: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    paddingBlock: 5,
+    paddingInline: 10,
+    cursor: 'default',
+    outlineStyle: 'none',
+    backgroundColor: { default: 'transparent', '[data-highlighted]': color.surface2 },
+  },
+  check: { width: 12, flexShrink: 0, color: { default: 'transparent', '[data-checked]': color.accentText } },
+  text: { flexGrow: 1 },
+  key: { color: color.textFaint, fontFamily: font.ui, fontSize: 11 },
   sep: { flexGrow: 0, flexShrink: 0, color: color.textFaint },
   chip: {
     display: 'inline-block',
