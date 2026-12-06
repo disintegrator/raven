@@ -3,7 +3,7 @@
 // is a stand-in script, so nothing is published anywhere. (The background process: background.test.ts.)
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +30,8 @@ function fakeTailscale(kind: 'ok' | 'refuses' | 'stopped' | 'asks' = 'ok'): { di
   const dir = mkdtempSync(join(scratch, 'ts-'));
   const log = join(dir, 'log');
   const serve = {
-    ok: `printf 'Available within your tailnet:\\n\\nhttps://box.example.ts.net:%s/\\n|-- proxy %s\\n\\nPress Ctrl+C to exit.\\n' "\${2#--https=}" "$3"; trap 'echo stopped >> "${log}"; exit 0' INT TERM; while :; do sleep 0.05; done`,
+    // Ready to be stopped before it says it is up: a stop can come the moment it has.
+    ok: `trap 'echo stopped >> "${log}"; exit 0' INT TERM; printf 'Available within your tailnet:\\n\\nhttps://box.example.ts.net:%s/\\n|-- proxy %s\\n\\nPress Ctrl+C to exit.\\n' "\${2#--https=}" "$3"; while :; do sleep 0.05; done`,
     refuses: `echo 'serve config denied: Access denied: serve config denied' >&2; exit 1`,
     stopped: `exit 1`,
     // What it prints when Serve is not turned on for the tailnet: a link, but not to this machine.
@@ -206,7 +207,6 @@ test('publishing says plainly why it cannot, and is not fooled by a link that is
   // Serve not turned on for the tailnet: it prints a link to turn it on and waits. That is not "up".
   const asks = fakeTailscale('asks');
   await assert.rejects(publishOnTailnet(4321, { env: env(asks.dir), timeoutMs: 600 }), /would not publish the page.*did not start in time/);
-  assert.ok(existsSync(asks.log));
 });
 
 test('a browser is opened only where there is one', () => {

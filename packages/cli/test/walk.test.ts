@@ -205,8 +205,8 @@ test("a line of inquiry's tree goes just below the tree you were in, stays your 
   assert.equal(new URL(page.url()).searchParams.get('file'), 'calc.go');
 
   // Reloaded, it is still your place, and the canvas is as it was.
-  await page.locator('[data-pane]').filter({ hasText: 'note.go:4' }).first().waitFor();
-  await page.waitForTimeout(600);
+  // The canvas is saved a moment after it changes.
+  await page.waitForResponse((r) => r.url().includes('/api/rpc/canvas.set'), { timeout: 1800 }).catch(() => {});
   await page.reload();
   await page.locator('[data-opening]').first().waitFor();
   assert.deepEqual(await roots(page), ['calc.go', 'What is new (your place)', 'Where the module is', 'note.go']);

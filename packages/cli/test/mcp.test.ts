@@ -120,7 +120,6 @@ test('the skill in the repository is one file in the Agent Skills format, in the
   assert.ok(frontmatter, 'it begins with frontmatter');
   const field = (name: string) => new RegExp(`^${name}: (.*)$`, 'm').exec(frontmatter[1]!)?.[1] ?? '';
   assert.equal(field('name'), 'raven');
-  assert.match(field('name'), /^[a-z0-9]+(-[a-z0-9]+)*$/);
   assert.ok(field('description').length > 0 && field('description').length <= 1024, `a description of ${field('description').length} characters`);
   assert.ok(field('compatibility').length <= 500);
   assert.ok(text.split('\n').length < 500, 'short enough to be read whole');

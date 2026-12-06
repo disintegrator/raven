@@ -91,6 +91,12 @@ const notes = (page: Page) =>
 const notesCount = (page: Page, n: number) => page.waitForFunction((count) => document.querySelectorAll('[data-root="calc.go"] [data-note]').length === count, n);
 const unsent = (page: Page) => page.getByTitle('Comments not sent yet').innerText();
 
+/** The page has asked the server again (it asks every few seconds), and drawn what it heard. */
+const polled = async (page: Page, method: string) => {
+  await page.waitForResponse((r) => r.url().endsWith(`/api/rpc/${method}`), { timeout: 8000 });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+};
+
 test('what an agent writes out shows in the review as it arrives, under the lines it is about and at the top of the outline', { skip }, async () => {
   const { page, rpc } = await open();
   assert.equal(await page.locator('[data-inquiry]').count(), 0);
@@ -126,7 +132,8 @@ test('what an agent writes out shows in the review as it arrives, under the line
   assert.equal(await opening.getByText('Begun by An agent. It explains; it asks nothing of anybody.').count(), 1);
   assert.deepEqual(await opening.locator('[data-summary] p').evaluateAll((els) => els.map((p) => [p.textContent, [...p.querySelectorAll('code')].map((c) => c.textContent)])), [['It is counted by f100, which the change left alone.', ['f100']], ['The change is in every twelfth.', []]]);
   assert.deepEqual(await opening.locator('[data-stop]').allTextContents(), ['calc.go, line 102', 'note.go', 'go.mod, line 1']);
-  assert.equal(new URL(page.url()).searchParams.get('inquiry'), (await rpc<{ inquiries: Array<{ id: string }> }>('notes.get')).inquiries[0]!.id, 'the one walked is in the address');
+  // The router writes a value that reads as a number in quotes, so that it reads back as the string it is.
+  assert.equal(new URL(page.url()).searchParams.get('inquiry')?.replace(/^"(.*)"$/, '$1'), (await rpc<{ inquiries: Array<{ id: string }> }>('notes.get')).inquiries[0]!.id, 'the one walked is in the address');
 
   // The note leads on to the next stop, and back to the panel: walk.test.ts walks them, as a line of panes.
   assert.deepEqual(await note.getByRole('button').allTextContents(), ['Remove', 'Back to the start', 'Next stop']);
@@ -174,7 +181,7 @@ test('the reviewer writes notes of their own, signed with their name, and takes 
   assert.equal(await page.locator('[data-inquiry][aria-current="true"]').innerText(), 'Notes\n1 stop');
   // It is kept as a note, not as a comment: nothing is waiting to be sent, and the page does not tell itself what it wrote.
   assert.deepEqual([await unsent(page), (await rpc<{ comments: unknown[] }>('review.get')).comments.length], ['0', 0]);
-  await page.waitForTimeout(5500);
+  await polled(page, 'notes.get');
   assert.equal(await page.getByRole('region', { name: 'Notifications' }).getByText('wrote out a line of inquiry').count(), 0);
 
   // While an agent's inquiry is being walked, a note goes on that one, under the reviewer's name.

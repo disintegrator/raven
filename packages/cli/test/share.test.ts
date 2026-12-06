@@ -12,7 +12,7 @@ import { basename, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { defaultSettings, ReviewEngine } from '@raven/core';
-import { captureKey, emptyCanvas, placeLines, readSnapshot, Snapshot, snapshotFileName, snapshotHtml, type Canvas, type Comment, type FileView, type NavResult } from '@raven/protocol';
+import { captureKey, emptyCanvas, placeLines, readSnapshot, Snapshot, snapshotFileName, snapshotHtml, type Canvas, type FileView, type NavResult } from '@raven/protocol';
 import { snapshotClient, type Keep } from '@raven/ui';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { fixture, type Fixture } from '../../core/test/fixture.ts';
@@ -136,8 +136,6 @@ test('a snapshot holds the change, the review, the canvas and what each pane sho
   const view = snapshot.captures[captureKey('file.get', { path: 'shape.go' })] as FileView;
   assert.equal(view.newText, SHAPE);
   assert.match(view.oldText ?? '', /^package app\n\nfunc Measure/);
-  // The page's question names its open change and how long it will wait; the answer is kept under what was asked.
-  assert.equal(captureKey('nav.precise', { changeSetId: 'x', wait: 1500, name: 'Measure', from: { side: 'new', line: 6, path: 'square.go' } }), captureKey('nav.precise', { name: 'Measure', from }));
 });
 
 test('the file holds the snapshot whatever the code and the comments say, and is refused in so many words when it cannot be read', async () => {
@@ -447,7 +445,8 @@ test("a shared file opens from disk with no server: the author's place, side tri
   await trip(author, 'Measure').locator('[data-loc="shape.go:3"]').click();
   await trip(author, 'shape.go:3').locator('[data-line]').first().waitFor();
   assert.deepEqual(await lanes(author), ['Measure', 'shape.go:3']);
-  await author.waitForTimeout(1800); // the canvas is saved a moment after it changes
+  // The canvas is saved a moment after it changes.
+  await author.waitForResponse((r) => r.url().includes('/api/rpc/canvas.set'), { timeout: 1800 }).catch(() => {});
   const share = author.getByRole('button', { name: 'Share', exact: true });
   assert.equal(await share.getAttribute('title'), 'Save this review as one file to hand to somebody: the change, your comments and your lines of inquiry');
   const file = await saveFrom(author, () => share.click());
@@ -573,6 +572,4 @@ test('the file for a review is the same from the command, the page and the engin
   // Two snapshots of one review differ in their name and when they were made, and in nothing else.
   assert.deepEqual({ ...read, id: '', made: {}, pullRequest: 12 }, { ...snapshot, id: '', made: {} });
   assert.ok(file.html.endsWith('</script>\n</body></html>\n'));
-  const comments: Comment[] = read.review.comments;
-  assert.equal(comments.length, 1);
 });

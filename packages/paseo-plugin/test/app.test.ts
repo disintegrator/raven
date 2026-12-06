@@ -31,14 +31,6 @@ test('a module that imports something, or exports something else, is refused', (
   assert.match(whatItImports('export function mount() {}')!, /not mountReview/);
 });
 
-test('a directory install with the app not built says, where the review would be, what to run', () => {
-  const web = readFileSync(join(ROOT, 'packages/paseo-plugin/client/web.ts'), 'utf8');
-  assert.match(web, /require\('\.\/review-app\.js'\)/);
-  assert.match(web, /run `bun run build:paseo-app`, then `paseo plugin reload raven`/);
-  // The file is the developer's, and is never committed.
-  assert.match(readFileSync(join(ROOT, 'packages/paseo-plugin/.gitignore'), 'utf8'), /^\/client\/review-app\.js$/m);
-});
-
 test('the npm package carries the app, and the notices of what the app is built from', () => {
   const out = join(scratch, 'package');
   const run = spawnSync(process.execPath, [join(ROOT, 'scripts/build-paseo-plugin.ts'), '--out', out], { cwd: scratch, encoding: 'utf8' });

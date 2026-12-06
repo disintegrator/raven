@@ -114,8 +114,11 @@ const settled = async (page: Page) => {
     was = now;
   }
 };
-/** The canvas is saved a moment after it changes. */
-const saved = (page: Page) => page.waitForTimeout(1800);
+/**
+ * The canvas is saved a moment after it changes: waits for that save to be answered, or, when none
+ * comes (it was saved already, or there is nothing new to save), long enough to know none is coming.
+ */
+const saved = (page: Page) => page.waitForResponse((r) => r.url().includes('/api/rpc/canvas.set'), { timeout: 1800 }).then(() => {}, () => {});
 
 test('a close takes one pane and keeps what was opened from it; with Shift it takes that too', { skip }, async () => {
   const { page } = await open(repository(), 'square.go');

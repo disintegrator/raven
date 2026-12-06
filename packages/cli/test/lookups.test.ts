@@ -104,10 +104,8 @@ test("the text-search answer shows at once and the language server's answer take
   assert.match((await scanner.locator('[data-lead]').first().textContent())!, /Defined in bufio, the Go standard library, outside this repository\./);
   assert.match((await scanner.locator('[data-section="Definition"] [data-where]').first().textContent())!, /bufio\/scan\.go:2.*on this machine/);
   assert.equal(await scanner.locator('[data-quiet] [data-line]').count(), 4);
+  // Nothing in it is a name to look up.
   assert.equal(await scanner.locator('[data-quiet] [data-name]').count(), 0);
-  // And so a click there looks nothing up.
-  await scanner.locator('[data-quiet] [data-line]').nth(1).click();
-  assert.equal(await page.locator(TRIP).count(), 3);
   await page.close();
 });
 

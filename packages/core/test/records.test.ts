@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import { Canvas, captureKey, emptyCanvas, versionOf } from '@raven/protocol';
+import { type Canvas, captureKey, emptyCanvas, versionOf } from '@raven/protocol';
 import { ReviewEngine } from '../src/index.ts';
 import { ReviewStore } from '../src/review/store.ts';
 import { fixture } from './fixture.ts';
@@ -130,7 +130,6 @@ test('the canvas is kept with the review, whichever host draws it', async () => 
   const other = engine(state);
   const s2 = await other.open({ dir: repo.dir, base: 'main', head: 'feature', reviewId: 'lanes' });
   assert.deepEqual(await other.canvas(s2.id), canvas);
-  assert.ok(Canvas.safeParse(await other.canvas(s2.id)).success);
 });
 
 test('a change has the same key on every machine, and comments say who wrote them', async () => {

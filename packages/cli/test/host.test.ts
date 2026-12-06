@@ -149,9 +149,12 @@ test('a waited-for review is answered once, with its comments', async () => {
   void served.answer.then(() => { settled = true; });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(settled, false);
-  // Pressed twice at once: one answer.
+  // Pressed twice at once: one answer. The other is refused while the first is answered (409), or
+  // once the review has closed (410), whichever it comes in time for.
   const [first, second] = await Promise.all([call(served, '/api/send', { changeSetId: id }), call(served, '/api/send', { changeSetId: id })]);
-  assert.deepEqual([first.status, second.status].sort(), [200, 409]);
+  const [won, lost] = [first.status, second.status].sort();
+  assert.equal(won, 200);
+  assert.ok(lost === 409 || lost === 410, `the second press was answered ${lost}`);
   const answer = await served.answer;
   assert.equal(answer.decision, 'commented');
   assert.ok(answer.decision === 'commented' && answer.comments.length === 1 && answer.markdown.includes('Why two?') && answer.markdown.includes('## a.txt'));

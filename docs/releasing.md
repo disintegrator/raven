@@ -9,6 +9,7 @@ The repository is run with [Bun](https://bun.com). `mise.toml` pins Bun and the 
 | `bun run lint` | oxlint, with warnings as errors |
 | `bun run typecheck` | TypeScript, for the engine, the pages and the Paseo plugin |
 | `bun run test` | Every test, browser ones included (Chrome at `/usr/bin/google-chrome`, or `RAVEN_TEST_CHROME`; without it they are skipped) |
+| `bun run test:timings` | The same, and writes how long each file took to `test-timings.json`. The tests run their files side by side, the slowest first by that file: run it again when files are added or grow slow |
 | `bun run build` | The release binaries, in `dist/` |
 | `bun run build:paseo-plugin` | The Paseo plugin's npm package, in `dist/paseo-plugin/` |
 | `bun run build:paseo-app` | The review app for the Paseo panel, in `packages/paseo-plugin/client/review-app.js` (see below) |

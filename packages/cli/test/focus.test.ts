@@ -72,6 +72,12 @@ const caption = (page: Page) => page.getByRole('banner').locator('[data-folded]'
 const on = (page: Page) => page.locator('[data-place] [role="radiogroup"] [aria-checked="true"]').first().textContent();
 const said = (page: Page, text: string) => page.getByRole('region', { name: 'Notifications' }).getByText(text).waitFor();
 
+/** The page has asked the server again (it asks every few seconds), and drawn what it heard. */
+const polled = async (page: Page, method: string) => {
+  await page.waitForResponse((r) => r.url().endsWith(`/api/rpc/${method}`), { timeout: 8000 });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+};
+
 test('what an agent folds shows as a row a run, saying why; it opens in place, and is not counted as read', { skip }, async () => {
   const { page, rpc } = await open();
   await rpc('focus.put', { author: 'An agent', folds: FOLDS });
@@ -140,7 +146,7 @@ test('the view an agent asks for reaches an open page over the reviewer\'s choic
   // The reviewer chooses again, and theirs stands: through a reload, and while the agent asks nothing new.
   await page.locator('[data-place]').getByRole('radio', { name: 'Focus' }).click();
   await page.waitForFunction(() => new URL(location.href).searchParams.get('view') === 'focus');
-  await page.waitForTimeout(5500);
+  await polled(page, 'focus.get');
   assert.equal(await on(page), 'Focus');
   await page.reload();
   await page.locator('[data-place] [data-fold]').first().waitFor();

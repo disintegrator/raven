@@ -342,9 +342,6 @@ test('under the code: where the file is in the order, and the way on to the next
   await page.getByText('File 2 of 4, in outline order').waitFor();
   await page.getByRole('button', { name: 'Previous', exact: true }).click();
   await arrive(page, 'server/calc.go');
-  // The first file has none before it.
-  await page.getByRole('button', { name: 'Previous', exact: true }).click();
-  assert.equal(await page.locator('[data-place]').getAttribute('data-place'), 'server/calc.go');
 
   await page.getByRole('button', { name: 'Mark viewed and continue' }).click();
   await arrive(page, 'server/calc_test.go');

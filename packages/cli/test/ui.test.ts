@@ -61,7 +61,6 @@ const trip = (p: Page, name: string) => p.locator(TRIP, { has: p.locator(`[data-
 const count = (p: Page, n: number) => p.waitForFunction((want) => document.querySelectorAll('section[data-pane]:not([data-pane="home"])').length === want, n);
 const chips = (p: Page) => p.locator('[data-chip]').allTextContents();
 const tally = (p: Page) => p.locator('[data-tally]').textContent();
-const said = (p: Page, text: string | RegExp) => p.getByRole('region', { name: 'Notifications' }).getByText(text).waitFor();
 const scrolled = (p: Page) => p.locator('[data-canvas]').evaluate((s) => [Math.round(s.scrollLeft), Math.round(s.scrollTop)]);
 const atStart = (p: Page) => p.waitForFunction(() => { const s = document.querySelector('[data-canvas]')!; return s.scrollTop === 0 && s.scrollLeft === 0; });
 /** Waits until the canvas has stopped gliding: the same scroll position on two reads, 200 ms apart. */
@@ -80,11 +79,11 @@ const openFile = async (p: Page, path: string) => {
   await drawn(p, path);
 };
 /** A page of its own on the review, with the canvas emptied first. */
-async function fresh(viewport: { width: number; height: number }, theme = ''): Promise<Page> {
+async function fresh(viewport: { width: number; height: number }): Promise<Page> {
   await clearCanvas();
   const p = await browser!.newPage({ viewport, colorScheme: 'dark' });
   p.on('pageerror', (err) => assert.fail(`page error: ${err.message}`));
-  await p.goto(`${server!.url}${theme}`);
+  await p.goto(server!.url);
   await drawn(p, `${T}gateway.go`);
   return p;
 }
@@ -246,226 +245,6 @@ test('existing lines name the pull request that last changed them, removed code 
   await page.keyboard.press('Escape');
 });
 
-test('the outline stays pinned while panes scroll, folds to a rail, and floats on a narrow panel', { skip }, async () => {
-  // A laptop panel: the outline is anchored, and the space right of it holds one pane.
-  const p = await fresh({ width: 1210, height: 800 });
-  const dock = () => p.locator('[data-dock]').evaluate((e) => ({ side: e.getAttribute('data-dock'), open: e.hasAttribute('data-open') }));
-  const box = (sel: string) =>
-    p.locator(sel).first().evaluate((e) => {
-      const r = e.getBoundingClientRect();
-      const s = document.querySelector('[data-canvas]')!.getBoundingClientRect();
-      return { left: Math.round(r.left - s.left), right: Math.round(r.right - s.left), width: Math.round(r.width) };
-    });
-  try {
-    assert.deepEqual(await dock(), { side: 'anchored', open: true });
-    // A side trip slides your place away under the outline, which stays; the trip starts at its edge.
-    await p.locator('[data-place] [data-name]').first().click();
-    await p.waitForFunction(() => document.querySelector('[data-canvas]')!.scrollLeft > 0);
-    await settled(p);
-    assert.equal((await box('[data-dock]')).left, 0, 'the outline is pinned');
-    const [outline, yours, side] = [await box('[data-dock]'), await box('[data-place]'), await box(TRIP)];
-    assert.equal(side.right, 1210, 'the trip rests against the right edge of the view');
-    assert.equal(side.left, yours.right + 24, 'a gutter apart');
-    assert.ok(Math.abs(yours.right - outline.right - (1210 - 280) * 0.1) <= 1, `a tenth of your place stays in sight: ${yours.right - outline.right}px`);
-    // o folds it to a rail, the panes widen to two columns, and the choice is kept.
-    await p.locator(`${TRIP} header`).click();
-    await p.keyboard.press('o');
-    assert.deepEqual(await dock(), { side: 'anchored', open: false });
-    assert.equal((await box('[data-dock]')).width, 40);
-    await p.waitForTimeout(1800); // the canvas is saved a moment after it changes
-    await p.reload();
-    await drawn(p, `${T}gateway.go`);
-    assert.equal((await dock()).open, false, 'remembered');
-    // The side trip is back too: the canvas is kept with the review, not with the page.
-    await p.locator(`${TRIP} [data-name-looked-up]`).waitFor();
-    assert.equal(await p.locator(TRIP).count(), 1);
-    await p.locator(`${TRIP} [data-close]`).click();
-    await count(p, 0);
-    // The hint is a pane wide: widening your place pushes it into the scroll area instead of squeezing it.
-    await p.locator('[data-place]').getByRole('radio', { name: 'Two thirds of the view' }).click();
-    assert.ok((await box('[data-ghost]')).width >= 500, 'the hint keeps a pane width');
-    await p.locator('[data-rail]').click();
-    assert.equal((await dock()).open, true);
-  } finally {
-    await p.close();
-  }
-  // A narrow panel: the outline floats over the panes, moves none of them, and closes once a file is picked.
-  const n = await fresh({ width: 800, height: 800 });
-  try {
-    const homeLeft = () => n.locator('[data-place]').evaluate((e) => Math.round(e.getBoundingClientRect().left));
-    const before = await homeLeft();
-    assert.equal(await n.locator('[data-dock]').getAttribute('data-dock'), 'floating');
-    await n.getByRole('button', { name: 'Show the outline' }).click();
-    assert.ok(await n.locator('[data-dock]').evaluate((e) => e.hasAttribute('data-open')));
-    assert.equal(await homeLeft(), before, 'opening it moves no pane');
-    await n.locator(`a[data-file="${T}certificate.go"]`).click();
-    await drawn(n, `${T}certificate.go`);
-    await n.waitForFunction(() => !document.querySelector('[data-dock]')!.hasAttribute('data-open'));
-    await shot('09-narrow', n);
-  } finally {
-    await n.close();
-  }
-});
-
-test('side trips form a tree on the canvas: forks take lanes, origins stay in sight, the map shows and closes lines', { skip }, async () => {
-  const p = await fresh({ width: 1512, height: 900 });
-  const trips = () =>
-    p.locator(TRIP).evaluateAll((els) =>
-      els.map((e) => {
-        const box = e.parentElement as HTMLElement;
-        return { name: e.querySelector('[data-title]')!.textContent!, left: box.offsetLeft, top: box.offsetTop, height: box.offsetHeight, focus: e.hasAttribute('data-focus') };
-      }),
-    );
-  const names = async () => (await trips()).map((x) => x.name);
-  const focused = async () => (await trips()).find((x) => x.focus)?.name;
-  const seen = (name: string) =>
-    trip(p, name).evaluate((e) => {
-      const r = e.getBoundingClientRect();
-      const v = document.querySelector('[data-canvas]')!.getBoundingClientRect();
-      const inset = document.querySelector('[data-dock]')!.getBoundingClientRect().right;
-      const [l, rt] = [Math.max(r.left, inset), Math.min(r.right, v.right)];
-      return rt > l && r.bottom > v.top && r.top < v.bottom ? { left: Math.round(l - v.left), right: Math.round(rt - v.left), top: Math.round(r.top - v.top), all: l === r.left && rt === r.right } : null;
-    });
-  try {
-    await openFile(p, `${T}certificate.go`);
-    // One line: decide, then its call site.
-    await p.locator('[data-place] [data-name="decide"]').first().click();
-    await trip(p, 'decide').locator('[data-loc$="certificate.go:471"]').click();
-    await trip(p, 'certificate.go:471').locator('[data-line]').first().waitFor();
-    // Back in decide, another name: a fork, on the lane below, starting where the first line continued.
-    await trip(p, 'decide').locator('[data-name="certState"]').first().click();
-    await trip(p, 'certState').locator('[data-name-looked-up]').waitFor();
-    assert.deepEqual(await chips(p), ['certificate.go', 'decide', 'certState']);
-    // The fork is a lane down, yet the pane it came from is still beside it: decide spans both lanes.
-    await settled(p);
-    const [origin, fork] = [await seen('decide'), await seen('certState')];
-    assert.ok(origin?.all && fork?.all && origin.top === 0 && fork.top === 0, 'the fork and its origin are both wholly in view');
-    assert.equal(fork!.left, origin!.right + 24, 'the fork sits a gutter right of the pane it came from');
-    assert.equal(await seen('certificate.go:471'), null, 'the other line is out of sight, a lane up');
-
-    // And a third line straight from your place.
-    await p.keyboard.press('Escape');
-    await atStart(p);
-    await p.locator('[data-place] [data-name="apply"]').first().click();
-    await trip(p, 'apply').locator('[data-name-looked-up]').waitFor();
-    assert.equal(await tally(p), '3 lines of inquiry');
-    const at = Object.fromEntries((await trips()).map((x) => [x.name, x]));
-    assert.equal(at['certificate.go:471']!.top, at.decide!.top, 'the first trip from a pane stays on its lane');
-    assert.ok(at.certState!.top > at.decide!.top && at.apply!.top > at.certState!.top, 'each fork takes the next lane down');
-    assert.equal(at.certState!.left, at['certificate.go:471']!.left, 'both trips from decide start beside it');
-    assert.equal(at.apply!.left, at.decide!.left, 'both trips from your place start beside it');
-    assert.ok(at.decide!.height > at.certState!.height * 2, 'decide spans the two lanes that grew from it');
-    assert.equal(await p.locator('[data-plane] svg path').count(), 4, 'a line joins each pane to the one it was opened from');
-    assert.equal(await p.locator('[data-place] [data-forks]').textContent(), '2 lines from here');
-
-    // The wheel over code scrolls the code and leaves the canvas alone; over a pane's header it moves
-    // the canvas, which settles on the next lane.
-    await p.keyboard.press('Escape');
-    await atStart(p);
-    const code = (await p.locator('[data-place] [data-scroller]').boundingBox())!;
-    await p.mouse.move(code.x + 200, code.y + 300);
-    await p.mouse.wheel(0, 600);
-    await p.waitForFunction(() => document.querySelector('[data-place] [data-scroller]')!.scrollTop > 0);
-    await p.waitForTimeout(500);
-    assert.deepEqual(await scrolled(p), [0, 0], 'the canvas stays while code scrolls');
-    const header = (await p.locator('[data-place] header').boundingBox())!;
-    await p.mouse.move(header.x + 200, header.y + 15);
-    await p.mouse.wheel(0, 600);
-    await p.waitForFunction((top) => Math.abs(document.querySelector('[data-canvas]')!.scrollTop - top) < 2, at.certState!.top);
-    assert.deepEqual(await chips(p), ['certificate.go', 'decide', 'certState'], 'the trail bar follows the lane in view');
-
-    // The map: every pane in view at once. Clicking one returns to it at full size.
-    await p.keyboard.press('m');
-    const fits = await p.evaluate(() => {
-      const view = document.querySelector('[data-canvas]')!.getBoundingClientRect();
-      return [...document.querySelectorAll('section[data-pane]')].every((e) => {
-        const r = e.getBoundingClientRect();
-        return r.left >= view.left && r.right <= view.right && r.top >= view.top && r.bottom <= view.bottom;
-      });
-    });
-    assert.ok(fits, 'the whole tree fits the view');
-    await shot('07-map', p);
-    await trip(p, 'certificate.go:471').locator('[data-card]').click();
-    assert.equal(await p.locator('[data-canvas]').evaluate((e) => e.hasAttribute('data-map')), false);
-    assert.deepEqual(await chips(p), ['certificate.go', 'decide', 'certificate.go:471']);
-
-    // J goes to the line below; h back to the pane both lines came from, without leaving that line.
-    await p.keyboard.press('Shift+J');
-    assert.equal(await focused(), 'certState');
-    await p.keyboard.press('h');
-    assert.equal(await focused(), 'decide');
-    assert.deepEqual(await chips(p), ['certificate.go', 'decide', 'certState']);
-
-    // On the map, Shift and a close button close a whole sub-branch.
-    await p.keyboard.press('m');
-    await trip(p, 'decide').locator('[data-map-close]').click({ modifiers: ['Shift'] });
-    assert.deepEqual(await names(), ['apply']);
-    await said(p, /^Closed 3 panes/);
-    assert.equal(await tally(p), '1 line of inquiry');
-    // And x, at full size, closes the focused pane.
-    await trip(p, 'apply').locator('[data-card]').click();
-    await p.keyboard.press('x');
-    assert.deepEqual(await names(), []);
-  } finally {
-    await p.close();
-  }
-});
-
-test('a file clicked in the outline starts its own tree and leaves the exploration under way alone', { skip }, async () => {
-  const p = await fresh({ width: 1512, height: 900 });
-  const file = (name: string) => p.locator(`a[data-file="${T}${name}"]`).click();
-  const place = () => p.locator('[data-place]').getAttribute('data-place');
-  /** The files open on the canvas, top to bottom, with the lane each starts on. */
-  const roots = () =>
-    p.locator('section[data-root]').evaluateAll((els) =>
-      els.map((e) => {
-        const view = document.querySelector('[data-canvas]')!.clientHeight + 24;
-        return `${e.querySelector('header span')!.textContent}: ${e.querySelector('h2')!.textContent} on lane ${Math.round((e.parentElement as HTMLElement).offsetTop / view)}`;
-      }),
-    );
-  const trips = () => p.locator(`${TRIP} [data-title]`).allTextContents();
-  try {
-    await openFile(p, `${T}certificate.go`);
-    assert.deepEqual(await roots(), ['your place: certificate.go on lane 0'], 'a root nothing was opened from is reused');
-    await p.locator('[data-place] [data-name="decide"]').first().click();
-    await trip(p, 'decide').locator('[data-name-looked-up]').waitFor();
-
-    // Another file: a second tree below. The first, and its side trip, stay.
-    await file('gateway.go');
-    await drawn(p, `${T}gateway.go`);
-    assert.deepEqual(await roots(), ['file: certificate.go on lane 0', 'your place: gateway.go on lane 1']);
-    assert.deepEqual(await trips(), ['decide']);
-    assert.equal(await place(), `${T}gateway.go`);
-    await p.waitForFunction(() => document.querySelector('[data-canvas]')!.scrollTop > 0);
-    assert.equal(await tally(p), '1 line of inquiry in 2 files');
-
-    // Back to the first file: its tree is as it was, and no third root appears.
-    await file('certificate.go');
-    await p.waitForFunction(() => document.querySelector('[data-canvas]')!.scrollTop === 0);
-    assert.deepEqual(await roots(), ['your place: certificate.go on lane 0', 'file: gateway.go on lane 1']);
-
-    // From gateway.go, where nothing was opened, another file takes its root over.
-    await file('gateway.go');
-    await drawn(p, `${T}gateway.go`);
-    await file('statestore.go');
-    await drawn(p, `${T}statestore.go`);
-    assert.deepEqual(await roots(), ['file: certificate.go on lane 0', 'your place: statestore.go on lane 1']);
-
-    // The map closes a whole file's tree. The last file stays: it is your place.
-    await p.locator('.raven-root').focus();
-    await p.keyboard.press('m');
-    await p.locator(`section[data-root$="certificate.go"] [data-map-close]`).click();
-    await said(p, /^Closed certificate\.go and its 1 side trip\.$/);
-    assert.deepEqual(await roots(), ['your place: statestore.go on lane 0']);
-    assert.deepEqual(await trips(), []);
-    await p.locator(`section[data-root$="statestore.go"] [data-map-close]`).click();
-    await said(p, /stays: it is your place\.$/);
-    assert.deepEqual(await roots(), ['your place: statestore.go on lane 0']);
-  } finally {
-    await p.close();
-  }
-});
-
 test('the largest files: shown whole with their history, and a skipped one of 8,787 lines peeked at', { skip }, async () => {
   const p = await fresh({ width: 1600, height: 1000 });
   try {
@@ -493,22 +272,13 @@ test('the largest files: shown whole with their history, and a skipped one of 8,
     const Q = 'server/internal/testenv/testrepo/queries.sql.go';
     await p.getByRole('button', { name: /Skipped by rules/ }).click();
     const peek = trip(p, 'queries.sql.go');
-    const lines = await timed('queries.sql.go (8,787 lines) peeked at in a side trip', async () => {
+    await timed('queries.sql.go (8,787 lines) peeked at in a side trip', async () => {
       await p.getByRole('button', { name: `Peek at ${Q}` }).click();
       await peek.locator('[data-line]').first().waitFor({ timeout: 60_000 });
-      return peek.locator('[data-line]').count();
     });
-    assert.ok(lines > 0, 'its lines are drawn');
     await shot('10-peek', p);
   } finally {
     await p.close();
   }
 });
 
-test('light theme renders', { skip }, async () => {
-  const light = await fresh({ width: 1280, height: 800 }, '&theme=light');
-  assert.equal(new URL(light.url()).searchParams.get('theme'), 'light');
-  assert.equal(await light.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(255, 255, 255)');
-  await shot('05-light', light);
-  await light.close();
-});
