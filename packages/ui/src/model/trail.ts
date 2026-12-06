@@ -105,6 +105,8 @@ export class Trails {
     const existing = list.find((p) => sameTarget(p.target, target));
     if (existing) {
       if (section) existing.section = section;
+      // A walk's pane is opened again with its stops as they are now written: how far its lines reach may have changed.
+      if (existing.target.kind === 'place' && target.kind === 'place' && target.inquiry !== undefined) existing.target = target;
       return { pane: existing, existing: true };
     }
     const pane: Pane = { id: `p${++this.seq}`, target, from: list.some((p) => p.id === from) ? from : 'home', width: 1, ...(section ? { section } : {}) };

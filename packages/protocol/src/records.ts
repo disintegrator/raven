@@ -45,7 +45,11 @@ export const PaneTarget = z.discriminatedUnion('kind', [
     kind: z.literal('symbol'), name: z.string(), path: z.string(), line: z.number().int(),
     side: z.enum(['old', 'new']).optional(), col: z.number().int().nonnegative().optional(), qualifier: z.string().optional(),
   }),
-  z.object({ kind: z.literal('place'), path: z.string(), line: z.number().int(), label: z.string().optional() }),
+  /**
+   * Lines of a file. A pane a walk opened says so: `inquiry` is the line of inquiry walked, and `end`
+   * the last line its stops are about, so it shows them all and only their notes (decision 0020).
+   */
+  z.object({ kind: z.literal('place'), path: z.string(), line: z.number().int(), end: z.number().int().optional(), inquiry: z.string().optional(), label: z.string().optional() }),
   /** The commits that shaped a declaration: lines start to end of a file at the merge base. */
   z.object({ kind: z.literal('history'), path: z.string(), start: z.number().int(), end: z.number().int(), name: z.string() }),
   /** One commit: its message, author, pull request and files. */

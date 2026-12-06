@@ -200,6 +200,26 @@ test('a line of inquiry is walked on a tree of its own: its panel first, then it
   await page.close();
 });
 
+test("each note of a walk is drawn once, in its own stop's pane, with all the lines it is about", { skip }, async () => {
+  const { page, rpc } = await open();
+  // Two stops one after the other in one file, the first longer than the lines around a place.
+  await rpc('notes.put', { title: 'Two runs of calc.go', summary: 'Two runs.', author: 'An agent', numbered: true, stops: [
+    { path: 'calc.go', line: 10, endLine: 70, body: 'The first run.' },
+    { path: 'calc.go', line: 72, endLine: 80, body: 'The second run.' },
+  ] });
+  await page.locator('[data-inquiry]').waitFor();
+  await page.locator('[data-inquiry]').click();
+  const first = trip(page, 'calc.go:10');
+  const second = trip(page, 'calc.go:72');
+  await first.locator('[data-note]').waitFor();
+  await second.locator('[data-note]').waitFor();
+  assert.deepEqual([(await notesIn(first)).map((n) => n[2]), (await notesIn(second)).map((n) => n[2])], [['The first run.'], ['The second run.']]);
+  // The first pane shows every line of its stop, with its note under the last.
+  const lines = await first.locator('[data-line][data-n]').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-n'))));
+  assert.deepEqual([Math.min(...lines) <= 10, Math.max(...lines) >= 70], [true, true]);
+  await page.close();
+});
+
 test("a line of inquiry's tree goes just below the tree you were in, stays your place through a reload, and closes whole", { skip }, async () => {
   const { page, rpc } = await open();
   await rpc('notes.put', { title: 'Where the module is', summary: 'In `go.mod`.', author: 'An agent', stops: [{ path: 'go.mod', line: 1, body: 'Its name.' }, { path: 'calc.go', line: 14, body: 'A twelfth.' }] });

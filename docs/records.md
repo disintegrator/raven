@@ -92,6 +92,9 @@ Where the reviewer is and went: one document, written whole each time it changes
 - A pane's `target` is what it shows: a name looked up (`symbol`), lines of a file (`place`), the
   commits behind a declaration (`history`), one commit (`commit`), or the panel a line of inquiry
   opens with (`inquiry`, by the inquiry's `id`, with its `title` to name it by when it is gone).
+  A `place` a walk opened also names the line of inquiry (`inquiry`) and the last line its stops
+  are about (`end`): it shows all of their lines, and only their notes (decision 0020). Both are
+  optional within version 3: a raven that does not know them shows the lines around the place.
 - Version 2 added the `inquiry` pane; version 3, a tree that starts from a panel. An earlier canvas
   is read as it is, and saved as version 3; a raven that knows an earlier version only refuses a
   later canvas and never writes over it.

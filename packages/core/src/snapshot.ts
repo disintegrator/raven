@@ -7,7 +7,7 @@
 // until its owner sends it.
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
-import { captureKey, placeLines, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, type CanvasPane, type PreciseAnswer, type Snapshot } from '@raven/protocol';
+import { captureKey, placeLines, walkLines, walkPanes, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, type CanvasPane, type PreciseAnswer, type Snapshot } from '@raven/protocol';
 import { diagramsIn, drawDiagram } from './diagram.ts';
 import type { ReviewEngine } from './engine.ts';
 
@@ -54,7 +54,7 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
       const f = inChange.get(t.path);
       if (f && (f.newBlob || f.oldBlob)) file(t.path);
       else {
-        const lines = placeLines(t.line);
+        const lines = t.end !== undefined ? walkLines(t.line, t.end) : placeLines(t.line);
         put('text.read', { path: t.path, ...lines }, await engine.read(changeSetId, t.path, lines.start, lines.end));
       }
     } else if (t.kind === 'history') {
@@ -77,13 +77,14 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
   const markdown: string[] = inquiries.flatMap((q) => (q.summary ? [q.summary] : []));
   // What an agent folded away, and the view the review opens in: a reader sees what was focused.
   put('focus.get', {}, await engine.focus(changeSetId));
-  const stop = async (path: string, line: number): Promise<void> => {
+  // Each pane a walk opens, read as the page reads it (decision 0020).
+  const walkPane = async (path: string, line: number, end: number | undefined): Promise<void> => {
     const f = inChange.get(path);
     if (f && (f.newBlob || f.oldBlob)) return file(path);
-    const lines = placeLines(line);
+    const lines = end !== undefined ? walkLines(line, end) : placeLines(line);
     put('text.read', { path, ...lines }, await engine.read(changeSetId, path, lines.start, lines.end));
   };
-  await Promise.all(inquiries.flatMap((q) => q.stops).map((s) => stop(s.path, s.line ?? 1).catch(() => {})));
+  await Promise.all(inquiries.flatMap((q) => walkPanes(q.stops)).map((p) => walkPane(p.path, p.line, p.end).catch(() => {})));
 
   // A pane that cannot be read now (its file has gone since) is left out: the page says it is not part of the share.
   await Promise.all(canvas.panes.map((p) => pane(p).catch(() => {})));

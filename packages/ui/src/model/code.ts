@@ -121,6 +121,25 @@ export function windowAround(rows: readonly LineRow[], line: number): LineRow[] 
 }
 
 /**
+ * The rows of lines `start` to `end` of the file as it stands, and the removed lines that touch
+ * them: a removed line stands between two lines that are there, and is in when either of them is.
+ */
+export function rowsBetween(rows: readonly LineRow[], start: number, end: number): LineRow[] {
+  // For each row, the line that is there after it: a removed line's next neighbour.
+  const next: number[] = [];
+  let after = Infinity;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    next[i] = after;
+    if (rows[i]!.newLine !== undefined) after = rows[i]!.newLine!;
+  }
+  let before = 0;
+  return rows.filter((r, i) => {
+    if (r.newLine !== undefined) return (before = r.newLine) >= start && r.newLine <= end;
+    return before <= end && next[i]! >= start;
+  });
+}
+
+/**
  * Is this line, numbered `o` and `n` on the two sides (0 where it has none), at the place named, or
  * past it? Lines are in the file's order, so the first one that is takes the place of one gone.
  */

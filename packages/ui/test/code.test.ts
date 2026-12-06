@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Comment, FileView, Inquiry, Segment } from '@raven/protocol';
-import { atOrPast, codeItems, escapeHtml, findHits, foldsIn, lineAt, lineKey, piecesHtml, piecesOf, stepHit, windowAround } from '../src/model/code.ts';
+import { atOrPast, codeItems, rowsBetween, escapeHtml, findHits, foldsIn, lineAt, lineKey, piecesHtml, piecesOf, stepHit, windowAround } from '../src/model/code.ts';
 import { highlight } from '@raven/core';
 import { tokenLines } from '../src/model/highlight.ts';
 import { notedLines, notesOf } from '../src/model/notes.ts';
@@ -135,4 +135,14 @@ test('tokens travel as runs: each line on its own, plain text between runs, and 
   assert.equal(highlight('python', 'x = 1'), undefined);
   // Lines with no runs, and more lines than were coloured, are plain.
   assert.deepEqual(tokenLines(['a', 'b'], { classes: [], lines: [[]] }), [[{ text: 'a' }], [{ text: 'b' }]]);
+});
+
+test('the rows of a range of lines keep the removed lines among them, and none past either end', () => {
+  // Line 3 rewritten, line 6 removed: as rows, 1 2 -3 +3 4 5 -6 7 8.
+  const rows = allRows(view({ oldText: 'a\nb\nc\nd\ne\nf\ng\nh\n', newText: 'a\nb\nC\nd\ne\ng\nh\n', added: [[3, 3]], removed: [[3, 3], [6, 6]] }));
+  const shown = (start: number, end: number) => rowsBetween(rows, start, end).map((r) => (r.type === 'remove' ? `-${r.oldLine}` : `${r.newLine}`));
+  assert.deepEqual(shown(3, 5), ['-3', '3', '4', '5', '-6']);
+  // A line removed between two ranges is in both: it touches each.
+  assert.deepEqual(shown(6, 7), ['-6', '6', '7']);
+  assert.deepEqual(shown(1, 2), ['1', '2', '-3']);
 });

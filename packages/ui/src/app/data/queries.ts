@@ -2,7 +2,7 @@
 // A component that needs one reads it with useSuspenseQuery; the route has asked by then.
 import { queryOptions } from '@tanstack/react-query';
 import type { MethodOutput, PaneTarget, PreciseAnswer } from '@raven/protocol';
-import { placeLines } from '@raven/protocol/capture';
+import { placeLines, walkLines } from '@raven/protocol/capture';
 import type { ReviewClient } from '../../client.ts';
 
 /** Everything since the base, uncommitted work included, or committed work only. */
@@ -123,8 +123,12 @@ export const preciseQuery = (client: ReviewClient, changeSetId: string, target: 
   });
 
 /** Head-side lines of a file outside the change, about one line, for a side trip to a place there. */
-export const textQuery = (client: ReviewClient, changeSetId: string, path: string, line: number) =>
-  queryOptions({ queryKey: ['text', changeSetId, path, line], queryFn: () => client.call('text.read', { changeSetId, path, ...placeLines(line) }) });
+export const textQuery = (client: ReviewClient, changeSetId: string, path: string, line: number, end?: number) =>
+  queryOptions({
+    queryKey: ['text', changeSetId, path, line, end],
+    // A pane of a walk reads all its stops' lines; any other the lines around its place.
+    queryFn: () => client.call('text.read', { changeSetId, path, ...(end !== undefined ? walkLines(line, end) : placeLines(line)) }),
+  });
 
 /** Which commit last changed each line of a changed file at the merge base, for the history lane. */
 export const blameQuery = (client: ReviewClient, changeSetId: string, path: string) =>

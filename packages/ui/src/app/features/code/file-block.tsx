@@ -17,10 +17,11 @@ import * as stylex from '@stylexjs/stylex';
 import { getRouteApi } from '@tanstack/react-router';
 import { memo, useCallback, useMemo, useRef, useState, type MouseEvent, type Ref } from 'react';
 import type { ChangedFile, FileView, ReviewState } from '@raven/protocol';
-import { codeItems, lineAtKey, windowAround, type CodeItem, type LineAt } from '../../../model/code.ts';
+import { walkLines } from '@raven/protocol/capture';
+import { codeItems, lineAtKey, rowsBetween, windowAround, type CodeItem, type LineAt } from '../../../model/code.ts';
 import { focusRows } from '../../../model/focus.ts';
 import { laneCells, withOrigins, type OriginPiece } from '../../../model/history.ts';
-import { notedLines, prose } from '../../../model/notes.ts';
+import { notedLines, prose, type NoteAt } from '../../../model/notes.ts';
 import { decisionInWords, fileName, folderOf } from '../../../model/outline.ts';
 import { foldRows, type FoldRow, type GapRow, type LineRow } from '../../../model/rows.ts';
 import { Button } from '../../components/button.tsx';
@@ -58,14 +59,20 @@ export interface FileBlockProps {
   onUnfold: (at: LinePlace) => void;
   /** Its lines can be commented on, and its comments are shown under them: the reviewer's place. True when not given. */
   commentable?: boolean;
-  /** Only the lines about this one: a side trip to a place in the file. Its units are not headed, nor is the file marked as viewed from there. */
-  around?: number;
+  /**
+   * Only some lines: a side trip to a place in the file. With `end`, a pane of a walk: from a little
+   * before `line` to a little after `end`; without, the lines around `line`. Its units are not
+   * headed, nor is the file marked as viewed from there.
+   */
+  around?: { line: number; end?: number | undefined };
+  /** Which notes about the file it shows: all of them when not given. */
+  only?: (note: NoteAt) => boolean;
 }
 
 const NO_UNITS: never[] = [];
 const route = getRouteApi('/');
 
-export function FileBlock({ file, view, whole, focus = false, unit, hit, onUnfold, commentable = true, around }: FileBlockProps) {
+export function FileBlock({ file, view, whole, focus = false, unit, hit, onUnfold, commentable = true, around, only }: FileBlockProps) {
   const { client, queryClient } = useReviewContext();
   const { change, review } = useChange();
   const history = route.useSearch({ select: (s) => s.history });
@@ -93,7 +100,8 @@ export function FileBlock({ file, view, whole, focus = false, unit, hit, onUnfol
   );
   const { mutateAsync } = useMarkViewed();
   const mark = useCallback((keys: string[], viewed: boolean) => mutateAsync({ keys, viewed }), [mutateAsync]);
-  const notes = useNotesOf(view.path);
+  const every = useNotesOf(view.path);
+  const notes = useMemo(() => (only ? every.filter(only) : every), [every, only]);
   const comments = useMemo(() => (commentable ? review.comments.filter((c) => c.anchor.path === view.path) : []), [commentable, review.comments, view.path]);
   // The lines a comment is being written under.
   const [composing, setComposing] = useState<readonly LineAt[]>([]);
@@ -105,7 +113,14 @@ export function FileBlock({ file, view, whole, focus = false, unit, hit, onUnfol
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
   const openFold = useCallback((ids: readonly string[]) => setOpenFolds((now) => new Set([...now, ...ids])), []);
   const focused = useMemo(() => (focus && agentFolds.length ? focusRows(all, agentFolds, openFolds, 3, noted) : undefined), [focus, agentFolds, all, openFolds, noted]);
-  const rows = useMemo(() => (around !== undefined ? windowAround(all, around) : whole ? all : (focused ?? folded)), [around, all, whole, focused, folded]);
+  const aroundLine = around?.line;
+  const aroundEnd = around?.end;
+  const rows = useMemo(() => {
+    if (aroundLine === undefined) return whole ? all : (focused ?? folded);
+    if (aroundEnd === undefined) return windowAround(all, aroundLine);
+    const lines = walkLines(aroundLine, aroundEnd);
+    return rowsBetween(all, lines.start, lines.end);
+  }, [aroundLine, aroundEnd, all, whole, focused, folded]);
   const units = around !== undefined ? NO_UNITS : view.segments;
   const said = useMemo(() => codeItems(rows, units, file.status, { comments, notes, composing }), [rows, units, file.status, comments, notes, composing]);
   const items = useMemo(() => (history && blame ? withOrigins(said, blame) : said), [history, blame, said]);
