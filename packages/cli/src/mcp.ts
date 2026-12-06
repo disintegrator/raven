@@ -27,6 +27,7 @@ import { resolve as resolvePath } from 'node:path';
 import { CLIENT_CAPABILITIES_META_KEY, inputRequired, McpServer, MissingRequiredClientCapabilityError, ProtocolError, ProtocolErrorCode, type InputRequiredResult, type JSONRPCMessage, type ServerContext } from '@modelcontextprotocol/server';
 import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { checkDiagram } from '@raven/core';
 import { z } from 'zod';
 import { answerOf, describe, focusOn, inquire, pageFor, showAs, WHO, type Answer, type Page } from './ask.ts';
 import { version } from './build-info.ts';
@@ -86,7 +87,7 @@ const instructions = (asTasks: boolean) => [
   '1. Call open_review for the checkout. Give the user the link it returns.',
   `2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${asTasks ? ' On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again.' : ''}`,
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
-  'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a summary written in Markdown, which opens it in a panel of its own, and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it.',
+  'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a summary written in Markdown (check a mermaid diagram in it with check_diagram first), which opens it in a panel of its own, and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it.',
   'To spare the user lines that need no reading: call describe_review, then focus_review with runs of changed lines to fold, each with why; configure_review sets the view the review shows.',
   // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
   `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
@@ -156,6 +157,19 @@ const InquiryInput = z.object({
     end_line: z.number().int().positive().optional().describe('The last line, when the note is about more than one.'),
     note: z.string().min(1).max(4000).describe('What to see here and why it matters to the question. Plain text; put names from the code in backticks.'),
   })).min(1).max(40).describe('The places that show it, in the order to read them: where it starts, then what that calls or changes.'),
+});
+const CheckInput = z.object({
+  diagrams: z.array(z.string().min(1).max(50_000)).min(1).max(20).describe('Each a Mermaid diagram as it would go inside a ```mermaid code block, without the fence.'),
+});
+const Checked = z.object({
+  diagrams: z.array(z.object({
+    drawn: z.boolean(),
+    kind: z.string().optional().describe('What kind it was read as: "flowchart", "sequence", "pie" and so on.'),
+    width: z.number().int().optional().describe('Its width in pixels as drawn. The panel it is shown in is about 600 wide: a wider diagram is shrunk to fit.'),
+    height: z.number().int().optional(),
+    error: z.string().optional().describe('Why it could not be drawn: for one that does not parse, the line, with a caret under where it went wrong.'),
+  })),
+  message: z.string(),
 });
 const DescribeInput = z.object({ review_id: z.string().describe('The review_id that open_review returned.') });
 const DescribedOut = z.object({
@@ -420,6 +434,18 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     }
   };
 
+  const checkDiagrams = async ({ diagrams }: z.infer<typeof CheckInput>): Promise<ToolResult> => {
+    // A diagram given with its fence is checked as what is inside it.
+    const results: Array<z.infer<typeof Checked>['diagrams'][number]> = diagrams.map((source) => {
+      const d = checkDiagram(source.replace(/^\s*```mermaid[^\n]*\n/, '').replace(/\n```\s*$/, ''));
+      return 'error' in d ? { drawn: false, error: d.error } : { drawn: true, ...d };
+    });
+    const lines = results.map((r, i) => `${i + 1}. ${r.drawn ? `Drawn: a ${r.kind}, ${r.width} by ${r.height} pixels.` : `Not drawn. ${r.error}`}`);
+    const bad = results.filter((r) => !r.drawn).length;
+    const message = [bad ? `${bad} of ${results.length} could not be drawn: fix ${bad === 1 ? 'it' : 'them'} before add_inquiry, which refuses a summary with a diagram that cannot be drawn.` : `All ${results.length} can be drawn.`, ...lines].join('\n');
+    return { content: [text(message)], structuredContent: { diagrams: results, message } };
+  };
+
   const addInquiry = async ({ review_id: id, title, summary, numbered, stops }: z.infer<typeof InquiryInput>): Promise<ToolResult> => {
     try {
       const said = await inquire(id, {
@@ -474,7 +500,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     title: 'Explain the change as a line of inquiry',
     description: [
       'Writes an explanation into a review that open_review opened, for the user to walk there: a question, its answer in a summary written in Markdown, and the places in the code that show it, each with a note. The summary opens the walk, in a panel of its own beside the code: put there what no one place in the code shows (the shape of the whole, how the pieces fit, what to look out for). Use it when the user asks how something works in a change, or to guide them through your own work before they review it.',
-      'Read the code first, and give real paths and line numbers of the checkout as it stands: a stop whose file or lines are not there is refused, and the result says which.',
+      'Read the code first, and give real paths and line numbers of the checkout as it stands: a stop whose file or lines are not there is refused, and the result says which. So is a summary with a mermaid diagram that cannot be drawn: check_diagram checks diagrams first, for less than a refused call costs.',
       'A stop with no line is a note about that file as a whole. Stops are read in the order given; set numbered when they are steps that build on each other, so each note shows its number. Writing one of the same title again replaces it.',
       'This explains; it is not a review comment and asks nothing of the user. Do not wait for an answer to it.',
     ].join(' '),
@@ -482,6 +508,17 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     outputSchema: Inquired,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, addInquiry);
+
+  server.registerTool('check_diagram', {
+    title: 'Check Mermaid diagrams',
+    description: [
+      'Checks that Mermaid diagrams can be drawn, as a review draws a ```mermaid code block in a line of inquiry\'s summary, without writing anything: for each, its kind and size, or why it cannot be drawn (where it does not parse, with a caret under the place). Every kind Mermaid has is drawn.',
+      'Call it with the diagrams of a summary before add_inquiry, which refuses a summary with a diagram that cannot be drawn. It needs no review.',
+    ].join(' '),
+    inputSchema: CheckInput,
+    outputSchema: Checked,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, checkDiagrams);
 
   server.registerTool('focus_review', {
     title: 'Fold what needs no reading',
@@ -528,6 +565,10 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     if (name === 'configure_review') {
       const args = ConfigureInput.safeParse(given);
       return args.success ? configureReview(args.data) : refused(name, args.error);
+    }
+    if (name === 'check_diagram') {
+      const args = CheckInput.safeParse(given);
+      return args.success ? checkDiagrams(args.data) : refused(name, args.error);
     }
     if (name === 'add_inquiry') {
       const args = InquiryInput.safeParse(given);

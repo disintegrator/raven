@@ -1,6 +1,6 @@
 # 0019 Diagrams and syntax colours are worked out by the engine
 
-Status: built, 2026-12-06. Adds to point 4 of decision 0017. Guides: "Having a change explained" in
+Status: built, 2026-12-06. Adds to point 4 of decision 0017. Point 6 was asked for by the user. Guides: "Having a change explained" in
 `docs/mcp.md`, "Explaining a change" in the raven skill, "The snapshot" in `docs/records.md`.
 
 ## Question
@@ -40,7 +40,13 @@ the engine already carries for outlines.
    options are the engine's, never the diagram's. Markup in a label is Mermaid's: bold and the like
    are kept as SVG text styling, and anything else is dropped, never made an element. The SVG is put
    in the page as pele gives it.
-6. **Its colours are the review's**: pele's variables (`--pele-bg`, `--pele-fg` and the rest) are
+6. **A diagram that cannot be drawn is refused** where it is written: a line of inquiry whose
+   summary has one is not written, and the writer is told which (by its place among the summary's
+   diagrams) and why, as for a stop that is not there. An agent can check diagrams before that with
+   the MCP tool `check_diagram`: several at once, with no review, each answered with its kind and
+   size, or why it cannot be drawn. It costs fewer tokens than a refused `add_inquiry`, which sends
+   the whole summary and every stop again.
+7. **Its colours are the review's**: pele's variables (`--pele-bg`, `--pele-fg` and the rest) are
    set from the theme's tokens on the diagram's element, and the SVG reads them where it is shown, so
    one drawing suits every theme. With no page to measure in, pele measures text with a table of its
    own, which is Arial's widths to within 2%: so a diagram is drawn in Arial, Helvetica or Liberation
@@ -58,6 +64,8 @@ the engine already carries for outlines.
 
 - The engine (`packages/core/test`): tokens of Go and TypeScript, their runs and the names marked;
   a diagram drawn, one that does not parse, and one that is too long.
+- `mcp.test.ts`: `add_inquiry` refuses a summary whose second diagram does not parse, naming it,
+  and writes nothing; `check_diagram` answers four diagrams at once, a fenced one among them.
 - `walk.test.ts`, in Chrome: a flowchart and a pie chart in a summary drawn as SVGs, their labels
   text; a label's `<img onerror>` becomes nothing, and no image, link or handler is in the panel; a
   diagram the engine says cannot be drawn (as one in a pull request's description can be) shown as

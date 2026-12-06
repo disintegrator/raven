@@ -2,7 +2,7 @@ export { ReviewEngine } from './engine.ts';
 export { buildSegments, fingerprint } from './segments/build.ts';
 export { outline, partition } from './syntax/outline.ts';
 export { highlight } from './syntax/highlight.ts';
-export { diagramsIn, drawDiagram } from './diagram.ts';
+export { checkDiagram, diagramsIn, drawDiagram } from './diagram.ts';
 export { findMarker } from './triage/markers.ts';
 export { classify, languageOf, LOCKFILES } from './triage/classify.ts';
 export { parseAttributesLine } from './triage/attrs.ts';

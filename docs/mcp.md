@@ -32,6 +32,7 @@ The host starts `raven mcp` itself, so `raven` must be on the host's `PATH` (see
 | `wait_for_review` | Waits for your answer to an open review, and returns it |
 | `describe_review` | Says what an open review holds: its files, and the changed declarations with their lines |
 | `add_inquiry` | Writes an explanation into an open review, for you to walk there |
+| `check_diagram` | Checks that Mermaid diagrams can be drawn, before they go in a summary |
 | `focus_review` | Folds runs of changed lines that need no reading away, each with why |
 | `configure_review` | Sets the view every page open on the review shows: Focus, Diff or File |
 

@@ -35,6 +35,21 @@ export function drawDiagram(source: string): Diagram {
   return 'svg' in d ? { svg: d.svg } : { error: d.error };
 }
 
+/** Whether a diagram draws, without the drawing: its kind and size in pixels, or why it does not. */
+export function checkDiagram(source: string): { kind: string; width: number; height: number } | { error: string } {
+  const d = drawing(source);
+  return 'svg' in d ? { kind: d.kind, width: d.width, height: d.height } : { error: d.error };
+}
+
+/** Why the diagrams in Markdown cannot all be drawn, naming each that cannot; nothing when they all can. */
+export function diagramErrors(markdown: string, what: string): string | undefined {
+  const bad = diagramsIn(markdown).flatMap((source, i) => {
+    const d = drawing(source);
+    return 'error' in d ? [`Diagram ${i + 1} of ${what} could not be drawn: ${d.error}`] : [];
+  });
+  return bad.length ? bad.join('\n\n') : undefined;
+}
+
 /**
  * The source of every `mermaid` code block in Markdown, as the page will ask for it: found with the
  * parser the page draws Markdown with, so the two never disagree on where a block starts or ends.

@@ -28,6 +28,7 @@ import { assemblePrecise } from './nav/precise.ts';
 import { unsupported } from './platform.ts';
 import { makeSnapshot } from './snapshot.ts';
 import { highlight } from './syntax/highlight.ts';
+import { diagramErrors } from './diagram.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
 import { projectIndex, type ProjectIndex } from './nav/project.ts';
 import { ReviewStore, stateRoot } from './review/store.ts';
@@ -810,6 +811,10 @@ export class ReviewEngine {
     for (const [i, s] of input.stops.entries()) stops.push(await this.noteStop(set, s, `Stop ${i + 1}`));
     const title = input.title.trim();
     const summary = input.summary?.trim();
+    // A diagram that cannot be drawn is refused with the rest, as a stop that is not there is: the
+    // writer is told which and why, and nothing is written (decision 0019).
+    const broken = summary ? diagramErrors(summary, 'the summary') : undefined;
+    if (broken) throw new Error(broken);
     const inquiry: Inquiry = { id: randomUUID().slice(0, 8), title, ...(summary ? { summary } : {}), ...(input.numbered ? { numbered: true } : {}), author: input.author?.trim() || (await this.me(set.repo)) || 'Somebody', at: new Date().toISOString(), stops };
     await set.store.changeInquiries((all) => {
       const at = all.findIndex((q) => q.title === title);

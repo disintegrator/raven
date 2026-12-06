@@ -97,7 +97,7 @@ test('the server says what it is for, and offers two tools that say how they go 
   assert.match(client.getInstructions() ?? '', /\n2\. Call wait_for_review .* call it again\. On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again\.\n/);
 
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'focus_review', 'configure_review']);
+  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'check_diagram', 'focus_review', 'configure_review']);
   const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
   assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Write the link in your reply to the user \(they see your reply, not tool results\), then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
   assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
@@ -349,7 +349,7 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
     if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
     else assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'focus_review', 'configure_review']);
+    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'check_diagram', 'focus_review', 'configure_review']);
     // The skill comes over the same wire.
     const offered = new SkillsClient(client);
     assert.equal((await offered.read((await offered.list()).skills[0]!)).text, skillInRepo());
@@ -569,6 +569,26 @@ test('add_inquiry writes an explanation into an open review, checked against the
     assert.deepEqual([refused.isError, textOf(refused)], [true, why]);
   }
   assert.equal((await kept()).length, 2);
+  // So is a summary with a diagram that cannot be drawn, named by its place among the summary's diagrams.
+  const drawable = '```mermaid\ngraph LR\n  A --> B\n```';
+  const broken = await add({ title: 'Refused', summary: `${drawable}\n\n\`\`\`mermaid\ngraph TD\n  A-->\n\`\`\``, stops: [{ path: 'a.go', line: 3, note: 'x' }] });
+  assert.deepEqual([broken.isError, textOf(broken)], [true, "Diagram 2 of the summary could not be drawn: Parse error on line 2:\n  A-->\n------^\nExpecting 'NODE_STRING', got 'EOF'"]);
+  assert.equal((await kept()).length, 2);
+  assert.equal((await add({ title: 'Drawn', summary: drawable, stops: [{ path: 'a.go', line: 3, note: 'x' }] })).isError, undefined);
+  await call(at, '/api/rpc/notes.remove', { changeSetId: change, id: (await kept())[2]!.id });
+
+  // check_diagram says the same before anything is written, of several at once, and needs no review.
+  const checked = await client.callTool({ name: 'check_diagram', arguments: { diagrams: ['graph LR\n  A --> B', 'graph TD\n  A-->', drawable, 'nonsense here'] } });
+  assert.equal(checked.isError, undefined);
+  assert.equal(textOf(checked), [
+    '2 of 4 could not be drawn: fix them before add_inquiry, which refuses a summary with a diagram that cannot be drawn.',
+    '1. Drawn: a flowchart, 160 by 64 pixels.',
+    "2. Not drawn. Parse error on line 2:\n  A-->\n------^\nExpecting 'NODE_STRING', got 'EOF'",
+    '3. Drawn: a flowchart, 160 by 64 pixels.',
+    '4. Not drawn. No diagram type detected for the given text.',
+  ].join('\n'));
+  assert.deepEqual((checked.structuredContent as { diagrams: unknown[] }).diagrams[0], { drawn: true, kind: 'flowchart', width: 160, height: 64 });
+  assert.equal((await client.listTools()).tools.find((t) => t.name === 'check_diagram')!.annotations?.readOnlyHint, true);
   // It opens with its summary, in a panel of its own: one without is refused.
   const bare = await add({ title: 'Bare', stops: [{ path: 'a.go', note: 'x' }] });
   assert.deepEqual([bare.isError, /summary/.test(textOf(bare))], [true, true]);

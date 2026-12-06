@@ -126,7 +126,10 @@ them. This needs the tools.
    a shape more than a story: messages passing between parts, the states a thing goes through,
    branches a request can take, how types or tables relate. Prose and a list suit an answer that is
    a reason or an order of steps the stops already walk. Keep a diagram to the few boxes the
-   question needs; one that does not parse is shown as its source, with the error.
+   question needs. `add_inquiry` refuses a summary with a diagram that cannot be drawn, and says
+   which and why; `check_diagram` checks diagrams before that, for fewer tokens than a refused call:
+   it takes several at once, needs no review, and gives each one's kind and size, or the line where
+   it does not parse.
 
    The stops go from where it starts to what that calls or changes. A stop is a file and its lines
    with a `note`; with no line, the note is about the file as a whole. A file the change did not
