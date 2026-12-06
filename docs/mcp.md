@@ -97,7 +97,9 @@ code that show it, each with a note.
 4. The page says that a line of inquiry was written, and lists it at the top of the outline. Click
    it to walk it: it opens on a lane of its own, below the file you were in, with a panel that shows
    the summary as Markdown and lists the stops, and then its stops as a line of panes after it, each
-   with its note under the lines it is about. **Next stop** and **Previous stop** on a note lead along, and **Back to the
+   with its note under the lines it is about. Stops that go on down one file share its pane, with
+   every line they are about; a stop elsewhere, back up the file or far below starts another
+   (decision 0020). **Next stop** and **Previous stop** on a note lead along, and **Back to the
    start** on the first goes back to the panel.
 
 What holds:

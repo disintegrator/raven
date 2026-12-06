@@ -48,7 +48,30 @@ export interface WalkPane {
   stops: number[];
 }
 
-/** The panes a walk of these stops opens, in its order: one for each stop (decision 0020). */
+/** How far below the stops before it a stop may be and still share their pane: further, and the code between is more than the stops. */
+export const WALK_GAP = 40;
+
+/**
+ * The panes a walk of these stops opens, in its order (decision 0020). Stops one after another in
+ * one file, each further down it than the last and not far below it, share a pane: the walk reads
+ * down the file there, as a person would. A stop about the whole file joins the pane of its file it
+ * comes among. A stop in another file, or back up the file, or far below, starts a pane.
+ */
 export function walkPanes(stops: readonly StopAt[]): WalkPane[] {
-  return stops.map((s, i) => ({ path: s.path, line: s.line ?? 1, ...(s.line !== undefined ? { end: s.endLine ?? s.line } : {}), stops: [i] }));
+  const panes: Array<{ path: string; first?: number; last?: number; stops: number[] }> = [];
+  stops.forEach((s, i) => {
+    const pane = panes.at(-1);
+    const end = s.line === undefined ? undefined : (s.endLine ?? s.line);
+    const joins = pane !== undefined && pane.path === s.path && (s.line === undefined || pane.last === undefined || (s.line > pane.last && s.line - pane.last <= WALK_GAP));
+    if (!joins) {
+      panes.push({ path: s.path, ...(s.line !== undefined ? { first: s.line, last: end } : {}), stops: [i] });
+      return;
+    }
+    pane.stops.push(i);
+    if (s.line !== undefined) {
+      pane.first ??= s.line;
+      pane.last = Math.max(pane.last ?? end!, end!);
+    }
+  });
+  return panes.map((p) => ({ path: p.path, line: p.first ?? 1, ...(p.last !== undefined ? { end: p.last } : {}), stops: p.stops }));
 }

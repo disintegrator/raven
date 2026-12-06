@@ -2,8 +2,8 @@
 
 Status: built, 2026-12-05. Changes points 5 and 13 of decision 0014. Point 2 is changed by decision
 0018: the panel starts a tree of its own, and no longer hangs from your place. Decision 0019 adds
-diagrams to the summary's Markdown, drawn by the engine. Decision 0020 says what a stop's pane
-shows. Guides: "Having a change
+diagrams to the summary's Markdown, drawn by the engine. Decision 0020 changes point 2: stops
+going down one file share a pane, which shows all their lines. Guides: "Having a change
 explained" in `docs/mcp.md`, "The canvas" and "The notes" in `docs/records.md`, "Explaining a
 change" in the raven skill.
 

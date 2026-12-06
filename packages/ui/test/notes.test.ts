@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Inquiry } from '@raven/protocol';
+import { walkPanes } from '@raven/protocol/capture';
 import { begunInWords, freshInquiries, freshInWords, noteAuthor, noteHeading, notedLines, noteLine, notesOf, noteWhere, prose, staleInWords, stopsInWords } from '../src/model/notes.ts';
 import type { LineRow } from '../src/model/rows.ts';
 
@@ -52,4 +53,18 @@ test('what was written since the page last asked: a new inquiry, or one written 
   assert.deepEqual(freshInquiries([counted, mine], [{ ...counted, at: '2026-11-28T11:00:00Z' }, mine]).map((q) => q.id), ['q1']);
   assert.deepEqual(freshInquiries([counted, mine], [mine]), [], 'one taken away is nothing new');
   assert.equal(freshInWords(counted), 'An agent wrote out a line of inquiry: "How the hundredth is counted". It is at the top of the outline.');
+});
+
+test('a walk shares a pane between stops one after another down a file, and starts one anywhere else', () => {
+  const at = (path: string, line?: number, endLine?: number) => ({ path, ...(line !== undefined ? { line } : {}), ...(endLine !== undefined ? { endLine } : {}) });
+  const panes = (stops: Parameters<typeof walkPanes>[0]) => walkPanes(stops).map((p) => `${p.path}:${p.line}${p.end !== undefined ? `-${p.end}` : ''} [${p.stops.join(',')}]`);
+  // As in a walk of PR #323: stops down one file share a pane, a little apart or touching.
+  assert.deepEqual(panes([at('a.sh', 121, 142), at('a.sh', 153, 178), at('a.sh', 179, 195), at('a.sh', 196, 214)]), ['a.sh:121-214 [0,1,2,3]']);
+  // Another file, back up the file, or far below the last: a pane of its own.
+  assert.deepEqual(panes([at('a.sh', 30, 38), at('b.sh', 40), at('b.sh', 10), at('b.sh', 200)]), ['a.sh:30-38 [0]', 'b.sh:40-40 [1]', 'b.sh:10-10 [2]', 'b.sh:200-200 [3]']);
+  // The same file again after another: a new pane, not the first one's.
+  assert.deepEqual(panes([at('a.sh', 1), at('b.sh', 1), at('a.sh', 5)]), ['a.sh:1-1 [0]', 'b.sh:1-1 [1]', 'a.sh:5-5 [2]']);
+  // A stop about the whole file joins the pane of its file it comes among; alone, it shows the top of the file.
+  assert.deepEqual(panes([at('a.sh'), at('a.sh', 50, 60), at('a.sh')]), ['a.sh:50-60 [0,1,2]']);
+  assert.deepEqual(panes([at('c.sh')]), ['c.sh:1 [0]']);
 });

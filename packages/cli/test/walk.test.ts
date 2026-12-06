@@ -200,23 +200,40 @@ test('a line of inquiry is walked on a tree of its own: its panel first, then it
   await page.close();
 });
 
-test("each note of a walk is drawn once, in its own stop's pane, with all the lines it is about", { skip }, async () => {
+test("stops one after another down a file share its pane, each note drawn once with all its lines, and Next stop goes along it", { skip }, async () => {
   const { page, rpc } = await open();
-  // Two stops one after the other in one file, the first longer than the lines around a place.
+  // Two stops one after the other in calc.go, the first longer than the lines around a place; then
+  // one back up the file, which starts a pane of its own.
   await rpc('notes.put', { title: 'Two runs of calc.go', summary: 'Two runs.', author: 'An agent', numbered: true, stops: [
     { path: 'calc.go', line: 10, endLine: 70, body: 'The first run.' },
     { path: 'calc.go', line: 72, endLine: 80, body: 'The second run.' },
+    { path: 'calc.go', line: 5, body: 'Back up.' },
   ] });
   await page.locator('[data-inquiry]').waitFor();
   await page.locator('[data-inquiry]').click();
-  const first = trip(page, 'calc.go:10');
-  const second = trip(page, 'calc.go:72');
-  await first.locator('[data-note]').waitFor();
-  await second.locator('[data-note]').waitFor();
-  assert.deepEqual([(await notesIn(first)).map((n) => n[2]), (await notesIn(second)).map((n) => n[2])], [['The first run.'], ['The second run.']]);
-  // The first pane shows every line of its stop, with its note under the last.
-  const lines = await first.locator('[data-line][data-n]').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-n'))));
-  assert.deepEqual([Math.min(...lines) <= 10, Math.max(...lines) >= 70], [true, true]);
+  const shared = trip(page, 'calc.go:10');
+  await shared.locator('[data-note]').nth(1).waitFor();
+  assert.deepEqual(await trips(page), [['calc.go:10', 'from Two runs of calc.go'], ['calc.go:5', 'from calc.go:10']]);
+  assert.deepEqual([(await notesIn(shared)).map((n) => n[2]), (await notesIn(trip(page, 'calc.go:5'))).map((n) => n[2])], [['The first run.', 'The second run.'], ['Back up.']]);
+  // It shows every line of both stops, each note under the last of its lines.
+  const lines = await shared.locator('[data-line][data-n]').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-n'))));
+  assert.deepEqual([Math.min(...lines) <= 10, Math.max(...lines) >= 80], [true, true]);
+  // Next stop from the first note stays in the pane, and brings the second stop into its view.
+  const scroller = shared.locator('[data-scroller]').first();
+  const before = await scroller.evaluate((el) => el.scrollTop);
+  await shared.getByRole('button', { name: /^Next stop, 2 of 3/ }).click();
+  const moved = await scroller.elementHandle();
+  await page.waitForFunction(([el, was]) => (el as HTMLElement).scrollTop > (was as number), [moved, before] as const);
+  assert.equal(await focused(page), 'calc.go:10');
+  const inView = await shared.locator('[data-note]').nth(1).evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const view = el.closest('[data-scroller]')!.getBoundingClientRect();
+    return box.top >= view.top && box.top < view.bottom;
+  });
+  assert.equal(inView, true, 'the second note is in view');
+  // And on from there to the pane back up the file.
+  await shared.getByRole('button', { name: /^Next stop, 3 of 3/ }).click();
+  await focusOn(page, 'calc.go:5');
   await page.close();
 });
 

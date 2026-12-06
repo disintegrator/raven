@@ -12,7 +12,7 @@ import { useOutline } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { WalkProvider, type Walk } from '../notes/walk.tsx';
 import { useCheckTrip } from '../trips/open.ts';
-import { glowPane } from './motion.ts';
+import { glowPane, showStopWhenThere } from './motion.ts';
 
 const route = getRouteApi('/');
 
@@ -45,5 +45,8 @@ function useCanvasWalk(): Walk {
       else canvas.reveal('home');
     }
     glowPane(host.querySelector(stop ? `[data-pane="${CSS.escape(stop)}"]` : `[data-root="${CSS.escape(tree)}"]`));
+    // In its pane, the stop gone to: a pane can hold several.
+    const to = stop && at !== undefined ? inquiry.stops[Math.min(at, inquiry.stops.length - 1)] : undefined;
+    if (stop && to) showStopWhenThere(host, stop, to);
   };
 }
