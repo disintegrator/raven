@@ -119,7 +119,7 @@ export class ReviewSession {
         const changed = f.disposition === 'skipped' || f.binary ? undefined : this.changedLines(summary.id, f.path);
         return { path: f.path, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.disposition === 'skipped' ? { skipped: true as const } : {}), units: units.get(f.path) ?? [], ...changed };
       }),
-      inquiries: (await this.engine.inquiries(summary.id)).map((q) => ({ title: q.title, author: q.author, stops: q.stops.length })),
+      inquiries: (await this.engine.inquiries(summary.id)).map((q) => ({ id: q.id, title: q.title, author: q.author, stops: q.stops.length })),
       focus: await this.engine.focus(summary.id).then((f) => ({ folds: f.folds.filter((x) => !x.stale).length, view: f.view.shown, by: f.view.by })),
     };
   }
@@ -160,6 +160,20 @@ export class ReviewSession {
     await this.opened;
     const { id } = await this.open(undefined);
     return this.engine.putInquiry(id, input);
+  }
+
+  /** Takes lines of inquiry out of this review, by id: what is left. */
+  async removeInquiries(ids: readonly string[]): Promise<Inquiry[]> {
+    await this.opened;
+    const { id } = await this.open(undefined);
+    return this.engine.removeInquiries(id, ids);
+  }
+
+  /** Puts this review's lines of inquiry in an order, by id: all of them, in it. */
+  async orderInquiries(ids: readonly string[]): Promise<Inquiry[]> {
+    await this.opened;
+    const { id } = await this.open(undefined);
+    return this.engine.orderInquiries(id, ids);
   }
 
   /**

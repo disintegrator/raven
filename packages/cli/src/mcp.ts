@@ -29,7 +29,7 @@ import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcont
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { checkDiagram } from '@raven/core';
 import { z } from 'zod';
-import { answerOf, describe, focusOn, inquire, pageFor, showAs, WHO, type Answer, type Page } from './ask.ts';
+import { answerOf, describe, focusOn, inquire, orderInquiries, pageFor, removeInquiries, showAs, WHO, type Answer, type Page } from './ask.ts';
 import { version } from './build-info.ts';
 import { openInBrowser } from './open.ts';
 import { SKILL_NAME, skillText } from './skill.ts';
@@ -87,7 +87,7 @@ const instructions = (asTasks: boolean) => [
   '1. Call open_review for the checkout. Give the user the link it returns.',
   `2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${asTasks ? ' On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again.' : ''}`,
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
-  'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a summary written in Markdown (check a mermaid diagram in it with check_diagram first), which opens it in a panel of its own, and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it.',
+  'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a summary written in Markdown (check a mermaid diagram in it with check_diagram first), which opens it in a panel of its own, and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it. remove_inquiry takes one out, and order_inquiries sets the order the outline lists them in.',
   'To spare the user lines that need no reading: call describe_review, then focus_review with runs of changed lines to fold, each with why; configure_review sets the view the review shows.',
   // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
   `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
@@ -184,7 +184,7 @@ const DescribedOut = z.object({
     removed: z.array(z.tuple([z.number().int(), z.number().int()])).optional().describe('The runs of lines the change removes, first and last, in the file as it was: what a fold on the old side can take.'),
   })),
   more_files: z.number().int().optional().describe('How many more files the change has than are listed here.'),
-  inquiries: z.array(z.object({ title: z.string(), author: z.string(), stops: z.number().int() })).describe('The lines of inquiry already written into this review.'),
+  inquiries: z.array(z.object({ id: z.string(), title: z.string(), author: z.string(), stops: z.number().int() })).describe('The lines of inquiry already written into this review, in the order the outline lists them. remove_inquiry and order_inquiries take their ids.'),
   focus: z.object({ folds: z.number().int(), view: z.enum(['focus', 'diff', 'file']), by: z.enum(['agent', 'settings']) }).describe('How many runs are folded away, and the view the review opens in: one an agent asked for, or the user\'s settings.'),
   link: z.string(),
 });
@@ -212,6 +212,16 @@ const Inquired = z.object({
   title: z.string(),
   stops: z.number().int(),
   link: z.string().describe('The review\'s page, where the user walks it.'),
+  message: z.string(),
+});
+
+const InquiriesInput = z.object({
+  review_id: z.string().describe('The review_id that open_review returned.'),
+  inquiry_ids: z.array(z.string()).min(1).describe('Ids of lines of inquiry, as add_inquiry and describe_review give them.'),
+});
+const InquiriesOut = z.object({
+  inquiries: z.array(z.object({ id: z.string(), title: z.string() })).describe('The lines of inquiry the review has now, in the order the outline lists them.'),
+  link: z.string(),
   message: z.string(),
 });
 
@@ -390,7 +400,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
         `The review of "${said.title}" compares ${head} against ${base}: ${all.length} file${all.length === 1 ? '' : 's'}.`,
         ...files.map((f) => `${f.path} (${f.status}, +${f.additions} -${f.deletions}${f.skipped ? ', skipped by a rule' : ''})${f.units.length ? `: ${f.units.map((u) => `${u.name}${u.lines ? ` ${u.lines[0]}-${u.lines[1]}` : ' (removed)'}`).join(', ')}` : ''}${f.added?.length ? `; adds ${Ranges(f.added)}` : ''}${f.removed?.length ? `; removes ${Ranges(f.removed)}` : ''}`),
         ...(all.length > files.length ? [`And ${all.length - files.length} more files, each smaller than these.`] : []),
-        ...(inquiries.length ? [`Lines of inquiry already written: ${inquiries.map((q) => `"${q.title}" by ${q.author}`).join(', ')}.`] : []),
+        ...(inquiries.length ? [`Lines of inquiry already written, in the outline's order: ${inquiries.map((q) => `"${q.title}" by ${q.author} (id ${q.id})`).join(', ')}.`] : []),
         `It opens in the ${said.change.focus.view} view (${said.change.focus.by === 'agent' ? 'asked for by an agent' : 'the user\'s settings'})${said.change.focus.folds ? `, with ${said.change.focus.folds} run${said.change.focus.folds === 1 ? '' : 's'} folded` : ''}.`,
       ];
       return {
@@ -461,6 +471,23 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     }
   };
 
+  /** Lines of inquiry taken out, or put in an order: what the review has now, said. */
+  const changeInquiries = (how: 'remove' | 'order') => async ({ review_id: id, inquiry_ids: ids }: z.infer<typeof InquiriesInput>): Promise<ToolResult> => {
+    try {
+      const said = await (how === 'remove' ? removeInquiries : orderInquiries)(id, ids, env);
+      const link = said.tailnet ?? said.url;
+      const list = said.inquiries.map((q) => ({ id: q.id, title: q.title }));
+      const now = list.length ? `It has ${list.length === 1 ? 'one line' : `${list.length} lines`} of inquiry now, in this order: ${list.map((q, i) => `${i + 1}. "${q.title}" (id ${q.id})`).join('; ')}.` : 'It has no line of inquiry now.';
+      const done = how === 'remove' ? `Took ${ids.length === 1 ? 'one line' : `${ids.length} lines`} of inquiry out of the review of "${said.title}".` : `Put the lines of inquiry of the review of "${said.title}" in order.`;
+      const message = `${done} ${now} Pages open on it show this within seconds.`;
+      return { content: [text(message)], structuredContent: { inquiries: list, link, message } };
+    } catch (err) {
+      return failed(err);
+    }
+  };
+  const removeInquiry = changeInquiries('remove');
+  const orderInquiry = changeInquiries('order');
+
   // The tools as hosts list them. What answers a call to one is set below, in place of the SDK's own.
   server.registerTool('open_review', {
     title: 'Open a review',
@@ -508,6 +535,27 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     outputSchema: Inquired,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, addInquiry);
+
+  server.registerTool('remove_inquiry', {
+    title: 'Take lines of inquiry out of a review',
+    description: [
+      'Takes lines of inquiry out of a review that open_review opened, by their ids (add_inquiry returns one; describe_review lists them all), with every note in them. Use it for one that no longer holds, or that the user asks to be rid of.',
+      'An id the review does not have refuses the whole call, naming it and the ids there are, and nothing is taken out. To change a line of inquiry, write it again with add_inquiry under the same title instead: it keeps its place.',
+    ].join(' '),
+    inputSchema: InquiriesInput,
+    outputSchema: InquiriesOut,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, removeInquiry);
+  server.registerTool('order_inquiries', {
+    title: 'Put lines of inquiry in order',
+    description: [
+      'Sets the order in which a review that open_review opened lists its lines of inquiry in its outline, by their ids (describe_review lists them, in the order they are in now). Those named come first, in the order given; any not named follow, as they were. A new line of inquiry goes last, and one written again keeps its place.',
+      'An id the review does not have, or one named twice, refuses the whole call, and nothing moves.',
+    ].join(' '),
+    inputSchema: InquiriesInput,
+    outputSchema: InquiriesOut,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, orderInquiry);
 
   server.registerTool('check_diagram', {
     title: 'Check Mermaid diagrams',
@@ -569,6 +617,10 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     if (name === 'check_diagram') {
       const args = CheckInput.safeParse(given);
       return args.success ? checkDiagrams(args.data) : refused(name, args.error);
+    }
+    if (name === 'remove_inquiry' || name === 'order_inquiries') {
+      const args = InquiriesInput.safeParse(given);
+      return args.success ? (name === 'remove_inquiry' ? removeInquiry : orderInquiry)(args.data) : refused(name, args.error);
     }
     if (name === 'add_inquiry') {
       const args = InquiryInput.safeParse(given);

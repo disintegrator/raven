@@ -1,8 +1,8 @@
 ---
 name: raven
-description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, describe_review, add_inquiry, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
+description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
 license: MIT
-compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, describe_review, add_inquiry, focus_review, configure_review) or as the raven command in a shell. Explaining and focusing a change need the tools.
+compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or as the raven command in a shell. Explaining and focusing a change need the tools.
 ---
 
 # Driving raven
@@ -140,6 +140,12 @@ them. This needs the tools.
    be read in any order, such as "the places that touch the cache".
 5. Tell the user it is there, under "Lines of inquiry" in the review's outline: walking it opens
    the summary, then the stops.
+
+Lines of inquiry are listed in the outline in the order they were written. `order_inquiries` puts
+them in another, by their ids (`add_inquiry` returns one, `describe_review` lists them all with
+theirs): when there are several, put first the one to read first. `remove_inquiry` takes one out,
+with its notes: one that no longer holds after the code changed, or that the user asks to be rid
+of. To change one, write it again under the same title instead: it keeps its place.
 
 Keep a note to what the lines in front of the reader show and why it matters to the question; put
 names from the code in backticks. A note is plain text, not Markdown: only the summary is. Most

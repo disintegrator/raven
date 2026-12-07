@@ -27,7 +27,7 @@ export interface Described {
     added?: Array<[number, number]>;
     removed?: Array<[number, number]>;
   }>;
-  inquiries: Array<{ title: string; author: string; stops: number }>;
+  inquiries: Array<{ id: string; title: string; author: string; stops: number }>;
   /** How many runs an agent folded away, and the view the review opens in. */
   focus: { folds: number; view: ShownAs; by: 'agent' | 'settings' };
 }
@@ -61,6 +61,8 @@ export type Request =
   | { op: 'wait'; id: string; who?: string }
   /** Writes a line of inquiry out in a review that is open already, for its reader to walk. */
   | { op: 'inquiry'; id: string; inquiry: InquiryInput }
+  /** Takes lines of inquiry out of a review that is open already, or puts them in an order, by id. */
+  | { op: 'inquiries'; id: string; remove?: string[]; order?: string[] }
   /** What an open review holds: its files and their units, and what has been written to explain it. */
   | { op: 'describe'; id: string }
   /** Folds runs of changed lines away in an open review, in place of those folded before. */
@@ -90,6 +92,7 @@ export type Event =
   | { event: 'answer'; decision: 'approved' }
   | { event: 'status'; pid: number; port: number; fingerprint: string; startedAt: string; sessions: SessionInfo[]; published?: string; unpublished?: string }
   | ({ event: 'inquiry'; inquiry: Inquiry } & SessionInfo)
+  | ({ event: 'inquiries'; inquiries: Inquiry[] } & SessionInfo)
   | ({ event: 'described'; change: Described } & SessionInfo)
   | ({ event: 'focused'; folds: FocusFold[] } & SessionInfo)
   | ({ event: 'shown'; shown: ShownAs } & SessionInfo)

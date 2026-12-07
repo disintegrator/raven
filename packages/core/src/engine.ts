@@ -867,6 +867,37 @@ export class ReviewEngine {
   }
 
   /**
+   * Takes lines of inquiry out of the review, by id, and returns those left. An id that is not one of
+   * them refuses the whole call, by name, and nothing is taken out.
+   */
+  async removeInquiries(changeSetId: string, ids: readonly string[]): Promise<Inquiry[]> {
+    let left: Inquiry[] = [];
+    await this.get(changeSetId).store.changeInquiries((all) => {
+      unknownInquiries(all, ids);
+      left = all.filter((q) => !ids.includes(q.id));
+      return left;
+    });
+    return left;
+  }
+
+  /**
+   * Puts the lines of inquiry in this order, by id: those named first, as named, then the rest as
+   * they were. Returns them in their new order. An id that is not one of them, or one named twice,
+   * refuses the whole call, and nothing moves.
+   */
+  async orderInquiries(changeSetId: string, ids: readonly string[]): Promise<Inquiry[]> {
+    let ordered: Inquiry[] = [];
+    await this.get(changeSetId).store.changeInquiries((all) => {
+      unknownInquiries(all, ids);
+      const twice = ids.filter((id, i) => ids.indexOf(id) !== i);
+      if (twice.length) throw new Error(`Named more than once: ${[...new Set(twice)].join(', ')}. Name each line of inquiry once.`);
+      ordered = [...ids.map((id) => all.find((q) => q.id === id)!), ...all.filter((q) => !ids.includes(q.id))];
+      return ordered;
+    });
+    return ordered;
+  }
+
+  /**
    * What an agent did to focus this review: its folds, each marked stale when its lines no longer
    * read as they did, and the view a page opens in, the agent's when it asked for one, else the
    * person's settings.
@@ -1040,3 +1071,11 @@ export class ReviewEngine {
 }
 
 const withTokens = (tokens: Tokens | undefined): { tokens?: Tokens } => (tokens ? { tokens } : {});
+
+/** Refuses ids that name no line of inquiry of the review, saying which, and which there are. */
+function unknownInquiries(all: readonly Inquiry[], ids: readonly string[]): void {
+  const unknown = ids.filter((id) => !all.some((q) => q.id === id));
+  if (!unknown.length) return;
+  const there = all.length ? `The review has ${all.map((q) => `${q.id} ("${q.title}")`).join(', ')}.` : 'The review has none.';
+  throw new Error(`No line of inquiry has the id ${unknown.join(', ')}. ${there} Nothing was changed.`);
+}

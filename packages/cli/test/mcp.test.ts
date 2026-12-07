@@ -97,7 +97,7 @@ test('the server says what it is for, and offers two tools that say how they go 
   assert.match(client.getInstructions() ?? '', /\n2\. Call wait_for_review .* call it again\. On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again\.\n/);
 
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'check_diagram', 'focus_review', 'configure_review']);
+  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'remove_inquiry', 'order_inquiries', 'check_diagram', 'focus_review', 'configure_review']);
   const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
   assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Write the link in your reply to the user \(they see your reply, not tool results\), then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
   assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
@@ -349,7 +349,7 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
     if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
     else assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'check_diagram', 'focus_review', 'configure_review']);
+    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'remove_inquiry', 'order_inquiries', 'check_diagram', 'focus_review', 'configure_review']);
     // The skill comes over the same wire.
     const offered = new SkillsClient(client);
     assert.equal((await offered.read((await offered.list()).skills[0]!)).text, skillInRepo());
@@ -606,6 +606,56 @@ test('add_inquiry writes an explanation into an open review, checked against the
   writeFileSync(join(repo.dir, 'a.go'), 'package app\n\nfunc One() int { return 2 }\n\nfunc Two() int { return One() + One() }\n');
   const moved = String((await call(at, '/api/open', { scope: 'all' })).json.id);
   assert.deepEqual(((await call(at, '/api/rpc/notes.get', { changeSetId: moved })).json as { inquiries: Array<{ stops: Array<{ stale?: boolean }> }> }).inquiries.map((x) => x.stops.map((s) => s.stale ?? false)), [[true], [false]]);
+});
+
+test('remove_inquiry takes lines of inquiry out by id, and order_inquiries sets the order the outline lists them in', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const client = await host(w, repo.dir);
+  const { opened } = await open(client, { base: 'base' });
+  const at = pageAt(opened.link);
+  const change = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  const titles = async () => ((await call(at, '/api/rpc/notes.get', { changeSetId: change })).json as { inquiries: Array<{ title: string }> }).inquiries.map((q) => q.title);
+  const ids: string[] = [];
+  for (const title of ['First', 'Second', 'Third']) {
+    const r = await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title, summary: 'x', stops: [{ path: 'a.go', line: 3, note: 'x' }] } });
+    ids.push((r.structuredContent as { inquiry_id: string }).inquiry_id);
+  }
+  const tool = (name: string, inquiry_ids: string[]) => client.callTool({ name, arguments: { review_id: opened.review_id, inquiry_ids } });
+
+  // describe_review gives each one's id, in the outline's order.
+  const described = await client.callTool({ name: 'describe_review', arguments: { review_id: opened.review_id } });
+  assert.deepEqual((described.structuredContent as { inquiries: Array<{ id: string }> }).inquiries.map((q) => q.id), ids);
+  assert.match(textOf(described), new RegExp(`"First" by An agent \\(id ${ids[0]}\\)`));
+
+  // Ordered: those named first, as named; the rest after, as they were.
+  const ordered = await tool('order_inquiries', [ids[2]!]);
+  assert.ok(!ordered.isError, textOf(ordered));
+  assert.deepEqual(await titles(), ['Third', 'First', 'Second']);
+  assert.deepEqual((ordered.structuredContent as { inquiries: unknown[] }).inquiries, [{ id: ids[2], title: 'Third' }, { id: ids[0], title: 'First' }, { id: ids[1], title: 'Second' }]);
+  assert.match(textOf(ordered), /in this order: 1\. "Third" .*; 2\. "First" .*; 3\. "Second"/);
+  // Written again, one keeps its place.
+  await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'First', summary: 'y', stops: [{ path: 'a.go', line: 3, note: 'y' }] } });
+  assert.deepEqual(await titles(), ['Third', 'First', 'Second']);
+  // An id named twice, or one the review does not have, moves nothing.
+  const twice = await tool('order_inquiries', [ids[0]!, ids[0]!]);
+  assert.deepEqual([twice.isError, textOf(twice)], [true, `Named more than once: ${ids[0]}. Name each line of inquiry once.`]);
+  const unknown = await tool('order_inquiries', ['nope']);
+  assert.equal(unknown.isError, true);
+  assert.match(textOf(unknown), /^No line of inquiry has the id nope\. The review has .*"Third".* Nothing was changed\.$/);
+  assert.deepEqual(await titles(), ['Third', 'First', 'Second']);
+
+  // Removed: by id, several at once. An unknown id among them removes nothing.
+  assert.equal((await tool('remove_inquiry', [ids[1]!, 'nope'])).isError, true);
+  assert.deepEqual(await titles(), ['Third', 'First', 'Second']);
+  const removed = await tool('remove_inquiry', [ids[1]!, ids[2]!]);
+  assert.ok(!removed.isError, textOf(removed));
+  assert.deepEqual(await titles(), ['First']);
+  assert.match(textOf(removed), /^Took 2 lines of inquiry out of the review of "feature"\. It has one line of inquiry now, in this order: 1\. "First"/);
+  const tools = (await client.listTools()).tools;
+  assert.deepEqual(['remove_inquiry', 'order_inquiries'].map((n) => tools.find((t) => t.name === n)!.annotations?.destructiveHint), [true, false]);
+  const gone = await client.callTool({ name: 'remove_inquiry', arguments: { review_id: 'never-opened', inquiry_ids: ['x'] } });
+  assert.deepEqual([gone.isError, textOf(gone)], [true, GONE]);
 });
 
 test('focus_review folds mechanical lines away, each checked, and configure_review sets the view every page shows', async () => {

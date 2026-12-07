@@ -32,6 +32,8 @@ The host starts `raven mcp` itself, so `raven` must be on the host's `PATH` (see
 | `wait_for_review` | Waits for your answer to an open review, and returns it |
 | `describe_review` | Says what an open review holds: its files, and the changed declarations with their lines |
 | `add_inquiry` | Writes an explanation into an open review, for you to walk there |
+| `remove_inquiry` | Takes lines of inquiry out of an open review, by id |
+| `order_inquiries` | Sets the order an open review's outline lists its lines of inquiry in |
 | `check_diagram` | Checks that Mermaid diagrams can be drawn, before they go in a summary |
 | `focus_review` | Folds runs of changed lines that need no reading away, each with why |
 | `configure_review` | Sets the view every page open on the review shows: Focus, Diff or File |
@@ -114,7 +116,10 @@ What holds:
 - **They stay when the code moves on.** A note whose lines no longer read as they did is kept, and
   says that the lines have changed since.
 - **Written again, an inquiry is replaced.** The agent can refine one by writing it again under the
-  same title. **Remove** on a note, or "Remove it from this review" in its panel, takes them away.
+  same title. **Remove** on a note, or "Remove it from this review" in its panel, takes them away;
+  the agent takes a whole one away with `remove_inquiry`.
+- **The agent sets their order.** The outline lists them in the order they were written, a new one
+  last; `order_inquiries` puts them in another, the one to read first at the top (decision 0024).
 - **They go with a shared file**, with the code each stop shows.
 
 ## A focused review

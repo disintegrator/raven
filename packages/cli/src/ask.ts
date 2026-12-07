@@ -57,6 +57,12 @@ export async function pageFor(request: Extract<Request, { op: 'review' }>, env: 
 /** Writes a line of inquiry out in an open review. Says where the review's page is, for whoever reads it. */
 export const inquire = (id: string, inquiry: InquiryInput, env: Record<string, string | undefined>) => once({ op: 'inquiry', id, inquiry }, 'inquiry', env);
 
+/** Takes lines of inquiry out of an open review, by id. Says what is left. */
+export const removeInquiries = (id: string, ids: string[], env: Record<string, string | undefined>) => once({ op: 'inquiries', id, remove: ids }, 'inquiries', env);
+
+/** Puts an open review's lines of inquiry in an order, by id. Says them all, in it. */
+export const orderInquiries = (id: string, ids: string[], env: Record<string, string | undefined>) => once({ op: 'inquiries', id, order: ids }, 'inquiries', env);
+
 /** Folds runs of changed lines away in an open review. */
 export const focusOn = (id: string, focus: FocusInput, env: Record<string, string | undefined>) => once({ op: 'focus', id, focus }, 'focused', env);
 
