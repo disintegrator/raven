@@ -103,16 +103,13 @@ test('the view comes to rest on a pane, and settles on a lane when a scroll ends
   // Your place spans both lanes: it is on the lane in view. c is on its own.
   assert.equal(revealOf(l.boxes.get(rootKey('app.go'))!, l, { x: 0, y: 924, lane: 1 }, false).lane, 1);
   assert.deepEqual(revealOf(c, l, { x: 0, y: 0, lane: 0 }, false).lane, 1);
-  // A short move goes on to the next rest in its direction; a long one to the nearest; down past half a lane, the next lane.
-  // Your place and a rest at 0, both of them in view; b rests further on.
+  // A scroll across stays where it stopped; down, it settles on the nearest lane.
   assert.deepEqual([restOf(a, 1220), restOf(b, 1220)], [0, 610]);
-  assert.deepEqual(snapOf(l, { x: 60, y: 0 }, { x: 0, y: 0 }, HALF), { x: 610, y: 0, lane: 0 });
-  assert.deepEqual(snapOf(l, { x: 550, y: 0 }, { x: 610, y: 0 }, HALF), { x: 0, y: 0, lane: 0 });
-  assert.deepEqual(snapOf(l, { x: 400, y: 0 }, { x: 0, y: 0 }, HALF), { x: 610, y: 0, lane: 0 }, 'past half a pane: the nearest');
-  assert.deepEqual(snapOf(l, { x: 5, y: 0 }, { x: 0, y: 0 }, HALF), { x: 0, y: 0, lane: 0 });
-  assert.deepEqual(snapOf(l, { x: 0, y: 200 }, { x: 0, y: 0 }, HALF), { x: 0, y: 0, lane: 0 }, 'a small move down springs back');
-  assert.equal(snapOf(l, { x: 0, y: 600 }, { x: 0, y: 0 }, HALF).lane, 1);
-  assert.equal(snapOf(l, { x: 0, y: 5000 }, { x: 0, y: 0 }, HALF).lane, 1, 'never past the last lane');
+  assert.deepEqual(snapOf(l, { x: 60, y: 0 }), { x: 60, y: 0, lane: 0 });
+  assert.deepEqual(snapOf(l, { x: 400, y: 0 }), { x: 400, y: 0, lane: 0 });
+  assert.deepEqual(snapOf(l, { x: 0, y: 200 }), { x: 0, y: 0, lane: 0 }, 'a small move down springs back');
+  assert.equal(snapOf(l, { x: 0, y: 600 }).lane, 1);
+  assert.equal(snapOf(l, { x: 0, y: 5000 }).lane, 1, 'never past the last lane');
   // J and K: the box on that lane nearest across. Your place spans both lanes, and is nearest from it.
   assert.equal(nearestOn(l, 1, l.boxes.get(rootKey('app.go'))!), rootKey('app.go'));
   assert.equal(nearestOn(l, 1, a), 'c');

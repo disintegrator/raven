@@ -9,8 +9,8 @@
 // told what the address says (note) and follows it; until it has, a part draws what it will make of
 // it (view), so nothing waits on the store to catch up.
 //
-// The view's scrolling is the store's too, as plain DOM: snapping in JavaScript when a scroll ends,
-// not with CSS (decision 0001), and gliding to a pane when it opens or takes the focus.
+// The view's scrolling is the store's too, as plain DOM: settling on a lane in JavaScript when a
+// scroll ends, not with CSS (decisions 0001 and 0022), and gliding to a pane when it opens or takes the focus.
 import { flushSync } from 'react-dom';
 import type { Canvas, PaneTarget } from '@raven/protocol';
 import type { ReviewClient } from '../../../client.ts';
@@ -128,7 +128,6 @@ export class CanvasStore {
    * report must not snap the view or change the lane. Input from the reviewer cancels it.
    */
   private goal: { x: number; y: number; until: number } | undefined;
-  private rest = { x: 0, y: 0 };
   private lastWheel = 0;
   private snapTimer: ReturnType<typeof setTimeout> | undefined;
   private framePending = 0;
@@ -611,10 +610,7 @@ export class CanvasStore {
     };
   };
 
-  /**
-   * When scrolling ends and the wheel is idle, glide to the nearest lane, and on it to a pane's rest
-   * position: the next one in the direction of travel for short moves, the nearest otherwise.
-   */
+  /** When scrolling ends and the wheel is idle, glide to the nearest lane: across, the view stays where it was put. */
   private snap() {
     const strip = this.strip;
     if (!strip || this.state.map) return;
@@ -629,13 +625,9 @@ export class CanvasStore {
       this.snapTimer = setTimeout(() => this.snap(), WHEEL_IDLE_MS - idle);
       return;
     }
-    const { layout } = this.view();
-    const at = { x: strip.scrollLeft, y: strip.scrollTop };
-    const width = layout.boxes.get(this.boxKey(this.state.focus))?.w || strip.clientWidth / 2;
-    const to = snapOf(layout, at, this.rest, width);
+    const to = snapOf(this.view().layout, { x: strip.scrollLeft, y: strip.scrollTop });
     this.setLane(to.lane);
-    if (Math.abs(to.x - at.x) > 1 || Math.abs(to.y - at.y) > 1) strip.scrollTo({ left: to.x, top: to.y, behavior: 'smooth' });
-    else this.rest = at;
+    if (Math.abs(to.y - strip.scrollTop) > 1) strip.scrollTo({ top: to.y, behavior: 'smooth' });
   }
 
   /** The app goes: what changed in the last moment is not lost. */

@@ -232,22 +232,14 @@ export function revealOf(b: Box, layout: Layout, at: ViewAt, rest: boolean): Vie
 }
 
 /**
- * Where the view settles when a scroll ends: on the nearest lane, and on it at a pane's rest
- * position: the next one in the direction of travel for a short move (from `from`, where it last
- * rested), the nearest otherwise. A lane is a view tall, so it changes only on a deliberate scroll.
- * `paneWidth` is the width of the pane in focus: a move under half of it is a short one.
+ * Where the view settles when a scroll ends: on the nearest lane, where it was across. The view is
+ * not snapped across to a pane: that pulled small moves back, and made it hard to stop where you
+ * meant (decision 0022).
  */
-export function snapOf(layout: Layout, at: { x: number; y: number }, from: { x: number; y: number }, paneWidth: number): ViewAt {
+export function snapOf(layout: Layout, at: { x: number; y: number }): ViewAt {
   const step = laneStep(layout);
   const lane = Math.max(0, Math.min(layout.lanes - 1, Math.round(at.y / step)));
-  // Every pane that spans the lane is on it.
-  const lefts = [...new Set([...layout.boxes.values()].filter((b) => covers(b, lane)).map((b) => restOf(b, layout.viewWidth)))].sort((a, b) => a - b);
-  const travel = at.x - from.x;
-  let x = lefts.reduce((best, e) => (Math.abs(e - at.x) < Math.abs(best - at.x) ? e : best), lefts[0] ?? 0);
-  if (Math.abs(travel) > 8 && Math.abs(travel) < paneWidth / 2) {
-    x = travel > 0 ? (lefts.find((e) => e >= at.x - 1) ?? lefts.at(-1) ?? 0) : ([...lefts].reverse().find((e) => e <= at.x + 1) ?? 0);
-  }
-  return { x, y: lane * step, lane };
+  return { x: at.x, y: lane * step, lane };
 }
 
 /** J and K: the box on that lane nearest the one given, by its left edge. The first of equals wins. */

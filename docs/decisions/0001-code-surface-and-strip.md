@@ -1,6 +1,8 @@
 # 0001. Code surface and the strip of panes
 
 - **Status:** proposed. This is the written decision for M0 spikes (a) and (d).
+- **Changed by 0022 (2026-12-07):** the canvas no longer snaps across to a pane when a scroll ends;
+  it still settles on a lane.
 - **Superseded in part by 0005 (2026-11-26):** the strip of panes became a canvas of trees, one for
   each opened file. What this document found about the surface still holds: plain DOM in one host
   `View`, snapping in JavaScript, wrapped lines, hover cards on `document.body`, and the keys.
