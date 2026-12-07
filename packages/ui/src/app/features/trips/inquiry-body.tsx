@@ -62,7 +62,7 @@ export function InquiryBody({ target }: { target: Opening }) {
             look="link"
             onClick={async () => {
               await remove.mutateAsync({ inquiry: inquiry.id });
-              // Its tree goes with it, and your place back to the file the outline marks.
+              // Its tree goes with it, and your place moves on to another.
               const tree = panelRootId(target);
               if (canvas.view().roots.some((r) => r.id === tree)) go(canvas.closeTree(tree).place);
             }}

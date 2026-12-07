@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PaneTarget } from '@raven/protocol';
 import {
-  canvasRecord, closedInWords, closedTreeInWords, covers, dockOf, fromLabel, fromRecord, inSight, journeyOf, layoutCanvas, isFileRoot, nearestOn, nextWidth, panelRootId, restOf, revealOf, rootKey, rootsWith,
+  NO_TREE, canvasRecord, closedInWords, closedTreeInWords, covers, dockOf, fromLabel, fromRecord, inSight, journeyOf, layoutCanvas, isFileRoot, nearestOn, nextWidth, panelRootId, restOf, revealOf, rootKey, rootsWith,
   snapOf, subtreeOf, tallyOf, type Box, type CanvasRoot,
 } from '../src/model/canvas.ts';
 import type { Pane } from '../src/model/trail.ts';
@@ -176,12 +176,19 @@ test('the canvas is kept as its record, and what is put back of it is what the c
   assert.deepEqual([left.place, left.focus, left.roots.length], ['a.go', 'home', 1]);
 });
 
+test('a canvas with every tree closed is kept so, and put back so', () => {
+  const doc = canvasRecord([], { place: NO_TREE, file: 'a.go', focus: 'home', mode: 'outline' });
+  assert.equal(doc.place, NO_TREE);
+  assert.deepEqual(fromRecord(doc, new Set(['a.go'])), { roots: [], place: NO_TREE, file: undefined, focus: 'home' });
+  assert.deepEqual(rootsWith([], 'a.go', NO_TREE), [], 'no tree opens nothing');
+  assert.equal(isFileRoot(NO_TREE), false);
+});
+
 test('what a close says it did', () => {
   assert.equal(closedInWords(3, 0), 'Closed 3 panes: that line of inquiry, from there on.');
   assert.equal(closedInWords(1, 2), 'Closed 1 pane. The 2 panes opened from it stay: hold Shift to close those too.');
   assert.equal(closedInWords(1, 1), 'Closed 1 pane. The pane opened from it stays: hold Shift to close that too.');
   assert.equal(closedInWords(1, 0), 'Closed 1 pane.');
   assert.equal(closedTreeInWords('certificate.go', 1, false), 'Closed certificate.go and its 1 side trip.');
-  assert.equal(closedTreeInWords('statestore.go', 0, true), 'statestore.go stays: it is your place.');
-  assert.equal(closedTreeInWords('statestore.go', 2, true), 'Closed 2 side trips. statestore.go stays: it is your place.');
+  assert.equal(closedTreeInWords('statestore.go', 0, true), 'Closed statestore.go. Nothing is open: choose a file or a line of inquiry in the outline.');
 });

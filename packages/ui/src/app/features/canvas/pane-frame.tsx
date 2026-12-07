@@ -66,8 +66,8 @@ function MapCard({ id, tree, label, scale }: { id: string; tree: string; label: 
   const close = (e: MouseEvent) => {
     e.stopPropagation();
     if (file) {
-      const { trips, last, place } = canvas.closeTree(tree);
-      say(closedTreeInWords(label, trips, last));
+      const { trips, empty, place } = canvas.closeTree(tree);
+      say(closedTreeInWords(label, trips, empty));
       go(place);
     } else {
       const { gone, kept } = canvas.closeTrip(id, e.shiftKey);

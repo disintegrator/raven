@@ -1,7 +1,7 @@
 # 0018 Panels are what the canvas is made of
 
 Status: built, 2026-12-05. Changes "Files are roots" in decision 0005, and point 2 of decision
-0017. Guides: "The canvas" in `docs/records.md`, "Having a change explained" in `docs/mcp.md`.
+0017. Point 5 is changed by decision 0023: any tree closes, the last file's too. Guides: "The canvas" in `docs/records.md`, "Having a change explained" in `docs/mcp.md`.
 
 ## Question
 

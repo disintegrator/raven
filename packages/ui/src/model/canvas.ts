@@ -59,6 +59,12 @@ export const covers = (b: Box, lane: number) => lane >= b.lane && lane < b.lane 
 /** A root's key among the boxes: roots by their id, side trips by theirs. */
 export const rootKey = (id: string) => `root:${id}`;
 
+/**
+ * Your place when every tree has been closed: no tree. Like a panel's id it begins with a slash, so
+ * it is never taken for a file; no panel has it, so nothing is opened for it (decision 0023).
+ */
+export const NO_TREE = '/';
+
 /** Is this root a file's (its id a path), rather than a panel's? */
 export const isFileRoot = (id: string) => !!id && !id.startsWith('/');
 
@@ -298,11 +304,10 @@ export function closedInWords(n: number, kept: number): string {
   return 'Closed 1 pane.';
 }
 
-/** What closing a tree on the map says: its root went with its `n` side trips, or stays as the last one open. */
-export function closedTreeInWords(name: string, n: number, last: boolean): string {
-  const trips = `${n} side trip${n === 1 ? '' : 's'}`;
-  if (!last) return `Closed ${name}${n ? ` and its ${trips}` : ''}.`;
-  return n ? `Closed ${trips}. ${name} stays: it is your place.` : `${name} stays: it is your place.`;
+/** What closing a tree says: its root went with its `n` side trips, and when it was the last, that nothing is open. */
+export function closedTreeInWords(name: string, n: number, empty: boolean): string {
+  const closed = `Closed ${name}${n ? ` and its ${n} side trip${n === 1 ? '' : 's'}` : ''}.`;
+  return empty ? `${closed} Nothing is open: choose a file or a line of inquiry in the outline.` : closed;
 }
 
 /** The widths a pane can have, in half-views: how the choice reads, and how much of the view it is. */
@@ -367,6 +372,8 @@ export function fromRecord(doc: Canvas, shown: ReadonlySet<string>): { roots: Ca
     if ('panel' in r) return [{ id: r.id, panel: r.panel, width: r.width, panes: panesOf(r.id) }];
     return shown.has(r.path) ? [{ id: r.path, width: r.width, ...(r.unit ? { unit: r.unit } : {}), panes: panesOf(r.path) }] : [];
   });
+  // Every tree closed is kept so: a reload, or a copy of the review, opens on nothing.
+  if (doc.place === NO_TREE && !roots.length) return { roots, place: NO_TREE, file: undefined, focus: 'home' };
   const place = roots.find((r) => r.id === doc.place)?.id ?? roots.find((r) => !r.panel)?.id ?? roots[0]?.id;
   const file = place && isFileRoot(place) ? place : roots.find((r) => !r.panel)?.id;
   const home = roots.find((r) => r.id === place);

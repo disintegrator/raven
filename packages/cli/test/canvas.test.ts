@@ -494,10 +494,21 @@ test('a file clicked in the outline starts its own tree and leaves the explorati
   await said(page, /^Closed square\.go and its 1 side trip\.$/);
   assert.deepEqual(await roots(), ['your place: circle.go on lane 0']);
   assert.deepEqual(await names(page), []);
-  // The last file stays: it is your place.
+  // The last tree closes too: nothing is open, and stays so through a reload.
   await closeOf('circle.go').click();
-  await said(page, /stays: it is your place\.$/);
-  assert.deepEqual(await roots(), ['your place: circle.go on lane 0']);
+  await said(page, /^Closed circle\.go\. Nothing is open/);
+  await page.locator('[data-nothing-open]').waitFor();
+  assert.deepEqual(await roots(), []);
+  assert.equal(new URL(page.url()).searchParams.get('tree'), '/');
+  await saved(page);
+  const bare = new URL(page.url());
+  bare.search = `?t=${bare.searchParams.get('t')}`;
+  await page.goto(bare.href);
+  await page.locator('[data-nothing-open]').waitFor();
+  assert.deepEqual(await roots(), []);
+  // A file chosen in the outline opens again.
+  await goFile(page, 'square.go');
+  assert.deepEqual(await roots(), ['your place: square.go on lane 0']);
   await page.close();
 });
 

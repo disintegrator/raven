@@ -83,7 +83,7 @@ Where the reviewer is and went: one document, written whole each time it changes
   0018). A changed file's diff is `{ path, width, unit }`, and its id is its path. Any other panel is
   `{ id, panel, width }`: `panel` is a pane's target, and `id` begins with a slash, as no path in a
   repository does (a line of inquiry's is `/inquiry/<its id>`). `place` is the id of the tree the
-  reviewer is in.
+  reviewer is in; `/`, with no roots, when they have closed every tree (decision 0023).
 - `panes` are the side trips. `root` is the id of the tree a pane is in, and `from` the pane it hangs
   from (`home` for the root), so the panes of a tree form a tree: each branch is a line of inquiry. A pane is listed after the pane it hangs from, and the
   trips from one pane are listed in their order: the first carries that pane's line on, each later

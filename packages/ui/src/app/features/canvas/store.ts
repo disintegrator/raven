@@ -15,7 +15,7 @@ import { flushSync } from 'react-dom';
 import type { Canvas, PaneTarget } from '@raven/protocol';
 import type { ReviewClient } from '../../../client.ts';
 import {
-  canvasRecord, dockOf, fromRecord, laneStep, layoutCanvas, nearestOn, nextWidth, panelRootId, revealOf, rootKey, rootsWith, snapOf, subtreeOf, type CanvasRoot, type Frame, type Layout,
+  canvasRecord, dockOf, fromRecord, laneStep, layoutCanvas, nearestOn, nextWidth, NO_TREE, panelRootId, revealOf, rootKey, rootsWith, snapOf, subtreeOf, type CanvasRoot, type Frame, type Layout,
 } from '../../../model/canvas.ts';
 import { Trails, type Pane } from '../../../model/trail.ts';
 
@@ -242,6 +242,9 @@ export class CanvasStore {
       if (at.unit) this.units.set(at.file, at.unit);
       else this.units.delete(at.file);
     }
+    // The canvas has gone elsewhere and the address is still to follow: what it says is not news.
+    // (A part drawn in the meantime, such as the empty canvas, tells it again.)
+    if (this.state.heading !== undefined && was?.place === at.place && at.place !== this.state.heading) return;
     const moved = !!was && was.place !== at.place;
     const roots = rootsWith(this.state.roots, this.state.place, at.place, at.shown);
     for (const r of this.state.roots) if (!roots.some((x) => x.id === r.id)) this.trails.closeAll(r.id);
@@ -366,7 +369,7 @@ export class CanvasStore {
 
   /**
    * Closes the side trips of your place. A file's tree keeps its file; a panel's tree goes whole, and
-   * your place goes back to the file the outline marks, which is returned: the address is to follow.
+   * your place moves on as closeTree says, which is returned: the address is to follow.
    * Other trees stay; the map closes those.
    */
   closeAll(): string | undefined {
@@ -380,28 +383,29 @@ export class CanvasStore {
   }
 
   /**
-   * Closes a tree, its root with it. The last file's tree keeps its file. When the tree was your place,
-   * your place moves on, and the tree it moves to is returned: the address is to follow. From a
-   * file's tree it moves to the tree before; from a panel's, to the file the outline marks.
+   * Closes a tree, its root with it: any tree, the last one too, which leaves nothing open
+   * (decision 0023). When the tree was your place, your place moves on, and the tree it moves to is
+   * returned: the address is to follow. It moves to the file the outline marks when its tree is open,
+   * else to the tree before (the one after, for the first); with none left, to no tree.
    */
-  closeTree(id: string): { trips: number; last: boolean; place: string | undefined } {
+  closeTree(id: string): { trips: number; empty: boolean; place: string | undefined } {
     this.settle();
     const trips = this.trails.get(id).length;
     this.trails.closeAll(id);
     const roots = this.state.roots;
     const at = roots.findIndex((r) => r.id === id);
-    const panel = !!roots[at]?.panel;
-    const last = at < 0 || (!panel && roots.filter((r) => !r.panel).length < 2);
+    if (at < 0) return { trips, empty: !roots.length, place: undefined };
+    const rest = roots.filter((r) => r.id !== id);
     let place: string | undefined;
-    if (!last) {
-      const rest = roots.filter((r) => r.id !== id);
-      if (id === this.here) place = panel ? this.noted?.file || rest.find((r) => !r.panel)?.id : rest[Math.max(0, at - 1)]?.id;
-      if (!panel) this.units.delete(id);
-      if (place) this.arrival = 'none';
-      this.commit(() => ({ roots: rest, focus: 'home', map: this.state.map && rest.length > 0, hover: undefined, ...(place ? { place, heading: place } : {}) }));
-      if (place && !this.state.map) this.goHome();
-    } else this.commit(() => ({ focus: 'home', hover: undefined }));
-    return { trips, last, place };
+    if (id === this.here) {
+      const file = this.noted?.file;
+      place = rest.find((r) => r.id === file)?.id ?? rest[Math.max(0, at - 1)]?.id ?? NO_TREE;
+    }
+    if (!roots[at]!.panel) this.units.delete(id);
+    if (place) this.arrival = 'none';
+    this.commit(() => ({ roots: rest, focus: 'home', map: this.state.map && rest.length > 0, hover: undefined, ...(place ? { place, heading: place } : {}) }));
+    if (place && place !== NO_TREE && !this.state.map) this.goHome();
+    return { trips, empty: !rest.length, place };
   }
 
   // ---------------------------------------------------------------- focus and moving around

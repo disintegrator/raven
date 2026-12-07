@@ -16,7 +16,7 @@ import { useReviewContext } from '../../data/context.ts';
 import { appHotkeys } from '../../hotkeys.ts';
 import { color } from '../../theme/tokens.stylex.ts';
 import { Outline } from '../outline/outline.tsx';
-import { NoFile, RootPane } from '../place/place.tsx';
+import { NoFile, NothingOpen, RootPane } from '../place/place.tsx';
 import { TripPane } from '../trips/trip-pane.tsx';
 import { useOpenTrip } from '../trips/open.ts';
 import { Dock } from './dock.tsx';
@@ -177,7 +177,10 @@ export function Canvas() {
             </div>
           </div>
         ) : (
-          <NoFile />
+          // Nothing open still follows the address: a file or a line of inquiry chosen opens its tree.
+          <div ref={noted} {...stylex.props(styles.nothing)}>
+            {shown.size ? <NothingOpen /> : <NoFile />}
+          </div>
         )}
       </div>
     </div>
@@ -242,6 +245,7 @@ function Doomed({ state, roots, boxes, height, scale }: { state: CanvasState; ro
 }
 
 const styles = stylex.create({
+  nothing: { display: 'contents' },
   strip: {
     position: 'relative',
     flexGrow: 1,

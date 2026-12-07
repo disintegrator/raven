@@ -220,6 +220,15 @@ export function NoFile() {
   );
 }
 
+/** Shown in place of the canvas when every tree has been closed (decision 0023). */
+export function NothingOpen() {
+  return (
+    <section aria-label="Your place" data-nothing-open="" {...stylex.props(styles.empty)}>
+      <p {...stylex.props(styles.notice)}>Nothing is open. Choose a file or a line of inquiry in the outline.</p>
+    </section>
+  );
+}
+
 interface ShownProps {
   current: boolean;
   shown: ShownAs;

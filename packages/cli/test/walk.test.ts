@@ -237,6 +237,32 @@ test("stops one after another down a file share its pane, each note drawn once w
   await page.close();
 });
 
+test('every other tree can be closed, leaving a line of inquiry alone to share, and then it too', { skip }, async () => {
+  const { page, rpc } = await open();
+  await rpc('notes.put', INQUIRY);
+  await page.locator('[data-inquiry]').click();
+  await trip(page, 'calc.go:102').waitFor();
+  await page.keyboard.press('m');
+  // The file's tree, the last file open, closes: your place moves to the line of inquiry's tree.
+  await page.locator('section[data-root="calc.go"] [data-map-close]').click();
+  await page.getByRole('region', { name: 'Notifications' }).getByText(/^Closed calc\.go\.$/).waitFor();
+  await page.waitForFunction(() => !document.querySelector('section[data-root="calc.go"]'));
+  assert.equal(await page.locator('[data-root]').count(), 1);
+  await page.waitForFunction(() => new URL(location.href).searchParams.get('tree')?.startsWith('/inquiry/'));
+  // A reload keeps it so: no file comes back.
+  await page.waitForResponse((r) => r.url().includes('/api/rpc/canvas.set'), { timeout: 2000 }).catch(() => {});
+  await page.reload();
+  await trip(page, 'calc.go:102').waitFor();
+  assert.equal(await page.locator('section[data-root="calc.go"]').count(), 0);
+  // And the line of inquiry's tree closes too, leaving nothing.
+  await page.locator('[data-root] [data-title]').first().click();
+  await page.keyboard.press('m');
+  await page.locator('[data-root] [data-map-close]').first().click();
+  await page.locator('[data-nothing-open]').waitFor();
+  assert.equal(await page.locator('[data-root]').count(), 0);
+  await page.close();
+});
+
 test("a line of inquiry's tree goes just below the tree you were in, stays your place through a reload, and closes whole", { skip }, async () => {
   const { page, rpc } = await open();
   await rpc('notes.put', { title: 'Where the module is', summary: 'In `go.mod`.', author: 'An agent', stops: [{ path: 'go.mod', line: 1, body: 'Its name.' }, { path: 'calc.go', line: 14, body: 'A twelfth.' }] });
