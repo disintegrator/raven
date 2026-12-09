@@ -7,12 +7,10 @@ The repository is run with [Bun](https://bun.com). `mise.toml` pins Bun and the 
 |---|---|
 | `bun install` | Installs the packages (the lockfile is `bun.lock`) |
 | `bun run lint` | oxlint, with warnings as errors |
-| `bun run typecheck` | TypeScript, for the engine, the pages and the Paseo plugin |
+| `bun run typecheck` | TypeScript, for the engine and the pages |
 | `bun run test` | Every test, browser ones included (Chrome at `/usr/bin/google-chrome`, or `RAVEN_TEST_CHROME`; without it they are skipped) |
 | `bun run test:timings` | The same, and writes how long each file took to `test-timings.json`. The tests run their files side by side, the slowest first by that file: run it again when files are added or grow slow |
 | `bun run build` | The release binaries, in `dist/` |
-| `bun run build:paseo-plugin` | The Paseo plugin's npm package, in `dist/paseo-plugin/` |
-| `bun run build:paseo-app` | The review app for the Paseo panel, in `packages/paseo-plugin/client/review-app.js` (see below) |
 | `bun run dev <link>` in `packages/ui` | The review app on a Vite dev server, against a review raven is serving (see below) |
 | `bun run raven <command>` | The command line, from source |
 
@@ -68,54 +66,6 @@ says how that was checked) and minifies the stylesheet StyleX writes.
 Windows is not supported, and no binary is built for it (decision 0010). Run there, raven says so
 and stops.
 
-## The Paseo plugin package
-
-`scripts/build-paseo-plugin.ts` builds the plugin as one npm package, `@disintegrator/raven-paseo`.
-Paseo installs an npm plugin with `npm install --omit=dev --ignore-scripts` and compiles it from its
-`index.client.ts` and `index.server.ts`, so the package can have no dependencies on raven's private
-workspace packages. Bun bundles each side, with the engine, protocol and UI and every third-party
-package they use, into `client/index.js` and `server/index.js`, each with a linked source map that
-holds its sources. The review app goes inside the client's bundle (below). What Paseo supplies to
-every plugin (its SDK, React, React Native, TanStack Query and zod) stays external, as it does in
-Paseo's own build. The two entries only re-export the
-bundles. `LICENSE` and `THIRD-PARTY-NOTICES.md` go in too, made the same way as the binaries'.
-
-To check a build the way Paseo will load it, compile it with Paseo's own compiler,
-`compileDirectoryPlugin(dir, paseoVersion)` from `@getpaseo/server`'s
-`dist/server/server/plugins/compiler-build.js`.
-
-### The panel's review app
-
-Paseo compiles a plugin itself, with esbuild, from source for a directory install and from the
-package as published for an npm one. It can run none of what the review app is built from (the
-router's, StyleX's and Redact's Vite plugins), so the panel can only have the app built ahead of
-time: `packages/paseo-plugin/app/panel.ts` exports a `mountReview` that keeps the app's place in
-memory, and `scripts/build-paseo-app.ts` builds it, with Redact and the stylesheet inside it, into
-`packages/paseo-plugin/client/review-app.js`: one ES module, written in ES2020 (what Paseo's compiler
-turns a client into), that imports nothing. The build stops if it imports anything, since the app
-must share no React with Paseo's. `client/web.ts` requires it.
-
-The built file is not committed: it is 880 KB of minified text, and would be out of date with each
-change to the app. A directory install needs it built first, and again after each change to the app:
-
-```sh
-bun run build:paseo-app
-paseo plugin reload raven
-```
-
-When it is missing the plugin still compiles (the require is guarded), and the panel says, where
-the review would be, what to run. The npm package builds the app itself: `bun run
-build:paseo-plugin` builds it into a scratch folder, carries it inside `client/index.js`, and lists
-what the app is built from in its notices. CI builds it both ways.
-
-Sizes, as Paseo's compiler leaves the client (minified, then lowered to ES2020 without async
-functions):
-
-| Panel client | Minified | Gzip |
-| --- | ---: | ---: |
-| The plain DOM app, before decision 0015 | 338 KB | 108 KB |
-| The review app | 1,023 KB | 330 KB |
-
 ## Working on the review app
 
 `bun run dev <link>` in `packages/ui` runs the review app on a Vite dev server, so that a change to a
@@ -134,8 +84,7 @@ workflows first; the other jobs wait for it:
 - **Lint**: oxlint and the type check.
 - **Test**: the whole suite. The workflow installs no browser of its own: the browser tests run
   only when the runner's image has Chrome at `/usr/bin/google-chrome`, and are skipped otherwise.
-- **Build**: every binary, and the Linux one is run once; the panel's app for a directory install;
-  then the plugin package, and that it has its bundles, source maps and licenses.
+- **Build**: every binary, and the Linux one is run once.
 - **CI passed**: one check for branch protection, green only when all the others are.
 
 Each of lint, test and build ends by failing when the working tree is not clean
@@ -151,16 +100,10 @@ Run the **Release** workflow from the Actions tab on `main`, choosing patch, min
 1. audits the workflows with zizmor;
 2. works out the next version from the newest `vX.Y.Z` tag (the first release is `v0.0.1`,
    `v0.1.0` or `v1.0.0`) — `scripts/next-version.sh`;
-3. builds the three binaries and checks that the Linux one reports that version, and builds the
-   Paseo plugin package at that version;
+3. builds the three binaries and checks that the Linux one reports that version;
 4. tags the commit, has [communique](https://github.com/jdx/communique) write the release notes from
    the commits and pull requests since the last tag (`communique.toml` sets its model and context),
-   and publishes the GitHub release with the notes and the binaries;
-5. stages the plugin package on npm (`npm stage publish`).
-
-A staged version is not installable yet. Approve it on npmjs.com, in the package's **Staged
-Packages** tab, or with `npm stage list` and `npm stage approve <stage-id>`. Either way npm asks for
-your 2FA. If staging fails, re-run that job alone: the GitHub release is already out.
+   and publishes the GitHub release with the notes and the binaries.
 
 If writing the notes or publishing fails, the tag is deleted again, so running it once more gives
 the same version.
@@ -181,31 +124,6 @@ workflow can get a token.
 
 ### npm
 
-The npm job runs in the `npm` environment and has no npm token: it uses npm's [trusted
-publishing](https://docs.npmjs.com/trusted-publishers). npm trades the job's OIDC token for a
-one-time credential, and because the repository is public, adds provenance on its own. Staging
-needs npm 11.15.0 or later; the npm that comes with the pinned Node has it.
-
-Set it up once:
-
-1. Make the package exist, since a trusted publisher can only be added to one that does. Logged in
-   to npm, stage a blank `0.0.0` by hand: a folder with only a `package.json` (the name, version
-   `0.0.0`, `"publishConfig": { "access": "public" }`) and a README saying it is a placeholder.
-   Run `npm stage publish` there, then **approve** it (`npm stage approve <stage-id>`). Do not
-   reject it: rejecting the only staged version of a new package deletes the package, and its
-   trusted publisher with it.
-2. On npmjs.com, in the package's **Settings**, under **Trusted publishing**, add GitHub Actions:
-   organization or user `disintegrator`, repository `raven`, workflow `release.yml`, environment
-   `npm`. Leave **Allowed actions** at `npm stage publish` alone: do not allow `npm publish` or
-   `npm dist-tag`, so every version from CI waits for a person to approve it. The first publish
-   through it has to happen within two days, or the configuration expires.
-3. Under **Publishing access**, choose "Require two-factor authentication and disallow tokens".
-4. Create the `npm` environment in the repository's settings and restrict it to `main`.
-
-When staging fails with `ENEEDAUTH`, npm could not trade the job's OIDC token for a credential;
-the `oidc` lines of the step's verbose log say why. Usually the package does not exist, or the
-trusted publisher does not match the workflow file, environment or repository.
-
-`repository.url` in the package (`git+https://github.com/disintegrator/raven.git`) has to match
-this repository exactly, or npm refuses the credential.
-
+Nothing is published to npm. Releases up to decision 0025 also staged the Paseo plugin,
+`@disintegrator/raven-paseo`, from an `npm` job with trusted publishing; the package is deprecated
+on npm, and its trusted publisher and the repository's `npm` environment can go.

@@ -7,8 +7,7 @@ cuts a change into the declarations it touched, lets you follow any name to its 
 references without leaving the review, and keeps track of what you have read. Your comments, or
 your approval, go back to the agent that asked.
 
-It runs on your machine as one program. The review opens in your browser, or as a panel in
-[Paseo](https://paseo.sh).
+It runs on your machine as one program. The review opens in your browser.
 
 - **Review by declaration.** The change is cut into units, one for each changed declaration: a
   function, a type, a query, a section of a document. You mark units as viewed. When the change
@@ -34,8 +33,6 @@ It runs on your machine as one program. The review opens in your browser, or as 
 - **Yours.** Everything runs on your machine, and pages are served only there, or over your
   tailnet. Language servers come from your own settings, never from the repository under review,
   and a repository's own tools run only after you allow them.
-- **In Paseo too.** A plugin (`packages/paseo-plugin`) adds a Review panel to a workspace. It
-  shows the same marks and comments as the page in the browser: they are kept with the review.
 
 ## Installation
 
@@ -79,41 +76,19 @@ It prints the link to the review's page and waits for your answer there.
 [`docs/review-command.md`](docs/review-command.md) has the rest, and
 [`docs/sharing.md`](docs/sharing.md) is about handing a review to somebody else.
 
-## Paseo plugin
+## The Paseo plugin is no longer made
 
-The plugin adds a Review panel to each workspace in [Paseo](https://paseo.sh) 0.17.3 or later.
-Install it from npm:
-
-```sh
-paseo plugin install npm:@disintegrator/raven-paseo
-```
-
-Paseo asks you to trust the plugin. It runs unsandboxed, like every Paseo plugin: it reads the
-workspace's repository with git, and starts the language servers named in your settings. Open the
-panel from the Command Center (Ctrl+K) in a workspace. `paseo plugin update raven` takes a newer
-release.
-
-The package is the plugin already built, with everything it uses bundled in and a source map beside
-each bundle. Every version is published from this repository's release workflow, with
-[provenance](https://docs.npmjs.com/generating-provenance-statements).
-
-`paseo plugin logs raven` shows what the plugin printed, if the panel does not load. The language
-servers must be on the `PATH` of Paseo's daemon, not just your shell's. Your marks and comments are
-kept in `~/.local/state/raven`, so removing the plugin does not lose them, and `raven review` sees
-the same review.
-
-To run the plugin from a checkout instead, for working on it, install the packages with
-[Bun](https://bun.sh), build the review app for the panel, and install the folder:
+raven was once also a plugin for [Paseo](https://paseo.sh), `@disintegrator/raven-paseo` on npm,
+which added a Review panel to a workspace. It is deprecated: no new version is published, and its
+last one is not kept working with new releases of raven. Remove it with:
 
 ```sh
-bun install
-bun run build:paseo-app
-paseo plugin install ./packages/paseo-plugin
+paseo plugin remove raven
 ```
 
-Paseo cannot build the review app itself, so after a change to it run `bun run build:paseo-app`
-again before `paseo plugin reload raven`. A change to the plugin alone needs only the reload. When
-the app has not been built, the panel says so, and what to run.
+Your marks and comments are kept in `~/.local/state/raven`, not with the plugin, so the page in the
+browser shows the same reviews. An agent in Paseo reaches raven through `raven mcp`, below.
+[Decision 0025](docs/decisions/0025-no-paseo-plugin.md) says why.
 
 ## MCP server
 

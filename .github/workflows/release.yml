@@ -88,32 +88,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  paseo-plugin:
-    name: Build the Paseo plugin package
-    needs: version
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          version: 2026.11.12
-          install_args: bun
-      - run: bun install --frozen-lockfile
-      - name: Build
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: bun run build:paseo-plugin --version "$TAG"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: paseo-plugin
-          path: dist/paseo-plugin/
-          if-no-files-found: error
-          retention-days: 7
-
   # Signs a packslip for the binaries: their digests, platforms and download URLs, signed keylessly with
   # this job's identity, so `packslip install github.com/disintegrator/raven` can pick and check one. It
   # runs before the release exists and without write access to the repository; the release job uploads
@@ -146,7 +120,7 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [version, build, packslip, paseo-plugin]
+    needs: [version, build, packslip]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -189,36 +163,3 @@ jobs:
       - name: Take the tag back when no release was made
         if: failure() && steps.tag.outcome == 'success'
         run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"
-
-  # Stages the plugin package on npm with trusted publishing: npm trades this job's OIDC token for a
-  # one-time publish credential, so there is no npm token anywhere, and the package gets provenance.
-  # A staged version is not installable until a maintainer approves it on npmjs.com, with 2FA. It
-  # runs after the GitHub release, so only a released version is staged.
-  npm:
-    name: Stage the plugin on npm
-    needs: [version, paseo-plugin, release]
-    runs-on: ubuntu-latest
-    environment: npm
-    permissions:
-      contents: read
-      id-token: write # npm's trusted publishing trades the job's OIDC token for a publish credential
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          version: 2026.11.12
-          install_args: node # its npm (11.19.1 with Node 24.22.3) has `npm stage`, from 11.15.0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: paseo-plugin
-          path: paseo-plugin
-      - name: The package is this release
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: test "v$(node -p 'require("./paseo-plugin/package.json").version')" = "$TAG"
-      # npm logs a failed OIDC exchange only at verbose; otherwise it shows as ENEEDAUTH.
-      - name: Stage
-        working-directory: paseo-plugin
-        run: npm stage publish --loglevel verbose

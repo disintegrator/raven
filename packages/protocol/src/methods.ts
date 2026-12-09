@@ -1,5 +1,5 @@
 // The one table of methods a host exposes. A host maps each entry to its own transport:
-// Paseo RPCs in the plugin, JSON-RPC over stdio or WebSocket in the CLI.
+// JSON-RPC over stdio or WebSocket in the CLI.
 import { z } from 'zod';
 import {
   ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, Diagram, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,

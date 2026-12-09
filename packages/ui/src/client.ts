@@ -1,4 +1,4 @@
-// What the review app needs from its host. Every host (the Paseo plugin, the standalone `serve` page)
+// What the review app needs from its host. Every host (the `serve` page, a shared file)
 // implements this one interface; the app never sees a transport.
 import type { MethodInput, MethodName, MethodOutput } from '@raven/protocol';
 
@@ -22,7 +22,7 @@ export interface ReviewClient {
   /**
    * Set where a command can ask for the review's answer and wait for it (raven review). The review
    * then shows when one is waiting, and gives its answer: the comments, or approval with none. Hosts
-   * that send comments to an agent of their own (Paseo) leave it out.
+   * that send comments to an agent of their own leave it out.
    */
   readonly answers?: Answers;
   /**
