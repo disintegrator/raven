@@ -5,7 +5,7 @@ import { stat } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
-  FocusFold, Inquiry, NoteStop, ShownAs,
+  FocusFold, Inquiry, NoteStop, ShownAs, Thread, ThreadOn,
   BaseOption, Canvas, ChangedFile, ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, FileBlame, FileView, LineHistory, LspServer,
   LspStatus, NavResult, PreciseAnswer, PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Snapshot, Tokens, Totals,
 } from '@raven/protocol';
@@ -32,6 +32,7 @@ import { diagramErrors } from './diagram.ts';
 import { planLookup, type LookupPlan } from './nav/plan.ts';
 import { projectIndex, type ProjectIndex } from './nav/project.ts';
 import { ReviewStore, stateRoot } from './review/store.ts';
+import { aboutOf, given, isOpen, replay, sameOn, type ThreadEvent } from './review/threads.ts';
 import { buildSegments } from './segments/build.ts';
 import { AttrEvaluator, parseAttributesLine, SCOPE_ORDER, toRule } from './triage/attrs.ts';
 import { classify, languageOf } from './triage/classify.ts';
@@ -821,6 +822,13 @@ export class ReviewEngine {
       // Written again, it keeps its place and its name among the others.
       if (at < 0) return [...all, inquiry];
       inquiry.id = all[at]!.id;
+      // A note written again at the same place keeps its name too, and so the follow-ups under it
+      // (decision 0026). Two notes at one place keep theirs in their order.
+      const before = [...all[at]!.stops];
+      inquiry.stops = inquiry.stops.map((s) => {
+        const k = before.findIndex((b) => b.path === s.path && b.line === s.line && b.endLine === s.endLine);
+        return k < 0 ? s : { ...s, id: before.splice(k, 1)[0]!.id };
+      });
       return all.map((q, k) => (k === at ? inquiry : q));
     });
     return inquiry;
@@ -895,6 +903,142 @@ export class ReviewEngine {
       return ordered;
     });
     return ordered;
+  }
+
+  /**
+   * The follow-ups written under this review's notes, and an agent's replies (decision 0026): a
+   * thread for each note or line of inquiry, about it as it reads now, or as it read when it was
+   * there, saying it has gone.
+   */
+  async threads(changeSetId: string): Promise<Thread[]> {
+    const set = this.get(changeSetId);
+    const [events, inquiries] = await Promise.all([set.store.threadEvents(), set.store.inquiries()]);
+    return given(replay(events), inquiries);
+  }
+
+  /**
+   * Writes a follow-up by whoever reviews here, signed with the name git signs their commits with:
+   * under the note, or the line of inquiry's panel, that `on` names, or with `id` in place of one no
+   * agent has yet. It is a draft until it is asked. A thread takes one at a time: while one waits for
+   * its reply, another is refused.
+   */
+  async writeFollowup(changeSetId: string, input: { on?: ThreadOn | undefined; id?: string | undefined; body: string }): Promise<Thread> {
+    const set = this.get(changeSetId);
+    const body = input.body.trim();
+    if (!body) throw new Error('A follow-up has to say something.');
+    const author = (await this.me(set.repo)) ?? 'The reviewer';
+    const inquiries = await set.store.inquiries();
+    const at = new Date().toISOString();
+    let thread = '';
+    const events = await set.store.changeThreads((before): ThreadEvent[] => {
+      const all = replay(before);
+      if (input.id) {
+        const t = all.find((x) => x.followups.some((f) => f.id === input.id));
+        const f = t?.followups.find((x) => x.id === input.id);
+        if (!t || !f) throw new Error('That follow-up is not in this review any more.');
+        if (!isOpen(f)) throw new Error('An agent has this follow-up already, so it stays as it was asked. Write another once it has replied.');
+        thread = t.id;
+        return f.body === body ? [] : [{ t: 'followup', at, id: f.id, thread: t.id, body }];
+      }
+      if (!input.on) throw new Error('A follow-up is written under a note, or a line of inquiry: say which.');
+      const on = input.on;
+      const t = all.find((x) => sameOn(x.on, on));
+      const last = t?.followups.at(-1);
+      if (last && last.state !== 'answered') throw new Error('A follow-up here waits for its reply already. Change that one, or write the next once the reply is in.');
+      const id = randomUUID().slice(0, 8);
+      // A thread goes on where it is, also when what it hangs from has gone since: it is begun only on a note that is there.
+      if (t) {
+        thread = t.id;
+        return [{ t: 'followup', at, id, thread, body, author }];
+      }
+      thread = randomUUID().slice(0, 8);
+      return [{ t: 'thread', at, id: thread, on, about: aboutOf(inquiries, on) }, { t: 'followup', at, id, thread, body, author }];
+    });
+    return given(replay(events), inquiries).find((x) => x.id === thread)!;
+  }
+
+  /** Takes away a follow-up that no agent has yet. */
+  async removeFollowup(changeSetId: string, id: string): Promise<void> {
+    await this.get(changeSetId).store.changeThreads((before): ThreadEvent[] => {
+      const f = replay(before).flatMap((t) => t.followups).find((x) => x.id === id);
+      if (!f) return [];
+      if (!isOpen(f)) throw new Error('An agent has this follow-up already, so it stays in the thread.');
+      return [{ t: 'followup.remove', at: new Date().toISOString(), id }];
+    });
+  }
+
+  /**
+   * Asks every follow-up not asked yet; or with `ids` those, which may be follow-ups an agent took
+   * and never replied to, asked again. An id that names none, or one with a reply, refuses the call.
+   * Returns the ids asked: none when there was nothing to ask.
+   */
+  async askFollowups(changeSetId: string, ids?: readonly string[]): Promise<string[]> {
+    let asked: string[] = [];
+    await this.get(changeSetId).store.changeThreads((before): ThreadEvent[] => {
+      const all = replay(before).flatMap((t) => t.followups);
+      if (ids) {
+        for (const id of ids) {
+          const f = all.find((x) => x.id === id);
+          if (!f) throw new Error('That follow-up is not in this review any more.');
+          if (f.state === 'answered') throw new Error('That follow-up has its reply: write another to ask more.');
+        }
+        asked = [...new Set(ids)];
+      } else {
+        asked = all.filter((f) => f.state === 'draft').map((f) => f.id);
+      }
+      return asked.length ? [{ t: 'asked', at: new Date().toISOString(), ids: asked }] : [];
+    });
+    return asked;
+  }
+
+  /**
+   * The threads of follow-ups asked and not yet taken by an agent: what is handed to the next agent
+   * that asks. Each thread holds all that was said in it, up to the follow-up asked.
+   */
+  async askedThreads(changeSetId: string): Promise<Thread[]> {
+    return (await this.threads(changeSetId)).filter((t) => t.followups.some((f) => f.state === 'asked'));
+  }
+
+  /** An agent has these follow-ups: they wait for its reply. */
+  async takeFollowups(changeSetId: string, ids: readonly string[], by: string): Promise<void> {
+    if (!ids.length) return;
+    await this.get(changeSetId).store.changeThreads(() => [{ t: 'taken', at: new Date().toISOString(), ids: [...ids], by }]);
+  }
+
+  /**
+   * An agent's replies to follow-ups, in Markdown, by the follow-ups' ids. Each must be one that was
+   * asked and has no reply yet; one that is not refuses the whole call, by name, with the ids that
+   * wait for a reply, and nothing is written. So does a reply with a diagram that cannot be drawn.
+   * Returns the threads replied in.
+   */
+  async replyFollowups(changeSetId: string, replies: ReadonlyArray<{ id: string; body: string }>, author = 'An agent'): Promise<Thread[]> {
+    const set = this.get(changeSetId);
+    const twice = replies.map((r) => r.id).filter((id, i, all) => all.indexOf(id) !== i);
+    if (twice.length) throw new Error(`Replied to more than once: ${[...new Set(twice)].join(', ')}. Give each follow-up one reply. Nothing was written.`);
+    for (const r of replies) {
+      if (!r.body.trim()) throw new Error(`The reply to ${r.id} says nothing. Nothing was written.`);
+      const broken = diagramErrors(r.body, `the reply to ${r.id}`);
+      if (broken) throw new Error(`${broken}\n\nNothing was written.`);
+    }
+    const inquiries = await set.store.inquiries();
+    const at = new Date().toISOString();
+    const events = await set.store.changeThreads((before): ThreadEvent[] => {
+      const all = replay(before).flatMap((t) => t.followups);
+      const wrong = replies.flatMap(({ id }) => {
+        const f = all.find((x) => x.id === id);
+        if (!f) return [`${id} is not a follow-up of this review (the user may have taken it away)`];
+        if (f.state === 'draft') return [`${id} has not been asked yet`];
+        if (f.state === 'answered') return [`${id} has a reply already`];
+        return [];
+      });
+      if (wrong.length) {
+        const waiting = all.filter((f) => f.state === 'asked' || f.state === 'taken').map((f) => f.id);
+        throw new Error(`${wrong.join('; ')}. ${waiting.length ? `The follow-ups that wait for a reply are ${waiting.join(', ')}.` : 'No follow-up waits for a reply.'} Nothing was written.`);
+      }
+      return replies.map((r): ThreadEvent => ({ t: 'reply', at, to: r.id, body: r.body.trim(), author }));
+    });
+    const to = new Set(replies.map((r) => r.id));
+    return given(replay(events), inquiries).filter((t) => t.followups.some((f) => to.has(f.id)));
   }
 
   /**

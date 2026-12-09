@@ -5,6 +5,7 @@
 //   raven.review    what a reviewer did: marks, comments, choices. A log, one event a line.
 //   raven.canvas    where a reviewer is and went: the files open, the panes, the lines of inquiry.
 //   raven.notes     what was written to explain the change: lines of inquiry, each a list of notes.
+//   raven.threads   the reviewer's follow-ups on notes, and an agent's replies. A log, one event a line.
 //   raven.snapshot  a whole review in one document, to hand to somebody: the change, the review, the
 //                   canvas, and what the panes showed. It opens with no repository and no server.
 import { z } from 'zod';
@@ -174,6 +175,85 @@ export const NOTES_FORMAT = 'raven.notes';
 export const NOTES_VERSION = 1;
 export const Notes = z.object({ format: z.literal(NOTES_FORMAT), version: z.literal(NOTES_VERSION), inquiries: z.array(Inquiry) });
 export type Notes = z.infer<typeof Notes>;
+
+// ------------------------------------------------------------------ the threads
+
+export const THREADS_FORMAT = 'raven.threads';
+export const THREADS_VERSION = 1;
+/** The first line of a threads log. */
+export const ThreadsLogHeader = z.object({ format: z.literal(THREADS_FORMAT), version: z.number().int() });
+
+/**
+ * What a thread hangs from: a note (a stop of a line of inquiry), or with no stop the panel a line
+ * of inquiry opens with. By ids, which stay when a line of inquiry is written again and a note keeps
+ * its place.
+ */
+export const ThreadOn = z.object({ inquiry: z.string(), stop: z.string().optional() });
+export type ThreadOn = z.infer<typeof ThreadOn>;
+
+/**
+ * What a thread was begun on, as it read then: kept, so that the thread still reads when the note or
+ * the line of inquiry has been written again or taken away.
+ */
+export const ThreadAbout = z.object({
+  /** The line of inquiry's question. */
+  title: z.string(),
+  /** A note's place: a file, and the lines of it as it stood. */
+  path: z.string().optional(),
+  line: z.number().int().positive().optional(),
+  endLine: z.number().int().positive().optional(),
+  /** A note's words. */
+  note: z.string().optional(),
+  /** The lines a note is about, as they read when it was written. */
+  code: z.string().optional(),
+  /** The summary a line of inquiry opens with, for a thread on its panel. */
+  summary: z.string().optional(),
+  /** Who wrote the note, or began the line of inquiry. */
+  author: z.string().optional(),
+});
+export type ThreadAbout = z.infer<typeof ThreadAbout>;
+
+/**
+ * How a follow-up stands. draft: written, not asked yet. asked: asked, and no agent has it yet.
+ * taken: an agent has it, and has not replied. answered: it has a reply.
+ */
+export const FollowupState = z.enum(['draft', 'asked', 'taken', 'answered']);
+export type FollowupState = z.infer<typeof FollowupState>;
+
+/** A question or a remark the reviewer wrote under a note, for an agent, and the agent's reply to it. */
+export const Followup = z.object({
+  id: z.string(),
+  /** Plain text, with `code` in backticks, as a note is. */
+  body: z.string(),
+  /** When it was written, or last reworded. */
+  at: z.string(),
+  author: z.string().optional(),
+  state: FollowupState,
+  /** When it was last asked. */
+  asked: z.string().optional(),
+  /** When an agent took it, and which. */
+  taken: z.string().optional(),
+  takenBy: z.string().optional(),
+  /** The agent's reply, in Markdown. */
+  reply: z.object({ body: z.string(), at: z.string(), author: z.string() }).optional(),
+});
+export type Followup = z.infer<typeof Followup>;
+
+/**
+ * Follow-ups under one note, or under a line of inquiry's panel, in the order they were written:
+ * the reviewer asks, an agent replies, and so on, one at a time.
+ */
+export const Thread = z.object({
+  id: z.string(),
+  on: ThreadOn,
+  about: ThreadAbout,
+  /** When it was begun. */
+  at: z.string(),
+  /** Said when read, never kept: what it hangs from is no longer in the review. */
+  gone: z.boolean().optional(),
+  followups: z.array(Followup),
+});
+export type Thread = z.infer<typeof Thread>;
 
 // ------------------------------------------------------------------ the focus
 

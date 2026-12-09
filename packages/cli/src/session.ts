@@ -6,10 +6,16 @@
 // comments, or approval with none. The reviewer may answer while a command waits, and the command gets
 // it at once; or while none does (it timed out, or has not asked yet), and the answer waits for the
 // next command that asks. Comments are marked as sent only when a command has them.
+//
+// Follow-ups (decision 0026). The reviewer writes follow-ups under notes and asks them all at once.
+// An agent whose tools take them (raven mcp, which says so when it opens a review or waits) is given
+// them as an answer of their own, or with the review's answer: at once when it waits, else with the
+// result of its next reply, else at its next wait. A command that takes no follow-ups is never given
+// them. A follow-up counts as taken only when an agent has it, as comments count as sent.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handlers, type Handlers, type ReviewEngine } from '@raven/core';
-import { methods, type ChangeSetSummary, type Comment, type FocusFold, type Inquiry, type MethodName, type ShownAs } from '@raven/protocol';
+import { methods, type ChangeSetSummary, type Comment, type FocusFold, type Inquiry, type MethodName, type ShownAs, type Thread } from '@raven/protocol';
 import type { Described, FocusInput, InquiryInput } from './background.ts';
 import { body, HttpError, pageHeaders, pageHtml, pageScript, send } from './front.ts';
 import { shareFile } from './share.ts';
@@ -26,10 +32,17 @@ export interface SessionTarget {
   pullRequest?: number;
 }
 
-/** How a review was answered. */
+/**
+ * How a review was answered; and for whoever takes them, the follow-ups asked with it, or alone:
+ * the threads they are in.
+ */
 export type Answer =
-  | { decision: 'commented'; markdown: string; comments: Comment[] }
-  | { decision: 'approved' };
+  | { decision: 'commented'; markdown: string; comments: Comment[]; followups?: Thread[] }
+  | { decision: 'approved'; followups?: Thread[] }
+  | { decision: 'asked'; followups: Thread[] };
+
+/** The follow-ups asked in these threads, by id. */
+const askedIn = (threads: readonly Thread[]) => threads.flatMap((t) => t.followups.filter((f) => f.state === 'asked').map((f) => f.id));
 
 /** Takes an answer for somebody who is waiting. Resolves true once they have it, false if they have gone. */
 export type Waiter = (answer: Answer) => Promise<boolean>;
@@ -69,14 +82,18 @@ export class ReviewSession {
   private readonly engine: ReviewEngine;
   private readonly table: Handlers;
   private readonly token = randomBytes(24).toString('base64url');
-  /** Whoever waits for the answer, each with the name they gave: "An agent". */
-  private readonly waiters = new Map<Waiter, string | undefined>();
+  /** Whoever waits for the answer, each with the name they gave ("An agent"), and whether they take follow-ups. */
+  private readonly waiters = new Map<Waiter, { who: string | undefined; followups: boolean }>();
   /** An answer the reviewer has given that no command has yet. */
   private ready: 'comments' | 'approval' | undefined;
   private changeSet: string | undefined;
   /** An answer is on its way: a second one, pressed at the same moment, is refused. */
   private answering = false;
   private lastWords: Promise<void> = Promise.resolve();
+  /** An agent that takes follow-ups has asked for this review: its page offers them. */
+  private followups = false;
+  /** What is handed over, one handing at a time: two at once would hand the same follow-ups twice. */
+  private handing: Promise<unknown> = Promise.resolve();
 
   constructor(options: SessionOptions) {
     this.options = options;
@@ -176,6 +193,48 @@ export class ReviewSession {
     return this.engine.orderInquiries(id, ids);
   }
 
+  /** An agent that takes follow-ups has opened this review: from now on its page offers them. */
+  offerFollowups(): void {
+    this.followups = true;
+  }
+
+  /**
+   * An agent's replies to follow-ups it was given. With them goes what was asked since, which the
+   * agent has from then on: it is at work, and would otherwise hear of it only at its next wait.
+   */
+  async reply(replies: ReadonlyArray<{ id: string; body: string }>, by: string): Promise<{ replied: Thread[]; asked: Thread[] }> {
+    await this.opened;
+    this.followups = true;
+    const replied = await this.engine.replyFollowups(await this.anyChangeSet(), replies, by);
+    const asked = await this.inTurn(async () => {
+      const id = await this.anyChangeSet();
+      const threads = await this.engine.askedThreads(id);
+      await this.engine.takeFollowups(id, askedIn(threads), by);
+      return threads;
+    });
+    return { replied, asked };
+  }
+
+  /** A change set of this review the engine has open: any will do for what is kept with the review. */
+  private async anyChangeSet(): Promise<string> {
+    if (this.changeSet) {
+      try {
+        this.engine.summary(this.changeSet);
+        return this.changeSet;
+      } catch {
+        // Replaced since (a rule changed what the review takes in): opened again below.
+      }
+    }
+    return (await this.open(undefined)).id;
+  }
+
+  /** Runs one handing over after the one before it. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.handing.then(work);
+    this.handing = next.catch(() => {});
+    return next;
+  }
+
   /**
    * The change as it stands now. A checkout moves on between one question and the next (comments are
    * dealt with, then the review is asked for again), so whoever asks again is told of the change as
@@ -192,17 +251,19 @@ export class ReviewSession {
 
   /** Who waits, to start a sentence on the page: the first waiter that gave a name, else what the host said. */
   private get who(): string {
-    return [...this.waiters.values()].find((name) => !!name) ?? this.options.who ?? 'A command';
+    return [...this.waiters.values()].find((w) => !!w.who)?.who ?? this.options.who ?? 'A command';
   }
 
   /**
-   * A command starts waiting, under the name it gives ("An agent"). If the reviewer has answered
-   * already, it gets the answer now. Returns how to stop waiting.
+   * A command starts waiting, under the name it gives ("An agent"), taking follow-ups or not. If the
+   * reviewer has answered already, or asked follow-ups it takes, it gets them now. Returns how to
+   * stop waiting.
    */
-  attach(waiter: Waiter, who?: string): () => void {
-    this.waiters.set(waiter, who);
+  attach(waiter: Waiter, who?: string, followups = false): () => void {
+    this.waiters.set(waiter, { who, followups });
     this.lastActive = Date.now();
-    if (this.ready) void this.deliver().catch(() => {});
+    if (followups) this.followups = true;
+    if (this.ready || followups) void this.deliver().catch(() => {});
     return () => void this.waiters.delete(waiter);
   }
 
@@ -212,32 +273,50 @@ export class ReviewSession {
   }
 
   /**
-   * Hands the answer the reviewer gave to whoever is waiting. The answer is what stands at this
-   * moment: the comments not sent yet, or approval when there are none. False when nobody took it.
+   * Hands what the reviewer gave to whoever is waiting: the answer as it stands at this moment (the
+   * comments not sent yet, or approval when there are none), and to whoever takes them, the
+   * follow-ups asked and not yet taken, with the answer or alone. A waiter given nothing waits on.
+   * Says whether the answer was taken, and how many follow-ups were.
    */
-  private async deliver(): Promise<boolean> {
-    if (!this.ready || !this.waiters.size) return false;
-    const read = async () => this.engine.feedback(this.changeSet ?? (await this.open(undefined)).id);
-    // The change set the answer was given on may have been replaced since (a reload): open it again.
-    const { markdown, comments } = await read().catch(async () => this.engine.feedback((await this.open(undefined)).id));
-    let answer: Answer;
-    if (comments.length) answer = { decision: 'commented', markdown, comments };
-    else if (this.ready === 'approval') answer = { decision: 'approved' };
-    else {
+  private deliver(): Promise<{ answer: boolean; followups: number }> {
+    return this.inTurn(() => this.handOver());
+  }
+
+  private async handOver(): Promise<{ answer: boolean; followups: number }> {
+    const none = { answer: false, followups: 0 };
+    if (!this.waiters.size) return none;
+    const takers = [...this.waiters.values()].some((w) => w.followups);
+    const asked = takers ? await this.engine.askedThreads(await this.anyChangeSet()) : [];
+    let answer: Answer | undefined;
+    if (this.ready) {
+      const read = async () => this.engine.feedback(this.changeSet ?? (await this.open(undefined)).id);
+      // The change set the answer was given on may have been replaced since (a reload): open it again.
+      const { markdown, comments } = await read().catch(async () => this.engine.feedback((await this.open(undefined)).id));
+      if (comments.length) answer = { decision: 'commented', markdown, comments };
+      else if (this.ready === 'approval') answer = { decision: 'approved' };
       // The comments were removed after "send" was pressed: there is nothing to hand over.
-      this.ready = undefined;
-      return false;
+      else this.ready = undefined;
     }
+    if (!answer && !asked.length) return none;
     let taken = false;
-    for (const waiter of [...this.waiters.keys()]) {
-      if (await waiter(answer).catch(() => false)) taken = true;
+    let takenBy: string | undefined;
+    for (const [waiter, w] of [...this.waiters]) {
+      const theirs = w.followups && asked.length ? asked : undefined;
+      // Follow-ups alone are for an agent that takes them: anybody else waits on for the answer.
+      if (!answer && !theirs) continue;
+      const offer: Answer = answer ? { ...answer, ...(theirs ? { followups: theirs } : {}) } : { decision: 'asked', followups: theirs! };
+      const got = await waiter(offer).catch(() => false);
       this.waiters.delete(waiter);
+      if (got && answer) taken = true;
+      if (got && theirs) takenBy ??= w.who ?? 'An agent';
     }
-    if (!taken) return false;
+    const ids = takenBy ? askedIn(asked) : [];
+    if (takenBy) await this.engine.takeFollowups(await this.anyChangeSet(), ids, takenBy);
+    if (!taken || !answer) return { answer: false, followups: ids.length };
     if (answer.decision === 'commented') await this.engine.markSent(this.changeSet!, answer.comments.map((c) => c.id), 'command');
     this.ready = undefined;
     if (this.options.answers === 'once') this.closed = true;
-    return true;
+    return { answer: true, followups: ids.length };
   }
 
   private async decide(kind: 'comments' | 'approval', changeSetId: string, res: ServerResponse): Promise<void> {
@@ -253,7 +332,7 @@ export class ReviewSession {
       // Whoever is waiting may close everything the moment they have the answer: the page must have
       // heard that it arrived first. Set before the answer is handed over, not after.
       this.lastWords = new Promise<void>((resolve) => res.once('close', () => resolve()));
-      const delivered = await this.deliver();
+      const delivered = (await this.deliver()).answer;
       send(res, 200, { ...(kind === 'comments' ? { sent: comments.length } : {}), delivered, closed: this.closed });
     } finally {
       this.answering = false;
@@ -289,10 +368,23 @@ export class ReviewSession {
     }
     if (path === '/api/answers') {
       if (!this.options.answers) throw new HttpError(404, 'This review is not answered to anybody.');
-      return send(res, 200, { waiting: this.waiting, who: this.who, ...(this.ready ? { ready: this.ready } : {}), ...(this.options.answers === 'once' ? { closes: true } : {}) });
+      return send(res, 200, {
+        waiting: this.waiting, who: this.who,
+        ...(this.ready ? { ready: this.ready } : {}),
+        ...(this.options.answers === 'once' ? { closes: true } : {}),
+        ...(this.followups ? { followups: true } : {}),
+      });
     }
     if (path === '/api/send') return this.decide('comments', String(input.changeSetId ?? ''), res);
     if (path === '/api/approve') return this.decide('approval', String(input.changeSetId ?? ''), res);
+    if (path === '/api/ask') {
+      // The follow-ups written and not yet asked, or with ids those, asked again: handed at once to an agent that waits.
+      if (!this.followups) throw new HttpError(409, 'No agent that takes follow-ups has this review.');
+      const ids = Array.isArray(input.ids) ? input.ids.map(String) : undefined;
+      const asked = await this.engine.askFollowups(String(input.changeSetId ?? ''), ids);
+      const { followups } = asked.length ? await this.deliver() : { followups: 0 };
+      return send(res, 200, { asked: asked.length, delivered: followups > 0 });
+    }
     if (path === '/api/share') {
       // The review as one file, for the page to save on the reader's machine.
       const t = this.target;

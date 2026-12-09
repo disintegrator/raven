@@ -27,7 +27,7 @@ export const describe = (id: string, env: Record<string, string | undefined>) =>
 
 /** A review's page, as the background process describes it. */
 export type Page = Extract<Event, { event: 'session' }>;
-/** A reviewer's answer: their comments, or approval with none. */
+/** A reviewer's answer: their comments, or approval with none; and follow-ups they asked, with either or alone. */
 export type Answer = Extract<Event, { event: 'answer' }>;
 
 /** Who waits, as the page says it: "An agent is waiting for your answer". */
@@ -68,6 +68,12 @@ export const focusOn = (id: string, focus: FocusInput, env: Record<string, strin
 
 /** Shows an open review in a view, on every page open on it. */
 export const showAs = (id: string, shown: ShownAs, env: Record<string, string | undefined>) => once({ op: 'view', id, shown }, 'shown', env);
+
+/**
+ * An agent's replies to follow-ups in an open review. Says the threads replied in, and the follow-ups
+ * asked meanwhile, which the agent has from then on.
+ */
+export const replyTo = (id: string, replies: Array<{ id: string; body: string }>, env: Record<string, string | undefined>) => once({ op: 'reply', id, replies, who: WHO }, 'replied', env);
 
 export interface Waiting {
   /** How long to wait, in milliseconds. */
@@ -116,7 +122,7 @@ export async function answerOf(id: string, how: Waiting): Promise<{ page?: Page;
           resolve({ ...(page ? { page } : {}), answer: message });
         }
       });
-      say(socket, { op: 'wait', id, who: WHO });
+      say(socket, { op: 'wait', id, who: WHO, followups: true });
     });
   } finally {
     clearTimeout(timer);

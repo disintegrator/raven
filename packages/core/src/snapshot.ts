@@ -73,8 +73,14 @@ export async function makeSnapshot(engine: ReviewEngine, changeSetId: string, ab
   // The lines of inquiry written out for the review, and the place of each stop, so that a reader can walk them.
   const inquiries = await engine.inquiries(changeSetId);
   put('notes.get', {}, { inquiries });
-  /** The Markdown the copy shows: summaries, and the descriptions of pull requests on the canvas. */
-  const markdown: string[] = inquiries.flatMap((q) => (q.summary ? [q.summary] : []));
+  // The follow-ups under the notes, and an agent's replies, for a reader to read: nobody asks more in a copy.
+  const threads = await engine.threads(changeSetId);
+  put('threads.get', {}, { threads });
+  /** The Markdown the copy shows: summaries, replies, and the descriptions of pull requests on the canvas. */
+  const markdown: string[] = [
+    ...inquiries.flatMap((q) => (q.summary ? [q.summary] : [])),
+    ...threads.flatMap((t) => t.followups.flatMap((f) => (f.reply ? [f.reply.body] : []))),
+  ];
   // What an agent folded away, and the view the review opens in: a reader sees what was focused.
   put('focus.get', {}, await engine.focus(changeSetId));
   // Each pane a walk opens, read as the page reads it (decision 0020).

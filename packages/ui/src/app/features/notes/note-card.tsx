@@ -14,6 +14,7 @@ import { Tag } from '../../components/tag.tsx';
 import { useReviewContext } from '../../data/context.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
 import { lane } from '../code/lane.stylex.ts';
+import { Followups } from '../threads/thread.tsx';
 import { useRemoveNote } from './notes.ts';
 import { useWalk } from './walk.tsx';
 
@@ -79,6 +80,7 @@ export function NoteCard({ note, place, style }: NoteCardProps) {
             ) : null}
           </div>
         ) : null}
+        <Followups on={{ inquiry: inquiry.id, stop: stop.id }} about={`the note "${heading}"`} />
       </div>
     </div>
   );

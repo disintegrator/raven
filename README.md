@@ -113,6 +113,7 @@ A harness that reads the usual configuration file:
 |---|---|
 | `open_review` | Opens the review of a checkout and returns the link to its page |
 | `wait_for_review` | Waits for your answer, and returns your comments or your approval |
+| `reply_to_followups` | Replies to the follow-ups you ask under notes, under each one |
 | `describe_review` | Says what an open review holds: its files and the changed declarations |
 | `add_inquiry` | Writes an explanation into the review: an answer, and the places that show it |
 

@@ -56,6 +56,8 @@ Everything is under `packages/ui/src/app`.
   - `header`: what is reviewed, how far the review has come, and its buttons. `outline`: the lines
     of inquiry, the files and units, what the rules skipped. `rules`, `servers`, `comments`: their
     sheets. `answer`, `share`, `bases`: the bars under the header, and what ends a review.
+  - `threads`: follow-ups under notes and under a summary, an agent's replies, the bar that asks
+    them, and the watch that says when a reply arrives (decision 0026).
   - `canvas`: the canvas, kept outside React in `store.ts` and read with `useCanvas`. It is made of
     panels (decision 0018): each tree starts from one, a file's diff or a line of inquiry's panel, and
     its side trips hang from it on lanes. The map, the keys that move about it, and walking a line of
@@ -78,11 +80,11 @@ Everything is under `packages/ui/src/app`.
 - `hotkeys.ts`: every key, named. `lib/`: small things with no better home.
 - What has no need of React or of a page stays outside the app, in `packages/ui/src/model`, with
   its tests in `packages/ui/test`: the outline's order, the canvas's layout, the code's rows and
-  what stands under them, notes, what an agent folded, history, comments and the answer, the
-  language servers.
+  what stands under them, notes, follow-ups, what an agent folded, history, comments and the answer,
+  the language servers.
 
 The app's tests are in `packages/cli/test`, one file for each part (`app`, `header`, `code`,
-`canvas`, `comments`, `history`, `lookups`, `servers`, `notes`, `walk`, `share`, `focus`): a real browser, on
+`canvas`, `comments`, `history`, `lookups`, `servers`, `notes`, `walk`, `share`, `focus`, `threads`): a real browser, on
 the page the real server gives and on a shared file. `ui.test.ts` drives it on a large change when a
 clone of gram is at `/tmp/raven-scratch/gram`.
 

@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stateRoot } from '@raven/core';
 import { compiled, version } from './build-info.ts';
-import type { Comment, FocusFold, Inquiry, ShownAs } from '@raven/protocol';
+import type { Comment, FocusFold, Inquiry, ShownAs, Thread } from '@raven/protocol';
 
 /** A review as an agent needs to know it to write about it: what it compares, its files, and the units of each. */
 export interface Described {
@@ -56,9 +56,16 @@ export type Request =
     wait?: boolean;
     /** Who waits, to start a sentence on the page: "An agent". Left out, a command. */
     who?: string;
+    /** Whoever asks takes follow-ups (an agent's tools do): the page then offers them. */
+    followups?: boolean;
   }
-  /** Waits for the answer of a review that is open already: the one a session message named with this id. */
-  | { op: 'wait'; id: string; who?: string }
+  /**
+   * Waits for the answer of a review that is open already: the one a session message named with this
+   * id. With `followups`, follow-ups the reviewer asks are an answer too, given with any other.
+   */
+  | { op: 'wait'; id: string; who?: string; followups?: boolean }
+  /** An agent's replies to follow-ups it was given, in a review that is open already. */
+  | { op: 'reply'; id: string; replies: Array<{ id: string; body: string }>; who?: string }
   /** Writes a line of inquiry out in a review that is open already, for its reader to walk. */
   | { op: 'inquiry'; id: string; inquiry: InquiryInput }
   /** Takes lines of inquiry out of a review that is open already, or puts them in an order, by id. */
@@ -88,8 +95,13 @@ export interface SessionInfo {
 
 export type Event =
   | ({ event: 'session'; existing: boolean; pullRequest?: number; summary?: { files: number; additions: number; deletions: number; base: string; head: string }; notes: string[] } & SessionInfo)
-  | { event: 'answer'; decision: 'commented'; markdown: string; comments: Comment[] }
-  | { event: 'answer'; decision: 'approved' }
+  // An answer, and the follow-ups asked with it for whoever takes them: the threads they are in, each
+  // up to the follow-up asked. Follow-ups alone are an answer of their own.
+  | { event: 'answer'; decision: 'commented'; markdown: string; comments: Comment[]; followups?: Thread[] }
+  | { event: 'answer'; decision: 'approved'; followups?: Thread[] }
+  | { event: 'answer'; decision: 'asked'; followups: Thread[] }
+  /** Replies written; and the follow-ups asked meanwhile, which whoever replied has now. */
+  | ({ event: 'replied'; replied: Thread[]; asked: Thread[] } & SessionInfo)
   | { event: 'status'; pid: number; port: number; fingerprint: string; startedAt: string; sessions: SessionInfo[]; published?: string; unpublished?: string }
   | ({ event: 'inquiry'; inquiry: Inquiry } & SessionInfo)
   | ({ event: 'inquiries'; inquiries: Inquiry[] } & SessionInfo)

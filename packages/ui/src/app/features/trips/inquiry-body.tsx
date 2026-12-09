@@ -13,6 +13,8 @@ import { color, font } from '../../theme/tokens.stylex.ts';
 import { Prose } from '../notes/note-card.tsx';
 import { useInquiries, useRemoveNote } from '../notes/notes.ts';
 import { useWalk } from '../notes/walk.tsx';
+import { Followups, GoneThread } from '../threads/thread.tsx';
+import { useGoneThreads } from '../threads/threads.ts';
 import { Notice } from './notice.tsx';
 
 type Opening = Extract<PaneTarget, { kind: 'inquiry' }>;
@@ -23,6 +25,7 @@ export function InquiryBody({ target }: { target: Opening }) {
   const inquiry = useInquiries().find((q) => q.id === target.id);
   const walk = useWalk();
   const remove = useRemoveNote();
+  const gone = useGoneThreads(target.id);
   if (!inquiry) return <Notice>{`"${target.title}" is no longer in this review.`}</Notice>;
   const first = inquiry.stops[0];
   return (
@@ -33,6 +36,14 @@ export function InquiryBody({ target }: { target: Opening }) {
         <div data-summary="">
           <Markdown source={inquiry.summary} />
         </div>
+      ) : null}
+      <Followups on={{ inquiry: inquiry.id }} about={`the summary of "${inquiry.title}"`} style={styles.followups} />
+      {gone.length ? (
+        <section aria-label="Follow-ups on notes no longer here" {...stylex.props(styles.goneList)}>
+          {gone.map((t) => (
+            <GoneThread key={t.id} thread={t} />
+          ))}
+        </section>
       ) : null}
       <section aria-label="Its stops">
         <div {...stylex.props(styles.group)}>
@@ -109,4 +120,6 @@ const styles = stylex.create({
   stale: { color: color.warn },
   gist: { marginBlockStart: 2, color: color.textMuted, fontFamily: font.ui, fontSize: 12.5, lineHeight: 1.45 },
   foot: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', rowGap: 8, columnGap: 14, marginBlockStart: 4 },
+  followups: { marginBlockStart: 0 },
+  goneList: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
 });

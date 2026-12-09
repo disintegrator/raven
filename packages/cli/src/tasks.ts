@@ -62,8 +62,13 @@ export interface TaskOptions {
 }
 
 export interface WaitTasks {
-  /** Starts a wait on an open review. Throws when the review is not open: then there is no task. */
-  start(review: string, timeoutMs?: number): Promise<TaskState>;
+  /**
+   * Starts a wait on an open review. Throws when the review is not open: then there is no task.
+   * `shape` makes what it ends with the result of the tool that started it, when that is not the wait.
+   */
+  start(review: string, timeoutMs?: number, shape?: (result: ToolResult) => ToolResult): Promise<TaskState>;
+  /** Does a wait of this host's run on this review now: one that has not ended. */
+  running(review: string): boolean;
   /** How a task stands now. An answer that has come is handed over here. Undefined for a task nobody knows. */
   get(taskId: string): Promise<TaskState | undefined>;
   /** How a task of this process stood when it was last asked about: nothing is handed over, and nothing taken up again. */
@@ -104,6 +109,8 @@ interface Task {
   /** An answer is kept for this task in the background process: asked for again when the host next asks. */
   kept: boolean;
   deadline?: NodeJS.Timeout;
+  /** Makes what the wait ends with the result of the tool that started it. */
+  shape?: (result: ToolResult) => ToolResult;
 }
 
 export function waitTasks(options: TaskOptions): WaitTasks {
@@ -141,7 +148,7 @@ export function waitTasks(options: TaskOptions): WaitTasks {
   const finish = (task: Task, result: ToolResult) => {
     release(task);
     task.status = 'completed';
-    task.result = result;
+    task.result = task.shape && !result.isError ? task.shape(result) : result;
     touch(task, result.isError ? 'The wait could not go on.' : 'The wait is over.');
   };
 
@@ -194,7 +201,7 @@ export function waitTasks(options: TaskOptions): WaitTasks {
           task.held = { answer: message, socket, timer };
         }
       });
-      say(socket, { op: 'wait', id: task.review, who: WHO });
+      say(socket, { op: 'wait', id: task.review, who: WHO, followups: true });
     });
   };
 
@@ -224,8 +231,9 @@ export function waitTasks(options: TaskOptions): WaitTasks {
   };
 
   return {
-    async start(review, timeoutMs) {
+    async start(review, timeoutMs, shape) {
       const task = make(`${review}.${randomBytes(9).toString('base64url')}`, review);
+      if (shape) task.shape = shape;
       await listen(task);
       if (!keep(task)) throw new Error('The host has gone: nothing waits for it any more.');
       if (timeoutMs !== undefined) {
@@ -263,6 +271,10 @@ export function waitTasks(options: TaskOptions): WaitTasks {
         }
       }
       return state(task);
+    },
+
+    running(review) {
+      return [...tasks.values()].some((t) => t.review === review && t.status === 'working');
     },
 
     peek(taskId) {
