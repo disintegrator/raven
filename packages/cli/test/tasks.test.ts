@@ -50,7 +50,7 @@ test('a wait that runs as a task is answered when the host next asks, and only t
   assert.deepEqual([task.status, task.statusMessage, task.ttlMs, task.pollIntervalMs, task.result], ['working', `Waiting for the review of "Count twice" to be answered at ${link}`, null, 50, undefined]);
   assert.ok(!Number.isNaN(Date.parse(task.createdAt)) && task.lastUpdatedAt >= task.createdAt);
   // The page says who waits, for as long as the task does.
-  assert.deepEqual(await state(at), { waiting: true, who: 'An agent' });
+  assert.deepEqual(await state(at), { waiting: true, who: 'An agent', followups: true });
   assert.equal((await store.get(task.taskId))!.status, 'working');
 
   // The reviewer sends. The answer is with the task, held for the host; the page is not told "sent" yet.
@@ -88,7 +88,7 @@ test('an answer the host does not come for in time is kept, and is the task\'s w
   // Nobody asks how the task stands. The reviewer's send finds no taker in time, and the answer is kept.
   const change = await write(at, 'Kept until the host asks.');
   assert.equal((await call(at, '/api/send', { changeSetId: change })).json.delivered, false);
-  assert.deepEqual([await state(at), await sent(at, change)], [{ waiting: false, who: 'A command', ready: 'comments' }, [false]]);
+  assert.deepEqual([await state(at), await sent(at, change)], [{ waiting: false, who: 'A command', ready: 'comments', followups: true }, [false]]);
   // The host asks at last. The task asks for what was kept, and hands it over as it does any answer:
   // at a question of the host's, and not sent before.
   assert.equal((await store.get(task.taskId))!.status, 'working');

@@ -167,8 +167,11 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
         say(socket, { event: 'stopping' });
         return void shutdown('asked to stop');
       }
-      /** Starts waiting for a review's answer on this connection: the answer is sent when it is given, and kept unless the command says it has it. */
-      const waitOn = (entry: Entry, who: string | undefined) => {
+      /**
+       * Starts waiting for a review's answer on this connection: the answer is sent when it is given,
+       * and kept unless the command says it has it. So are follow-ups, for a command that takes them.
+       */
+      const waitOn = (entry: Entry, who: string | undefined, followups: boolean) => {
         detach = entry.session.attach((answer) => new Promise<boolean>((resolve) => {
           if (socket.destroyed) return resolve(false);
           const timer = setTimeout(() => resolve(false), ACK_MS);
@@ -177,7 +180,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
             resolve(got);
           };
           say(socket, { event: 'answer', ...answer });
-        }), who);
+        }), who, followups);
       };
       /** What the change holds, for the command to say: read again when the review was open already. */
       const summaryOf = async (entry: Entry, existing: boolean) => {
@@ -192,7 +195,7 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
         return void (async () => {
           const about = await summaryOf(entry, true);
           if (socket.destroyed) return;
-          waitOn(entry, message.who);
+          waitOn(entry, message.who, message.followups === true);
           say(socket, { event: 'session', ...info(entry), existing: true, ...(entry.session.target.pullRequest ? { pullRequest: entry.session.target.pullRequest } : {}), ...about, notes: [] });
         })();
       }
@@ -232,6 +235,15 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           (err: unknown) => say(socket, { event: 'error', message: err instanceof Error ? err.message : String(err) }),
         );
       }
+      if (message.op === 'reply') {
+        const entry = byId.get(message.id);
+        if (!entry) return say(socket, { event: 'error', message: 'That review is not open any more: the background process has ended or closed it since. Ask for it again.' });
+        entry.session.lastActive = Date.now();
+        return void entry.session.reply(message.replies, message.who ?? 'An agent').then(
+          ({ replied, asked }) => say(socket, { event: 'replied', replied, asked, ...info(entry) }),
+          (err: unknown) => say(socket, { event: 'error', message: err instanceof Error ? err.message : String(err) }),
+        );
+      }
       if (message.op !== 'review') return say(socket, { event: 'error', message: 'That is not something the background process does.' });
       void (async () => {
         const repo = await openRepo(message.dir);
@@ -264,9 +276,10 @@ export async function runDaemon(options: DaemonOptions = {}): Promise<'ended' | 
           ...((message.tailscale ?? settings.web.tailscale) && unpublished ? [unpublished] : []),
         ];
         if (socket.destroyed) return;
+        if (message.followups) entry.session.offerFollowups();
         // Waiting starts before the command is told where the page is: an answer given the moment the
         // link is opened still finds it. A command that only asks where the page is does not wait.
-        if (message.wait !== false) waitOn(entry, message.who);
+        if (message.wait !== false) waitOn(entry, message.who, message.followups === true);
         say(socket, {
           event: 'session', ...info(entry), existing,
           ...(entry.session.target.pullRequest ? { pullRequest: entry.session.target.pullRequest } : {}),

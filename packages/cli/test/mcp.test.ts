@@ -15,7 +15,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { GONE } from '../src/ask.ts';
 import { createServer, DEFAULT_WAIT_SECONDS, type ReviewLink } from '../src/mcp.ts';
 import { TASKS_EXTENSION } from '../src/tasks.ts';
-import { call, raven, repository, stopWorlds, until, world, type World } from './world.ts';
+import type { Thread } from '@raven/protocol';
+import { call, raven, repository, review, stopWorlds, until, world, type World } from './world.ts';
 
 const BIN = fileURLToPath(new URL('../src/bin.ts', import.meta.url));
 /** The skill as it is kept in the repository, where `npx skills add` finds it. */
@@ -62,7 +63,8 @@ async function host(w: World, cwd: string, tickMs = 15_000, modern = false, show
   return client;
 }
 interface Opened { review_id: string; link: string; local_url: string; tailnet_url?: string; title: string; base?: string; head?: string; files?: number; additions?: number; deletions?: number; already_open: boolean; browser_opened: boolean; notes: string[]; next: string }
-interface Answered { decision: 'commented' | 'approved' | 'none'; message: string; comments: Array<Record<string, unknown>>; link?: string }
+interface Followup { followup_id: string; asks: string; author?: string; inquiry: string; path?: string; line?: number; end_line?: number; note?: string; note_author?: string; code?: string; summary?: string; gone?: boolean; earlier: Array<{ asked: string; reply?: string }> }
+interface Answered { decision: 'commented' | 'approved' | 'asked' | 'none'; message: string; comments: Array<Record<string, unknown>>; followups?: Followup[]; link?: string; next?: string }
 const textOf = (result: { content: Array<{ type: string; text?: string }> }) => result.content.map((c) => c.text ?? '').join('\n');
 /** Where a page is, taken from its link: what the calls a page makes need. */
 const pageAt = (link: string) => {
@@ -97,7 +99,7 @@ test('the server says what it is for, and offers two tools that say how they go 
   assert.match(client.getInstructions() ?? '', /\n2\. Call wait_for_review .* call it again\. On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again\.\n/);
 
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'remove_inquiry', 'order_inquiries', 'check_diagram', 'focus_review', 'configure_review']);
+  assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'reply_to_followups', 'describe_review', 'add_inquiry', 'remove_inquiry', 'order_inquiries', 'check_diagram', 'focus_review', 'configure_review']);
   const [opens, waits] = tools as [typeof tools[number], typeof tools[number]];
   assert.match(opens.description ?? '', /^Opens the review of a checkout for the user and returns the link to its page\..*Write the link in your reply to the user \(they see your reply, not tool results\), then call wait_for_review with the review_id.*Do not open the link or answer the review yourself\./s);
   assert.deepEqual(Object.keys((opens.inputSchema as { properties: object }).properties), ['directory', 'base', 'head', 'title']);
@@ -177,8 +179,9 @@ test('open_review gives the page of a checkout, and the same page when asked aga
     'It is an address on the machine raven runs on.',
     `Do not open the link or answer the review yourself. Then call wait_for_review with review_id "${opened.review_id}" to wait for their answer.`,
   ].join('\n'));
-  // The page is there, and nobody is said to wait on it: asking where a page is is not waiting.
-  assert.deepEqual(await state(at), { waiting: false, who: 'A command' });
+  // The page is there, and nobody is said to wait on it: asking where a page is is not waiting. An
+  // agent that takes follow-ups has it, so the page offers them.
+  assert.deepEqual(await state(at), { waiting: false, who: 'A command', followups: true });
 
   const again = await open(client, { directory: repo.dir, base: 'base' });
   assert.deepEqual([again.opened.review_id, again.opened.link, again.opened.already_open], [opened.review_id, opened.link, true]);
@@ -223,7 +226,7 @@ test('wait_for_review returns the answer: that nobody has answered yet, the comm
   // While a call waits, the page says who does. The comments sent then are the call's result.
   const waiting = wait(client, opened.review_id, 30);
   assert.ok(await until(async () => (await state(at)).waiting === true));
-  assert.deepEqual(await state(at), { waiting: true, who: 'An agent' });
+  assert.deepEqual(await state(at), { waiting: true, who: 'An agent', followups: true });
   const id = await write(at, 'Why two calls?');
   assert.deepEqual((await call(at, '/api/send', { changeSetId: id })).json, { sent: 1, delivered: true, closed: false });
   const { result, answered } = await waiting;
@@ -236,7 +239,7 @@ test('wait_for_review returns the answer: that nobody has answered yet, the comm
   // The agent has them: they count as sent, and nobody waits.
   const review = (await call(at, '/api/rpc/review.get', { changeSetId: id })).json as { comments: Array<{ sent: boolean }> };
   assert.deepEqual(review.comments.map((c) => c.sent), [true]);
-  assert.deepEqual(await state(at), { waiting: false, who: 'A command' });
+  assert.deepEqual(await state(at), { waiting: false, who: 'A command', followups: true });
 
   // Approval given while nobody waits is kept, and is the next call's result at once, even one that will not wait.
   assert.equal((await call(at, '/api/approve', { changeSetId: id })).json.delivered, false);
@@ -349,7 +352,7 @@ for (const [era, revision] of [['a host of the 2025 revisions', undefined], ['a 
     if (revision) assert.equal(client.getNegotiatedProtocolVersion(), revision);
     else assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'describe_review', 'add_inquiry', 'remove_inquiry', 'order_inquiries', 'check_diagram', 'focus_review', 'configure_review']);
+    assert.deepEqual(tools.map((t) => t.name), ['open_review', 'wait_for_review', 'reply_to_followups', 'describe_review', 'add_inquiry', 'remove_inquiry', 'order_inquiries', 'check_diagram', 'focus_review', 'configure_review']);
     // The skill comes over the same wire.
     const offered = new SkillsClient(client);
     assert.equal((await offered.read((await offered.list()).skills[0]!)).text, skillInRepo());
@@ -443,7 +446,7 @@ test('to a host that takes tasks the wait is a task: answered at once, asked abo
   );
   assert.match(taskId, new RegExp(`^${opened.review_id}\\.[\\w-]{12}$`));
   assert.ok(!Number.isNaN(Date.parse(String(started.createdAt))) && !Number.isNaN(Date.parse(String(started.lastUpdatedAt))));
-  assert.deepEqual(await state(at), { waiting: true, who: 'An agent' });
+  assert.deepEqual(await state(at), { waiting: true, who: 'An agent', followups: true });
   // The host asks how it stands: still waiting.
   const waitingStill = (await raw('tasks/get', { taskId })).result!;
   assert.deepEqual([waitingStill.resultType, waitingStill.taskId, waitingStill.status, waitingStill.result], ['complete', taskId, 'working', undefined]);
@@ -517,7 +520,7 @@ test('add_inquiry writes an explanation into an open review, checked against the
   const add = (args: Record<string, unknown>) => client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, ...args } });
 
   const tool = (await client.listTools()).tools.find((t) => t.name === 'add_inquiry')!;
-  assert.match(tool.description ?? '', /^Writes an explanation into a review that open_review opened.*This explains; it is not a review comment and asks nothing of the user\. Do not wait for an answer to it\.$/s);
+  assert.match(tool.description ?? '', /^Writes an explanation into a review that open_review opened.*This explains; it is not a review comment and asks nothing of the user\. Do not wait for an answer to it\. The user may ask follow-ups under its notes and its summary: they come through wait_for_review\. On a host that runs tools as tasks, the call is that wait: .* do not call wait_for_review besides\.$/s);
   assert.match(client.getInstructions() ?? '', /\nTo explain a change to the user .* call open_review, then describe_review .* and call add_inquiry/);
 
   // What the review holds, to write about: its files, and the changed declarations with their lines.
@@ -539,7 +542,7 @@ test('add_inquiry writes an explanation into an open review, checked against the
   assert.ok(!first.isError, textOf(first));
   const said = first.structuredContent as { inquiry_id: string; title: string; stops: number; link: string; message: string };
   assert.deepEqual([said.title, said.stops, said.link], ['How Two counts', 3, opened.link]);
-  assert.match(said.message, /^"How Two counts" is in the review of "feature" as a line of inquiry with 3 stops\. Tell the user it is there to walk, .* there is no answer to wait for\.$/);
+  assert.match(said.message, /^"How Two counts" is in the review of "feature" as a line of inquiry with 3 stops\. Tell the user it is there to walk, .* there is no answer to wait for\. They may ask follow-ups under its notes, though: when they say they have, call wait_for_review, which brings them\.$/);
   const [q] = await kept();
   assert.deepEqual([q!.id, q!.title, q!.summary, q!.author, q!.numbered], [said.inquiry_id, 'How Two counts', 'It calls `One` twice.', 'An agent', undefined]);
   assert.deepEqual(q!.stops.map((s) => [s.path, s.line, s.endLine, s.body, s.quote, s.stale]), [
@@ -548,7 +551,7 @@ test('add_inquiry writes an explanation into an open review, checked against the
     ['go.mod', 1, undefined, 'The module it belongs to.', 'module example.test/app', undefined],
   ]);
   // Nobody waits, and nothing is to be answered: an explanation is no comment.
-  assert.deepEqual([await state(at), ((await call(at, '/api/rpc/review.get', { changeSetId: change })).json as { comments: unknown[] }).comments], [{ waiting: false, who: 'A command' }, []]);
+  assert.deepEqual([await state(at), ((await call(at, '/api/rpc/review.get', { changeSetId: change })).json as { comments: unknown[] }).comments], [{ waiting: false, who: 'A command', followups: true }, []]);
 
   // Written again under the same title, it is replaced, and keeps its name; another title is another one.
   // Written as steps, each note shows its number.
@@ -656,6 +659,195 @@ test('remove_inquiry takes lines of inquiry out by id, and order_inquiries sets 
   assert.deepEqual(['remove_inquiry', 'order_inquiries'].map((n) => tools.find((t) => t.name === n)!.annotations?.destructiveHint), [true, false]);
   const gone = await client.callTool({ name: 'remove_inquiry', arguments: { review_id: 'never-opened', inquiry_ids: ['x'] } });
   assert.deepEqual([gone.isError, textOf(gone)], [true, GONE]);
+});
+
+/** A review with a line of inquiry of two stops in it, written by an agent: what follow-ups are asked under. */
+async function inquired(w: World) {
+  const repo = repository();
+  const client = await host(w, repo.dir);
+  const { opened } = await open(client, { base: 'base', title: 'Count twice' });
+  const at = pageAt(opened.link);
+  const change = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  const added = await client.callTool({ name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'How Two counts', summary: 'It calls `One` twice.', stops: [
+    { path: 'a.go', line: 5, note: '`Two` adds `One` to itself.' },
+    { path: 'go.mod', note: 'The module.' },
+  ] } });
+  const inquiry = (added.structuredContent as { inquiry_id: string }).inquiry_id;
+  const stops = ((await call(at, '/api/rpc/notes.get', { changeSetId: change })).json as { inquiries: Array<{ stops: Array<{ id: string }> }> }).inquiries[0]!.stops.map((s) => s.id);
+  const threads = async () => ((await call(at, '/api/rpc/threads.get', { changeSetId: change })).json as { threads: Thread[] }).threads;
+  /** Writes a follow-up as the reviewer does, and gives its id. */
+  const followup = async (on: { inquiry: string; stop?: string }, body: string) => ((await call(at, '/api/rpc/threads.write', { changeSetId: change, on, body })).json as unknown as Thread).followups.at(-1)!.id;
+  /** Asks what is written, as the page's Ask does; or with ids those, asked again. */
+  const ask = async (ids?: string[]) => (await call(at, '/api/ask', { changeSetId: change, ...(ids ? { ids } : {}) })).json;
+  const followupOf = async (id: string) => (await threads()).flatMap((t) => t.followups).find((f) => f.id === id)!;
+  return { repo, client, opened, at, change, inquiry, stops, threads, followup, ask, followupOf };
+}
+const AFTER = 'Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under the note. Answer what is asked; change code only when a follow-up asks for a change, and then say in the reply what you changed. Then call wait_for_review again: more follow-ups, and the review\'s answer, come that way.';
+
+test('follow-ups the user asks under notes reach the agent through wait_for_review, and reply_to_followups puts its replies under them', async () => {
+  const w = await world('', false);
+  const { client, opened, at, inquiry, stops, followup, ask, followupOf } = await inquired(w);
+  const reply = (replies: Array<{ followup_id: string; reply: string }>) => client.callTool({ name: 'reply_to_followups', arguments: { review_id: opened.review_id, replies } });
+
+  const tools = (await client.listTools()).tools;
+  const replies = tools.find((t) => t.name === 'reply_to_followups')!;
+  assert.match(replies.description ?? '', /^Replies to follow-ups that wait_for_review gave: .* Then call wait_for_review again\. On a host that runs tools as tasks, with nothing more to reply to, the call is that wait: .* Do not call wait_for_review besides\.$/s);
+  assert.deepEqual(replies.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+  assert.match(tools.find((t) => t.name === 'wait_for_review')!.description ?? '', /It also returns follow-ups: .* \(decision "asked"\)\. Reply to each with reply_to_followups, then call this again\.$/);
+  assert.match(client.getInstructions() ?? '', /\nThe user may write follow-ups under notes and summaries, and ask them\. .* Reply to each with reply_to_followups, then call wait_for_review again\..* On a host that runs tools as tasks, add_inquiry and reply_to_followups come back as a wait of their own, which ends with what the user does next: do not call wait_for_review after them\.\n/);
+
+  // A follow-up is a draft until the reviewer asks it: nothing reaches the agent.
+  const first = await followup({ inquiry, stop: stops[0] }, 'Why not multiply?');
+  assert.equal((await wait(client, opened.review_id, 0)).answered.decision, 'none');
+  // Asked while nobody waits, it is kept, and the next wait has it at once: the note, its code, and what is asked.
+  assert.deepEqual(await ask(), { asked: 1, delivered: false });
+  const { result, answered } = await wait(client, opened.review_id, 0);
+  assert.equal(answered.decision, 'asked');
+  assert.deepEqual(answered.followups, [{
+    followup_id: first, asks: 'Why not multiply?', author: 'The reviewer', inquiry: 'How Two counts', path: 'a.go', line: 5,
+    note: '`Two` adds `One` to itself.', note_author: 'An agent', code: 'func Two() int { return One() + One() }', earlier: [],
+  }]);
+  assert.deepEqual([answered.comments, answered.link, answered.next], [[], opened.link, AFTER]);
+  assert.equal(answered.message, [
+    'A follow-up the user asked in the review:',
+    `### Follow-up ${first}: on the note on a.go:5, in "How Two counts"`,
+    'The note (by An agent):', '> `Two` adds `One` to itself.',
+    'The code it is about:', '```\nfunc Two() int { return One() + One() }\n```',
+    'The reviewer asks:', '> Why not multiply?',
+    AFTER,
+  ].join('\n\n'));
+  assert.equal(textOf(result), answered.message);
+  // The agent has it: it waits for the reply, and stays as it was asked. (It is marked taken once the
+  // agent's side has said it has it, as comments are marked sent: a moment after the call returns.)
+  assert.ok(await until(async () => (await followupOf(first)).state === 'taken'));
+  assert.equal((await followupOf(first)).takenBy, 'An agent');
+  assert.equal((await wait(client, opened.review_id, 0)).answered.decision, 'none', 'given once');
+  const reworded = await call(at, '/api/rpc/threads.write', { changeSetId: (await call(at, '/api/open', { scope: 'all' })).json.id, id: first, body: 'Changed my mind.' });
+  assert.deepEqual([reworded.status, reworded.json.error], [500, 'An agent has this follow-up already, so it stays as it was asked. Write another once it has replied.']);
+
+  // The reply, in Markdown, goes under it.
+  const replied = await reply([{ followup_id: first, reply: 'Adding reads as **twice**.' }]);
+  assert.ok(!replied.isError, textOf(replied));
+  const next = 'Call wait_for_review again: more follow-ups, and the review\'s answer, come that way.';
+  assert.deepEqual(replied.structuredContent, { replied: 1, followups: [], link: opened.link, next, message: `Your reply is under its follow-up in the review of "Count twice": pages open on it show it within seconds.\n\n${next}` });
+  assert.deepEqual([(await followupOf(first)).state, (await followupOf(first)).reply?.body, (await followupOf(first)).reply?.author], ['answered', 'Adding reads as **twice**.', 'An agent']);
+  // Replied to already, never asked, or not there: the whole call is refused, by id, and nothing is written.
+  const twice = await reply([{ followup_id: first, reply: 'Again.' }]);
+  assert.deepEqual([twice.isError, textOf(twice)], [true, `${first} has a reply already. No follow-up waits for a reply. Nothing was written.`]);
+  const draft = await followup({ inquiry, stop: stops[1] }, 'Which Go?');
+  const wrong = await reply([{ followup_id: draft, reply: 'x' }, { followup_id: 'nope', reply: 'x' }]);
+  assert.deepEqual([wrong.isError, textOf(wrong)], [true, `${draft} has not been asked yet; nope is not a follow-up of this review (the user may have taken it away). No follow-up waits for a reply. Nothing was written.`]);
+  await call(at, '/api/rpc/threads.remove', { changeSetId: (await call(at, '/api/open', { scope: 'all' })).json.id, id: draft });
+
+  // While the agent waits, a follow-up asked is its answer at once, with what was said under the note before.
+  const waiting = wait(client, opened.review_id, 30);
+  assert.ok(await until(async () => (await state(at)).waiting === true));
+  const second = await followup({ inquiry, stop: stops[0] }, 'And for three?');
+  assert.deepEqual(await ask(), { asked: 1, delivered: true });
+  const got = (await waiting).answered;
+  assert.deepEqual([got.decision, got.followups?.map((f) => [f.followup_id, f.asks, f.earlier])], ['asked', [[second, 'And for three?', [{ asked: 'Why not multiply?', reply: 'Adding reads as **twice**.' }]]]]);
+  assert.match(got.message, /\n\nAsked before:\n\n> Why not multiply\?\n\nReplied:\n\n> Adding reads as \*\*twice\*\*\.\n\nThe reviewer asks:\n\n> And for three\?\n\n/);
+
+  // Asked while the agent works, follow-ups come with its next reply's result, and are its own from then on.
+  const third = await followup({ inquiry }, 'Is `One` ever not 1?');
+  assert.deepEqual(await ask(), { asked: 1, delivered: false });
+  const meanwhile = await reply([{ followup_id: second, reply: 'Then `One() * 3`.' }]);
+  const said = meanwhile.structuredContent as { replied: number; followups: Followup[]; next: string; message: string };
+  assert.deepEqual(said.followups, [{ followup_id: third, asks: 'Is `One` ever not 1?', author: 'The reviewer', inquiry: 'How Two counts', note_author: 'An agent', summary: 'It calls `One` twice.', earlier: [] }]);
+  assert.equal(said.next, AFTER);
+  assert.match(said.message, /^Your reply is under its follow-up .*\n\nThe user asked a follow-up meanwhile, yours now:\n\n### Follow-up \w+: on its summary, in "How Two counts"\n\nThe summary \(by An agent\):\n\n> It calls `One` twice\.\n\n/);
+  assert.equal((await followupOf(third)).state, 'taken');
+
+  // One an agent took and never answered can be asked again: the next wait has it again.
+  assert.deepEqual(await ask([third]), { asked: 1, delivered: false });
+  assert.deepEqual((await wait(client, opened.review_id, 0)).answered.followups?.map((f) => f.followup_id), [third]);
+  // A reply with a diagram that cannot be drawn is refused, and nothing is written.
+  const broken = await reply([{ followup_id: third, reply: '```mermaid\ngraph TD\n  A-->\n```' }]);
+  assert.equal(broken.isError, true);
+  assert.match(textOf(broken), /^Diagram 1 of the reply to \w+ could not be drawn: Parse error on line 2:[\s\S]*\n\nNothing was written\.$/);
+  assert.ok(await until(async () => (await followupOf(third)).state === 'taken'));
+  assert.equal((await reply([{ followup_id: third, reply: 'Never.' }])).isError, undefined);
+
+  // Follow-ups go with the review's answer: comments sent while one was asked come with it.
+  const fourth = await followup({ inquiry, stop: stops[1] }, 'Which Go version?');
+  await ask();
+  const id = await write(at, 'Why two calls?');
+  assert.deepEqual((await call(at, '/api/send', { changeSetId: id })).json, { sent: 1, delivered: false, closed: false });
+  const both = (await wait(client, opened.review_id, 0)).answered;
+  assert.deepEqual([both.decision, both.comments.length, both.followups?.map((f) => [f.followup_id, f.path, f.line, f.note])], ['commented', 1, [[fourth, 'go.mod', undefined, 'The module.']]]);
+  assert.match(both.message, /^Review comments on the working tree .*\n\nA follow-up the user asked in the review:\n\n### Follow-up \w+: on the note on go\.mod, in "How Two counts"\n\n/s);
+
+  // A review that is not open, and a call without what it needs, are said as the tool's result.
+  const gone = await client.callTool({ name: 'reply_to_followups', arguments: { review_id: 'never-opened', replies: [{ followup_id: fourth, reply: 'x' }] } });
+  assert.deepEqual([gone.isError, textOf(gone)], [true, GONE]);
+  const empty = await client.callTool({ name: 'reply_to_followups', arguments: { review_id: opened.review_id, replies: [] } });
+  assert.equal(empty.isError, true);
+});
+
+test('a command that waits on the review is never given follow-ups: they wait for an agent', async () => {
+  const w = await world('', false);
+  const { client, opened, at, repo, inquiry, stops, followup, ask, followupOf } = await inquired(w);
+  const first = await followup({ inquiry, stop: stops[0] }, 'Why not multiply?');
+  // raven review, on the same checkout: the same page, and a command waits on it.
+  const command = review(w, repo);
+  await command.link;
+  assert.deepEqual(await state(at), { waiting: true, who: 'A command', followups: true });
+  assert.deepEqual(await ask(), { asked: 1, delivered: false });
+  assert.equal((await followupOf(first)).state, 'asked');
+  // The command waits on for the review's answer, and has it.
+  assert.equal((await call(at, '/api/approve', { changeSetId: (await call(at, '/api/open', { scope: 'all' })).json.id })).json.delivered, true);
+  const done = await command.done;
+  assert.equal(done.code, 0, done.err);
+  assert.doesNotMatch(`${done.out}${done.err}`, /multiply/);
+  // The agent has the follow-up when it next waits.
+  const { answered } = await wait(client, opened.review_id, 0);
+  assert.deepEqual([answered.decision, answered.followups?.map((f) => f.followup_id)], ['asked', [first]]);
+});
+
+test('to a host that takes tasks, add_inquiry and reply_to_followups are the wait: each a task, ended by the next follow-up', async () => {
+  const w = await world('', false);
+  const repo = repository();
+  const { client, raw } = await taskHost(w, repo.dir);
+  const { opened } = await open(client, { base: 'base' });
+  const at = pageAt(opened.link);
+  const change = String((await call(at, '/api/open', { scope: 'all' })).json.id);
+  const ended = async (taskId: string) => {
+    let done: Record<string, unknown> = {};
+    assert.ok(await until(async () => (done = (await raw('tasks/get', { taskId })).result!).status === 'completed'));
+    return (done.result as { structuredContent: Answered & Record<string, unknown> }).structuredContent;
+  };
+  const ask = async (on: Record<string, string>, body: string) => {
+    const id = ((await call(at, '/api/rpc/threads.write', { changeSetId: change, on, body })).json as unknown as Thread).followups.at(-1)!.id;
+    return { id, asking: call(at, '/api/ask', { changeSetId: change }) };
+  };
+
+  // The line of inquiry is written, and the call comes back as a task: the wait, which no agent has to remember to start.
+  const added = (await raw('tools/call', { name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'How Two counts', summary: 'Twice.', stops: [{ path: 'a.go', line: 5, note: 'Here.' }] } })).result!;
+  assert.equal(added.resultType, 'task');
+  const inquiry = (await call(at, '/api/rpc/notes.get', { changeSetId: change })).json.inquiries as Array<{ id: string; stops: Array<{ id: string }> }>;
+  // A wait asked for besides starts no second one: two would each be given the same follow-ups.
+  const besides = (await raw('tools/call', { name: 'wait_for_review', arguments: { review_id: opened.review_id } })).result!;
+  assert.deepEqual([besides.resultType, (besides.structuredContent as Answered).decision], ['complete', 'none']);
+  assert.match((besides.structuredContent as Answered).message, /^A wait of yours runs on this review already, as a task/);
+  // So is a second line of inquiry: told the wait runs.
+  const another = (await raw('tools/call', { name: 'add_inquiry', arguments: { review_id: opened.review_id, title: 'Where One is', summary: 'Here.', stops: [{ path: 'a.go', line: 3, note: 'One.' }] } })).result!;
+  assert.match((another.structuredContent as { message: string }).message, /Tell the user it is there to walk, .* A wait of yours runs on this review already/);
+
+  const first = await ask({ inquiry: inquiry[0]!.id }, 'Why twice?');
+  const result = await ended(String(added.taskId));
+  assert.deepEqual([result.decision, result.inquiry_id, result.followups?.map((f) => [f.followup_id, f.asks])], ['asked', inquiry[0]!.id, [[first.id, 'Why twice?']]]);
+  assert.match(result.message, /^"How Two counts" is in the review of "feature" as a line of inquiry with 1 stop\.\n\nWhat the user did after that:\n\nA follow-up the user asked/);
+  assert.match(result.next!, /On this host that call then waits, as a task, for what the user does next.* Do not call wait_for_review besides\.$/);
+  assert.deepEqual((await first.asking).json, { asked: 1, delivered: true });
+
+  // The reply is the next wait, ended by the next follow-up.
+  const replied = (await raw('tools/call', { name: 'reply_to_followups', arguments: { review_id: opened.review_id, replies: [{ followup_id: first.id, reply: 'Because `Two`.' }] } })).result!;
+  assert.equal(replied.resultType, 'task');
+  const second = await ask({ inquiry: inquiry[0]!.id, stop: inquiry[0]!.stops[0]!.id }, 'And here?');
+  const again = await ended(String(replied.taskId));
+  assert.deepEqual([again.decision, again.replied, again.followups?.map((f) => f.followup_id)], ['asked', 1, [second.id]]);
+  assert.match(again.message, /^Your reply is under its follow-up in the review of "feature".*\n\nWhat the user did after that:\n\nA follow-up/s);
+  assert.deepEqual((await second.asking).json, { asked: 1, delivered: true });
 });
 
 test('focus_review folds mechanical lines away, each checked, and configure_review sets the view every page shows', async () => {

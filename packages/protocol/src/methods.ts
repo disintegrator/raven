@@ -5,7 +5,7 @@ import {
   ChangeSetSummary, ChangeTarget, Comment, CommentAnchor, CommitDetail, Diagram, FileBlame, FileView, LineHistory, LspStatus, NavResult, PreciseAnswer,
   PullRequestInfo, ReviewState, Rule, RuleValue, Segment, Tokens,
 } from './model.ts';
-import { Canvas, FocusFold, Inquiry, ShownAs, Snapshot } from './records.ts';
+import { Canvas, FocusFold, Inquiry, ShownAs, Snapshot, Thread, ThreadOn } from './records.ts';
 
 const ChangeSetRef = z.object({ changeSetId: z.string() });
 
@@ -82,6 +82,23 @@ export const methods = {
   },
   /** Removes a line of inquiry, or with `stop` one note of it. One left with no note goes with its last. */
   'notes.remove': { input: z.object({ changeSetId: z.string(), id: z.string(), stop: z.string().optional() }), output: z.object({}) },
+  /**
+   * The follow-ups the reviewer wrote under notes and lines of inquiry, and an agent's replies, a
+   * thread for each note. A thread whose note has gone says so, and keeps what it was about.
+   */
+  'threads.get': { input: ChangeSetRef, output: z.object({ threads: z.array(Thread) }) },
+  /**
+   * Writes a follow-up under a note, or a line of inquiry's panel (`on` with no stop), by whoever
+   * reviews here; or with `id` rewords one that no agent has yet. It is not asked until the
+   * reviewer asks (answers, in the page's host). A thread takes one follow-up at a time: one that
+   * waits for its reply is refused another.
+   */
+  'threads.write': {
+    input: z.object({ changeSetId: z.string(), on: ThreadOn.optional(), id: z.string().optional(), body: z.string().trim().min(1).max(4000) }),
+    output: Thread,
+  },
+  /** Takes away a follow-up that no agent has yet. */
+  'threads.remove': { input: z.object({ changeSetId: z.string(), id: z.string() }), output: z.object({}) },
   /**
    * The runs an agent folded, each saying whether its lines have changed since, and the view a page
    * opens in: the one an agent asked for last, else the one the person's settings name.

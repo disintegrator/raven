@@ -28,8 +28,9 @@ import { CLIENT_CAPABILITIES_META_KEY, inputRequired, McpServer, MissingRequired
 import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { checkDiagram } from '@raven/core';
+import type { Thread } from '@raven/protocol';
 import { z } from 'zod';
-import { answerOf, describe, focusOn, inquire, orderInquiries, pageFor, removeInquiries, showAs, WHO, type Answer, type Page } from './ask.ts';
+import { answerOf, describe, focusOn, inquire, orderInquiries, pageFor, removeInquiries, replyTo, showAs, WHO, type Answer, type Page } from './ask.ts';
 import { version } from './build-info.ts';
 import { openInBrowser } from './open.ts';
 import { SKILL_NAME, skillText } from './skill.ts';
@@ -88,6 +89,7 @@ const instructions = (asTasks: boolean) => [
   `2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${asTasks ? ' On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again.' : ''}`,
   'Address every comment, and say what you did about each. Never open the link or answer the review yourself.',
   'To explain a change to the user ("how does X work in this PR?"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a summary written in Markdown (check a mermaid diagram in it with check_diagram first), which opens it in a panel of its own, and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it. remove_inquiry takes one out, and order_inquiries sets the order the outline lists them in.',
+  `The user may write follow-ups under notes and summaries, and ask them. They come through wait_for_review, with an answer or alone (decision "asked"), each with its note and what was said under it before. Reply to each with reply_to_followups, then call wait_for_review again. Change code only when a follow-up asks for a change.${asTasks ? ' On a host that runs tools as tasks, add_inquiry and reply_to_followups come back as a wait of their own, which ends with what the user does next: do not call wait_for_review after them.' : ''}`,
   'To spare the user lines that need no reading: call describe_review, then focus_review with runs of changed lines to fold, each with why; configure_review sets the view the review shows.',
   // A host that takes skills over MCP lists the skill itself. Any other can still read it: it is a resource.
   `The skill "${SKILL_NAME}" that this server offers (the resource skill://${SKILL_NAME}/SKILL.md) says the rest: the command for a shell, sharing a review, and what to do when something is off.`,
@@ -131,9 +133,25 @@ const Opened = z.object({
   next: z.string().describe('What to do now, before anything else.'),
 });
 
+const FollowupOut = z.object({
+  followup_id: z.string().describe('Give it to reply_to_followups, with your reply.'),
+  asks: z.string().describe('What the user asks or says, in plain text.'),
+  author: z.string().optional().describe('Who asked.'),
+  inquiry: z.string().describe('The title of the line of inquiry it is asked in.'),
+  path: z.string().optional().describe('The file of the note it is under. Absent for a follow-up on the summary a line of inquiry opens with.'),
+  line: z.number().int().optional(),
+  end_line: z.number().int().optional(),
+  note: z.string().optional().describe('The note it is under.'),
+  note_author: z.string().optional().describe('Who wrote the note, or the line of inquiry: an agent, or the user.'),
+  code: z.string().optional().describe('The lines the note is about.'),
+  summary: z.string().optional().describe('The summary the line of inquiry opens with, for a follow-up on it.'),
+  gone: z.boolean().optional().describe('True when the note, or its line of inquiry, has since been taken out of the review or written anew: it is given as it read.'),
+  earlier: z.array(z.object({ asked: z.string(), reply: z.string().optional() })).describe('What was asked under the same note before, and replied, oldest first.'),
+});
+
 const Answered = z.object({
-  decision: z.enum(['commented', 'approved', 'none']).describe('commented: the user sent comments. approved: they approved with none. none: nobody has answered yet.'),
-  message: z.string().describe('The comments as Markdown, grouped by file, each with its line and the code it is about; or one sentence saying what happened.'),
+  decision: z.enum(['commented', 'approved', 'asked', 'none']).describe('commented: the user sent comments. approved: they approved with none. asked: they asked follow-ups under notes, and nothing more yet. none: nobody has answered yet.'),
+  message: z.string().describe('The comments as Markdown, grouped by file, each with its line and the code it is about; or one sentence saying what happened. Then the follow-ups, when there are any.'),
   comments: z.array(z.object({
     path: z.string(),
     line: z.number().int(),
@@ -143,7 +161,27 @@ const Answered = z.object({
     quote: z.string().describe('The code the comment is about.'),
     author: z.string().optional().describe('Who wrote it, when it was not the reviewer: somebody the review was shared with.'),
   })),
+  followups: z.array(FollowupOut).optional().describe('Questions or remarks the user wrote under notes, or under a line of inquiry\'s summary, each with its note and what was said under it before. Reply to each with reply_to_followups.'),
   link: z.string().optional().describe('Where the review is, for as long as it is open.'),
+  next: z.string().optional().describe('What to do now, when there are follow-ups.'),
+});
+
+const ReplyInput = z.object({
+  review_id: z.string().describe('The review_id that open_review returned.'),
+  replies: z.array(z.object({
+    followup_id: z.string().describe('The followup_id wait_for_review, or this tool, gave.'),
+    reply: z.string().trim().min(1).max(12000).describe('Your reply, in Markdown, shown under the follow-up. Headings, lists, `code`, code blocks and tables show as such; a code block marked mermaid is drawn as a diagram; raw HTML shows as text. When the follow-up asked for a change and you made it, say what you changed, and where.'),
+  })).min(1).max(100).describe('One reply for each follow-up you were given.'),
+});
+const Replied = z.object({
+  replied: z.number().int().describe('How many replies were written.'),
+  followups: z.array(FollowupOut).describe('Follow-ups the user asked while you worked: yours now, to reply to as well.'),
+  link: z.string(),
+  message: z.string(),
+  next: z.string().describe('What to do now.'),
+  // On a host that runs tools as tasks, the call becomes the wait: it ends with the user's answer.
+  decision: Answered.shape.decision.optional(),
+  comments: Answered.shape.comments.optional(),
 });
 
 const InquiryInput = z.object({
@@ -213,6 +251,11 @@ const Inquired = z.object({
   stops: z.number().int(),
   link: z.string().describe('The review\'s page, where the user walks it.'),
   message: z.string(),
+  // On a host that runs tools as tasks, the call becomes the wait: it ends with the user's answer.
+  decision: Answered.shape.decision.optional(),
+  comments: Answered.shape.comments.optional(),
+  followups: Answered.shape.followups,
+  next: Answered.shape.next,
 });
 
 const InquiriesInput = z.object({
@@ -232,14 +275,74 @@ const OpenInput = z.object({
   title: z.string().optional().describe('A name for the review, shown on its page. Default: the pull request\'s title, else the branch.'),
 });
 
-/** The result of a wait that got its answer. */
-function answered(page: Page | undefined, answer: Answer): ToolResult {
+/** The follow-ups asked in these threads, for an agent: each with its note, and what was said under it before. */
+function followupsOf(threads: readonly Thread[]): Array<z.infer<typeof FollowupOut>> {
+  return threads.flatMap((t) => {
+    const a = t.about;
+    const earlier = t.followups.filter((f) => f.state === 'answered').map((f) => ({ asked: f.body, ...(f.reply ? { reply: f.reply.body } : {}) }));
+    return t.followups.filter((f) => f.state === 'asked').map((f) => ({
+      followup_id: f.id, asks: f.body, ...(f.author ? { author: f.author } : {}), inquiry: a.title,
+      ...(a.path !== undefined ? { path: a.path } : {}), ...(a.line !== undefined ? { line: a.line } : {}), ...(a.endLine !== undefined ? { end_line: a.endLine } : {}),
+      ...(a.note !== undefined ? { note: a.note } : {}), ...(a.author ? { note_author: a.author } : {}),
+      ...(a.code !== undefined ? { code: a.code } : {}), ...(a.summary !== undefined ? { summary: a.summary } : {}),
+      ...(t.gone ? { gone: true } : {}), earlier,
+    }));
+  });
+}
+
+/** A block of text quoted in Markdown, each line of it. */
+const quoted = (s: string) => s.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
+/** A code block that what it holds cannot end early. */
+const fenced = (s: string) => {
+  const fence = '`'.repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1)));
+  return `${fence}\n${s}\n${fence}`;
+};
+
+/** Follow-ups as an agent reads them: each under a heading, with its note, what came before, and what it asks. */
+function followupsText(list: ReadonlyArray<z.infer<typeof FollowupOut>>): string {
+  return list.map((f) => {
+    const where = f.path === undefined ? 'its summary' : `the note on ${f.path}${f.line === undefined ? '' : `:${f.line}${f.end_line && f.end_line !== f.line ? `-${f.end_line}` : ''}`}`;
+    return [
+      `### Follow-up ${f.followup_id}: on ${where}, in "${f.inquiry}"`,
+      ...(f.gone ? ['That note has since been taken out of the review, or written anew. As it read then:'] : []),
+      ...(f.summary !== undefined ? [`The summary${f.note_author ? ` (by ${f.note_author})` : ''}:`, quoted(f.summary)] : []),
+      ...(f.note !== undefined ? [`The note${f.note_author ? ` (by ${f.note_author})` : ''}:`, quoted(f.note)] : []),
+      ...(f.code ? ['The code it is about:', fenced(f.code)] : []),
+      ...f.earlier.flatMap((e) => [`Asked before:`, quoted(e.asked), ...(e.reply ? ['Replied:', quoted(e.reply)] : [])]),
+      `${f.author ?? 'The user'} asks:`,
+      quoted(f.asks),
+    ].join('\n\n');
+  }).join('\n\n');
+}
+
+/** What to do with follow-ups: reply, and keep waiting. */
+const AFTER_FOLLOWUPS = 'Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under the note. Answer what is asked; change code only when a follow-up asks for a change, and then say in the reply what you changed. Then call wait_for_review again: more follow-ups, and the review\'s answer, come that way.';
+/** The same, on a host that runs tools as tasks: there the reply is the next wait. */
+const AFTER_FOLLOWUPS_TASKS = 'Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under the note. Answer what is asked; change code only when a follow-up asks for a change, and then say in the reply what you changed. On this host that call then waits, as a task, for what the user does next: more follow-ups, or the review\'s answer. Do not call wait_for_review besides.';
+/** What an agent is told when a wait of its own runs on the review already. */
+const WAIT_RUNS = 'A wait of yours runs on this review already, as a task: the host brings you the follow-ups the user asks, and the review\'s answer, when it ends. Do not call wait_for_review besides.';
+
+/** The result of a wait that got its answer: as a task's, the follow-ups' reply is the next wait. */
+function answered(page: Page | undefined, answer: Answer, asTask = false): ToolResult {
+  const after = asTask ? AFTER_FOLLOWUPS_TASKS : AFTER_FOLLOWUPS;
   const link = page ? { link: page.tailnet ?? page.url } : {};
-  if (answer.decision === 'approved') {
-    const message = 'The reviewer approved this change with no comments.';
-    return { content: [text(message)], structuredContent: { decision: 'approved', message, comments: [], ...link } };
+  const followups = answer.followups?.length ? followupsOf(answer.followups) : [];
+  const asked = followups.length
+    ? {
+      text: `${followups.length === 1 ? 'A follow-up' : `${followups.length} follow-ups`} the user asked in the review:\n\n${followupsText(followups)}\n\n${after}`,
+      fields: { followups, next: after },
+    }
+    : { text: '', fields: {} };
+  const said = (first: string) => [first, asked.text].filter(Boolean).join('\n\n');
+  if (answer.decision === 'asked') {
+    const message = said('');
+    return { content: [text(message)], structuredContent: { decision: 'asked', message, comments: [], ...link, ...asked.fields } };
   }
-  const message = answer.markdown.trimEnd();
+  if (answer.decision === 'approved') {
+    const message = said('The reviewer approved this change with no comments.');
+    return { content: [text(message)], structuredContent: { decision: 'approved', message, comments: [], ...link, ...asked.fields } };
+  }
+  const message = said(answer.markdown.trimEnd());
   return {
     content: [text(message)],
     structuredContent: {
@@ -249,9 +352,12 @@ function answered(page: Page | undefined, answer: Answer): ToolResult {
         // The reviewer's own carry their name too; it is worth saying only for somebody else's.
         ...(c.origin && c.author ? { author: c.author } : {}),
       })),
+      ...asked.fields,
     },
   };
 }
+
+const answeredAsTask = (page: Page | undefined, answer: Answer) => answered(page, answer, true);
 
 /** The result of a wait that ended with nobody having answered. */
 function unanswered(page: Page | undefined): ToolResult {
@@ -283,7 +389,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
   const waitSeconds = Math.min(options.waitSeconds ?? DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS);
   const tickMs = options.tickMs ?? 15_000;
   const asTasks = options.asTasks ?? true;
-  const tasks = options.tasks ?? waitTasks({ env, answered, unanswered, failed });
+  const tasks = options.tasks ?? waitTasks({ env, answered: answeredAsTask, unanswered, failed });
   const links = options.links ?? new Map<string, ReviewLink>();
   const server = new McpServer({ name: 'raven', title: 'Raven', version }, { instructions: instructions(asTasks) });
   (await skills()).attach(server);
@@ -296,7 +402,8 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
   const openReview = async ({ directory, base, head, title }: z.infer<typeof OpenInput>): Promise<ToolResult> => {
     try {
       const { page, older } = await pageFor({
-        op: 'review', dir: resolvePath(cwd, directory ?? '.'), wait: false,
+        // This agent takes follow-ups: from now on the page offers them.
+        op: 'review', dir: resolvePath(cwd, directory ?? '.'), wait: false, followups: true,
         ...(base ? { base } : {}), ...(head ? { head } : {}), ...(title ? { title } : {}),
       }, env);
       const link = page.tailnet ?? page.url;
@@ -336,6 +443,8 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
 
   /** The wait as a task, for a host that takes one: answered at once, and the host asks how it stands from then on. */
   const waitAsTask = async ({ review_id: id, timeout_seconds: asked }: z.infer<typeof WaitInput>): Promise<ToolResult> => {
+    // One wait of this host's on a review at a time: two would each be given the same follow-ups.
+    if (tasks.running(id)) return { content: [text(WAIT_RUNS)], structuredContent: { decision: 'none', message: WAIT_RUNS, comments: [] } };
     try {
       // A wait that runs as a task ends when it is answered or cancelled; a call can still ask for an earlier end.
       const task = await tasks.start(id, asked === undefined ? undefined : asked * 1000);
@@ -343,6 +452,23 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
       return { resultType: 'task', ...task } as unknown as ToolResult;
     } catch (err) {
       // No review, no task: said as the tool's own result.
+      return failed(err);
+    }
+  };
+
+  /**
+   * A tool's call that becomes the wait, on a host that runs tools as tasks: what the tool did is
+   * said again when the wait ends, as the host shows the agent nothing of the call till then.
+   */
+  const thenWait = async (id: string, done: string, fields: Record<string, unknown>): Promise<ToolResult> => {
+    try {
+      const task = await tasks.start(id, undefined, (result) => {
+        const ended = result.structuredContent as { message: string };
+        const message = `${done}\n\nWhat the user did after that:\n\n${ended.message || 'They asked nothing.'}`;
+        return { ...result, content: [text(message)], structuredContent: { ...fields, ...(result.structuredContent as Record<string, unknown>), message } };
+      });
+      return { resultType: 'task', ...task } as unknown as ToolResult;
+    } catch (err) {
       return failed(err);
     }
   };
@@ -456,7 +582,11 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     return { content: [text(message)], structuredContent: { diagrams: results, message } };
   };
 
-  const addInquiry = async ({ review_id: id, title, summary, numbered, stops }: z.infer<typeof InquiryInput>): Promise<ToolResult> => {
+  const addInquiry = async ({ review_id: id, title, summary, numbered, stops }: z.infer<typeof InquiryInput>, ctx: ServerContext): Promise<ToolResult | InputRequiredResult> => {
+    const onTasks = asTasks && takesTasks(ctx);
+    // The call will be the wait: the host shows the link first, as it would before one, and calls again.
+    const showing = onTasks && !tasks.running(id) ? showLink(id, ctx) : undefined;
+    if (showing) return showing;
     try {
       const said = await inquire(id, {
         title, summary, ...(numbered ? { numbered } : {}), author: WHO,
@@ -464,8 +594,16 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
       }, env);
       const link = said.tailnet ?? said.url;
       const n = said.inquiry.stops.length;
-      const message = `"${said.inquiry.title}" is in the review of "${said.title}" as a line of inquiry with ${n} stop${n === 1 ? '' : 's'}. Tell the user it is there to walk, under "Lines of inquiry" in the outline of the review's page: ${link}. It explains and asks nothing of them: there is no answer to wait for.`;
-      return { content: [text(message)], structuredContent: { inquiry_id: said.inquiry.id, title: said.inquiry.title, stops: n, link, message } };
+      const fields = { inquiry_id: said.inquiry.id, title: said.inquiry.title, stops: n, link };
+      const written = `"${said.inquiry.title}" is in the review of "${said.title}" as a line of inquiry with ${n} stop${n === 1 ? '' : 's'}.`;
+      // On a host that runs tools as tasks, no agent can be relied on to start a wait after it explains
+      // (one told there was nothing to wait for started none): the call is the wait.
+      if (onTasks && !tasks.running(id)) return thenWait(id, written, fields);
+      const followups = onTasks
+        ? `It explains and asks nothing of them. ${WAIT_RUNS}`
+        : 'It explains and asks nothing of them: there is no answer to wait for. They may ask follow-ups under its notes, though: when they say they have, call wait_for_review, which brings them.';
+      const message = `${written} Tell the user it is there to walk, under "Lines of inquiry" in the outline of the review's page: ${link}. ${followups}`;
+      return { content: [text(message)], structuredContent: { ...fields, message } };
     } catch (err) {
       return failed(err);
     }
@@ -488,6 +626,30 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
   const removeInquiry = changeInquiries('remove');
   const orderInquiry = changeInquiries('order');
 
+  const replyToFollowups = async ({ review_id: id, replies }: z.infer<typeof ReplyInput>, ctx: ServerContext): Promise<ToolResult> => {
+    const onTasks = asTasks && takesTasks(ctx);
+    try {
+      const said = await replyTo(id, replies.map((r) => ({ id: r.followup_id, body: r.reply })), env);
+      const link = said.tailnet ?? said.url;
+      const followups = followupsOf(said.asked);
+      const n = replies.length;
+      const written = `${n === 1 ? 'Your reply is' : `Your ${n} replies are`} under ${n === 1 ? 'its follow-up' : 'their follow-ups'} in the review of "${said.title}": pages open on it show ${n === 1 ? 'it' : 'them'} within seconds.`;
+      // On a host that runs tools as tasks, with nothing more to reply to, the call is the next wait.
+      if (onTasks && !followups.length && !tasks.running(id)) return thenWait(id, written, { replied: n, followups: [], link, next: 'Do what the user asked, as the result says.' });
+      const next = followups.length
+        ? (onTasks ? AFTER_FOLLOWUPS_TASKS : AFTER_FOLLOWUPS)
+        : onTasks ? WAIT_RUNS : 'Call wait_for_review again: more follow-ups, and the review\'s answer, come that way.';
+      const message = [
+        written,
+        ...(followups.length ? [`The user asked ${followups.length === 1 ? 'a follow-up' : `${followups.length} follow-ups`} meanwhile, yours now:`, followupsText(followups)] : []),
+        next,
+      ].join('\n\n');
+      return { content: [text(message)], structuredContent: { replied: n, followups, link, message, next } };
+    } catch (err) {
+      return failed(err);
+    }
+  };
+
   // The tools as hosts list them. What answers a call to one is set below, in place of the SDK's own.
   server.registerTool('open_review', {
     title: 'Open a review',
@@ -507,11 +669,25 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
       ...(asTasks ? ['On a host that runs tools as tasks, the call comes back at once with a task, and the host brings you the answer when the user gives it: do not call again, and go on only with work that does not depend on the review.'] : []),
       `${asTasks ? 'On any other host it' : 'It'} waits up to timeout_seconds (default ${waitSeconds}). When nobody has answered by then, decision is "none": the page stays open and nothing is lost, so call it again to keep waiting. An answer given while nobody waits is kept for the next call.`,
       'Comments returned here count as sent: address each one, and say what you did about it.',
+      'It also returns follow-ups: questions or remarks the user writes under notes (yours, or their own) and under a line of inquiry\'s summary, each with the note and what was said under it before. They come with an answer, or alone (decision "asked"). Reply to each with reply_to_followups, then call this again.',
     ].join(' '),
     inputSchema: WaitInput,
     outputSchema: Answered,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, waitForReview);
+  server.registerTool('reply_to_followups', {
+    title: 'Reply to follow-ups',
+    description: [
+      'Replies to follow-ups that wait_for_review gave: questions or remarks the user wrote under notes in a review, or under a line of inquiry\'s summary. Each reply, in Markdown, shows under its follow-up, and the user may ask again under it.',
+      'Reply to every follow-up you were given, in one call when you can. Answer what is asked. Change code only when a follow-up asks for a change, and then say in the reply what you changed and where.',
+      'A follow-up the user has taken away, one never asked, or one with a reply already refuses the whole call, by id, and nothing is written; so does a reply with a mermaid diagram that cannot be drawn (check_diagram checks first).',
+      'The result carries the follow-ups the user asked while you worked: reply to those too. Then call wait_for_review again.',
+      ...(asTasks ? ['On a host that runs tools as tasks, with nothing more to reply to, the call is that wait: it comes back at once as a task, which ends with what the user does next. Do not call wait_for_review besides.'] : []),
+    ].join(' '),
+    inputSchema: ReplyInput,
+    outputSchema: Replied,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, replyToFollowups);
 
   server.registerTool('describe_review', {
     title: 'What a review holds',
@@ -529,7 +705,8 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
       'Writes an explanation into a review that open_review opened, for the user to walk there: a question, its answer in a summary written in Markdown, and the places in the code that show it, each with a note. The summary opens the walk, in a panel of its own beside the code: put there what no one place in the code shows (the shape of the whole, how the pieces fit, what to look out for). Use it when the user asks how something works in a change, or to guide them through your own work before they review it.',
       'Read the code first, and give real paths and line numbers of the checkout as it stands: a stop whose file or lines are not there is refused, and the result says which. So is a summary with a mermaid diagram that cannot be drawn: check_diagram checks diagrams first, for less than a refused call costs.',
       'A stop with no line is a note about that file as a whole. Stops are read in the order given; set numbered when they are steps that build on each other, so each note shows its number. Writing one of the same title again replaces it.',
-      'This explains; it is not a review comment and asks nothing of the user. Do not wait for an answer to it.',
+      'This explains; it is not a review comment and asks nothing of the user. Do not wait for an answer to it. The user may ask follow-ups under its notes and its summary: they come through wait_for_review.',
+      ...(asTasks ? ['On a host that runs tools as tasks, the call is that wait: it comes back at once as a task, which ends with the follow-ups the user asks or the review\'s answer. Tell the user the line of inquiry is there to walk, under "Lines of inquiry" in the review\'s outline, and do not call wait_for_review besides.'] : []),
     ].join(' '),
     inputSchema: InquiryInput,
     outputSchema: Inquired,
@@ -624,7 +801,11 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
     }
     if (name === 'add_inquiry') {
       const args = InquiryInput.safeParse(given);
-      return args.success ? addInquiry(args.data) : refused(name, args.error);
+      return args.success ? addInquiry(args.data, ctx) : refused(name, args.error);
+    }
+    if (name === 'reply_to_followups') {
+      const args = ReplyInput.safeParse(given);
+      return args.success ? replyToFollowups(args.data, ctx) : refused(name, args.error);
     }
     if (name === 'wait_for_review') {
       const args = WaitInput.safeParse(given);
@@ -695,7 +876,7 @@ export function runMcp(options: McpOptions = {}): Promise<void> {
   return new Promise((resolve) => {
     const env = options.env ?? process.env;
     // One host, one process: its waits are kept here, whichever server instance a call reaches.
-    const tasks = options.tasks ?? waitTasks({ env, answered, unanswered, failed });
+    const tasks = options.tasks ?? waitTasks({ env, answered: answeredAsTask, unanswered, failed });
     const links = options.links ?? new Map<string, ReviewLink>();
     const handle = serveStdio(() => createServer({ ...options, tasks, links }), {
       transport: new Wire(),

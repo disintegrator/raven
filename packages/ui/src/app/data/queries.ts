@@ -61,6 +61,14 @@ export const agentsQuery = (client: ReviewClient) =>
 export const notesQuery = (client: ReviewClient, changeSetId: string) =>
   queryOptions({ queryKey: ['notes', changeSetId], queryFn: async () => (await client.call('notes.get', { changeSetId })).inquiries });
 
+/**
+ * The follow-ups written under the review's notes, and an agent's replies (decision 0026). Read from
+ * their file each time: an agent replies through another process. A copy of a review made before
+ * there were follow-ups has none.
+ */
+export const threadsQuery = (client: ReviewClient, changeSetId: string) =>
+  queryOptions({ queryKey: ['threads', changeSetId], queryFn: async () => (await client.call('threads.get', { changeSetId }).catch(() => ({ threads: [] }))).threads });
+
 /** What a review is focused by when its host cannot say: nothing folded, and the Focus view. */
 export const NO_FOCUS: MethodOutput<'focus.get'> = { folds: [], view: { shown: 'focus', by: 'settings' } };
 

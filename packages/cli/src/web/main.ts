@@ -78,6 +78,7 @@ const client: ReviewClient = {
           send: async (changeSetId: string) => closing(await post<Answered & { sent: number }>('/api/send', { changeSetId })),
           approve: async (changeSetId: string) => closing(await post<Answered>('/api/approve', { changeSetId })),
           takeBack: async () => void (await post('/api/take-back', {})),
+          ask: (changeSetId: string, ids?: string[]) => post<{ asked: number; delivered: boolean }>('/api/ask', { changeSetId, ...(ids ? { ids } : {}) }),
         },
       }
     : {}),

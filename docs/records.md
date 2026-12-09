@@ -1,6 +1,6 @@
 # The records raven keeps
 
-raven writes five kinds of record. Each one says what it is and which version of that it is, so
+raven writes six kinds of record. Each one says what it is and which version of that it is, so
 that a later raven can read it, and an earlier raven refuses it in so many words instead of
 misreading it.
 
@@ -10,6 +10,7 @@ misreading it.
 | Canvas | `raven.canvas` | 3 | `<state>/<repository>/<review>.canvas.json` | Where a reviewer is and went |
 | Notes | `raven.notes` | 1 | `<state>/<repository>/<review>.notes.json` | What was written to explain the change |
 | Focus | `raven.focus` | 1 | `<state>/<repository>/<review>.focus.json` | What an agent folded away, and the view it asked for |
+| Threads | `raven.threads` | 1 | `<state>/<repository>/<review>.threads.jsonl` | The reviewer's follow-ups under notes, and an agent's replies |
 | Snapshot | `raven.snapshot` | 1 | Inside a shared file (`docs/sharing.md`) | A whole review, to hand to somebody |
 
 `<state>` is `$XDG_STATE_HOME/raven`, usually `~/.local/state/raven`. `<repository>` is the
@@ -135,6 +136,33 @@ places that show it. One document, written whole each time it changes.
 - `author` on an inquiry is who began it; on a stop, who wrote that note when it was somebody else.
 - Notes are apart from the review log on purpose. The log is what the reviewer did, and its
   comments are what an agent is sent. A note explains, and is never sent.
+
+## The threads: `raven.threads`
+
+The reviewer's follow-ups under notes and under a line of inquiry's summary, and an agent's replies
+(decision 0026). One event a line, appended as they happen, after a header line:
+
+```json
+{"format":"raven.threads","version":1}
+{"t":"thread","at":"…","id":"7c1e0a2b","on":{"inquiry":"3f9a12c0","stop":"a1b2c3d4"},"about":{"title":"How a certificate is renewed","path":"cert.go","line":188,"endLine":201,"note":"…","code":"…","author":"An agent"}}
+{"t":"followup","at":"…","id":"d4e5f6a7","thread":"7c1e0a2b","body":"Why not renew on load?","author":"Ada"}
+{"t":"asked","at":"…","ids":["d4e5f6a7"]}
+{"t":"taken","at":"…","ids":["d4e5f6a7"],"by":"An agent"}
+{"t":"reply","at":"…","to":"d4e5f6a7","body":"…","author":"An agent"}
+```
+
+- `thread` begins a thread under a note (`on.stop`), or under a line of inquiry's summary (no
+  `stop`). `about` is the note as it read then, so the thread outlives it: when the note is taken
+  out, or written anew elsewhere, the thread is given out as `gone`, about what it said.
+- `followup` writes a follow-up, plain text; written again with the same `id` it is reworded, which
+  holds only while no agent has it. `followup.remove` takes one away on the same terms.
+- `asked` asks follow-ups, or asks again one an agent took and never replied to. `taken` says an
+  agent has them. `reply` is an agent's reply, in Markdown, and holds only for a follow-up that was asked and has none.
+- A follow-up is a `draft`, `asked`, `taken` or `answered`, worked out by reading the events in
+  order. An event that does not hold where it falls is passed over, so two processes may append
+  without harm. A line that cannot be read, such as one cut short, is skipped.
+- Threads are apart from the notes on purpose: notes are written whole, by whoever explains; a
+  thread is said in turns, by the reviewer and an agent, and never rewritten.
 
 ## The focus: `raven.focus`
 

@@ -27,6 +27,7 @@ import { LookupsButton } from '../servers/lookups-button.tsx';
 import { useFind } from '../place/find.tsx';
 import { CopyBar } from '../share/copy-bar.tsx';
 import { ShareButton } from '../share/share-button.tsx';
+import { AskBar } from '../threads/ask-bar.tsx';
 
 const route = getRouteApi('/');
 
@@ -115,6 +116,7 @@ export function Header() {
       </div>
       <CopyBar />
       <WaitingBar />
+      <AskBar />
       <BaseBar />
       <Meter value={progress.percent} aria-label="Viewed" getValueLabel={() => viewed}>
         <MeterTrack {...stylex.props(styles.track)}>

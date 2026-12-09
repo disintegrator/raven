@@ -55,6 +55,8 @@ export interface AnswerState {
   ready?: 'comments' | 'approval';
   /** An answer ends the review: its host is the command that waits, and goes with it. */
   closes?: boolean;
+  /** An agent that takes follow-ups has this review: the page offers them (decision 0026). */
+  followups?: boolean;
 }
 
 /** What became of an answer: handed to a waiting command or kept for the next, and whether that ended the review. */
@@ -73,6 +75,11 @@ export interface Answers {
   approve(changeSetId: string): Promise<Answered>;
   /** Takes back an answer that no command has yet. */
   takeBack(): Promise<void>;
+  /**
+   * Asks the follow-ups written and not asked yet; or with `ids` those, which an agent took and never
+   * replied to, asked again. Says how many were asked, and whether an agent has them now.
+   */
+  ask(changeSetId: string, ids?: string[]): Promise<{ asked: number; delivered: boolean }>;
 }
 
 /** Colours the app takes from its host; Paseo maps its theme here, the standalone page uses defaults. */

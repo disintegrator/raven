@@ -121,6 +121,9 @@ export function snapshotClient(snapshot: Snapshot, keep: Keep, tools: SnapshotTo
         return { enabled: false, servers: [], budget: 0, used: 0, settings: { file: '', exists: false, problems: [] }, trust: { allowed: false, repository: snapshot.change.repoRoot } };
       case 'notes.get':
         return captured(method, input) ?? { inquiries: [] };
+      // The follow-ups and replies it was shared with, to read; a copy made before there were any has none.
+      case 'threads.get':
+        return captured(method, input) ?? { threads: [] };
       case 'history.pullRequest':
         return captured(method, input) ?? { unavailable: 'it was not read in the review that was shared' };
       case 'history.blame':

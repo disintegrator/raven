@@ -124,8 +124,9 @@ test('a snapshot holds the change, the review, the canvas and what each pane sho
     captureKey('text.read', { path: 'go.mod', ...placeLines(1) }),
     captureKey('history.lines', { path: 'shape.go', start: 3, end: 5 }),
     captureKey('history.commit', { sha: repo.first }),
-    // The lines of inquiry written out for the review: none here.
+    // The lines of inquiry written out for the review, and the follow-ups under them: none here.
     captureKey('notes.get', {}),
+    captureKey('threads.get', {}),
     captureKey('focus.get', {}),
   ];
   assert.deepEqual(Object.keys(snapshot.captures).sort(), expected.sort());
@@ -402,9 +403,10 @@ test('no page carries the schemas: a shared file is the review app, the snapshot
     assert.deepEqual(files.filter((f) => /packages\/(core|cli\/src\/(?!web\/))/.test(f)), [], `${entry} is built without the engine`);
   }
   // Every shared file carries the viewer whole: 879 KB on 2026-11-28; 735 KB on 2026-12-06, once
-  // the engine coloured code and drew diagrams (decision 0019); and kept within 5% of that.
+  // the engine coloured code and drew diagrams (decision 0019); 768 KB by 2026-12-09, and 777 KB with
+  // follow-ups (decision 0026); and kept within 5% of that.
   const size = Buffer.byteLength(await viewerScript());
-  assert.ok(size < 772_000, `the viewer stays small: it is in every shared file (${size} bytes)`);
+  assert.ok(size < 816_000, `the viewer stays small: it is in every shared file (${size} bytes)`);
 });
 
 const TRIP = 'section[data-pane]:not([data-pane="home"])';

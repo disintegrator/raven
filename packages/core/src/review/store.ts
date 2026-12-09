@@ -12,9 +12,11 @@ import { appendFile, copyFile, mkdir, readFile, rename, writeFile } from 'node:f
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import {
-  Canvas, CANVAS_FORMAT, CANVAS_VERSION, emptyCanvas, Focus, FOCUS_FORMAT, FOCUS_VERSION, Notes, NOTES_FORMAT, NOTES_VERSION, REVIEW_LOG_FORMAT, REVIEW_LOG_VERSION, versionOf,
+  Canvas, CANVAS_FORMAT, CANVAS_VERSION, emptyCanvas, Focus, FOCUS_FORMAT, FOCUS_VERSION, Notes, NOTES_FORMAT, NOTES_VERSION, REVIEW_LOG_FORMAT, REVIEW_LOG_VERSION,
+  THREADS_FORMAT, THREADS_VERSION, versionOf,
   type Comment, type Inquiry, type CommentAnchor, type ReviewState, type Segment, type ViewedState,
 } from '@raven/protocol';
+import type { ThreadEvent } from './threads.ts';
 
 type Event =
   | { t: 'viewed'; at: string; key: string; fingerprint: string }
@@ -33,6 +35,16 @@ interface PositionV0 {
 }
 
 const HEADER = `${JSON.stringify({ format: REVIEW_LOG_FORMAT, version: REVIEW_LOG_VERSION })}\n`;
+const THREADS_HEADER = `${JSON.stringify({ format: THREADS_FORMAT, version: THREADS_VERSION })}\n`;
+
+/** A line of a log as JSON; undefined for a torn last line from a crash, which is passed over with everything before it kept. */
+const parseLine = (line: string): unknown => {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+};
 
 async function writeWhole(file: string, text: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
@@ -67,6 +79,8 @@ export class ReviewStore {
   readonly notesFile: string;
   /** What an agent folded away, and the view it asked for: a record of its own too. */
   readonly focusFile: string;
+  /** The reviewer's follow-ups on notes, and an agent's replies: a log of its own. */
+  readonly threadsFile: string;
 
   constructor(commonDir: string, reviewId: string, root = stateRoot()) {
     const name = join(root, repoSlug(commonDir), reviewId.replace(/[^\w.-]/g, '_'));
@@ -74,6 +88,43 @@ export class ReviewStore {
     this.canvasFile = `${name}.canvas.json`;
     this.notesFile = `${name}.notes.json`;
     this.focusFile = `${name}.focus.json`;
+    this.threadsFile = `${name}.threads.jsonl`;
+  }
+
+  /**
+   * The events of the threads log, from the top. Read from the file each time, as the notes are: the
+   * page's host and an agent's may be two processes, and each adds to it. None when there is no log
+   * yet. A log from a newer raven is refused (NewerFormat), and so never written to.
+   */
+  async threadEvents(): Promise<ThreadEvent[]> {
+    if (!existsSync(this.threadsFile)) return [];
+    const lines = (await readFile(this.threadsFile, 'utf8')).split('\n').filter((l) => l.trim());
+    if (!lines.length) return [];
+    if (versionOf(parseLine(lines[0]!), THREADS_FORMAT, THREADS_VERSION) === undefined) {
+      throw new Error(`The follow-ups of this review are kept in ${this.threadsFile}, which is not a raven.threads log. Move it away to begin again.`);
+    }
+    return lines.slice(1).map(parseLine).filter((e): e is ThreadEvent => typeof e === 'object' && e !== null && typeof (e as { t?: unknown }).t === 'string');
+  }
+
+  /**
+   * Adds to the threads log, one change after another: `decide` is given the events as they stand
+   * and says what to add (nothing, or throw, and nothing is added). Resolves with every event after
+   * the change.
+   */
+  async changeThreads(decide: (events: readonly ThreadEvent[]) => ThreadEvent[]): Promise<ThreadEvent[]> {
+    const done = this.writes.then(async () => {
+      const events = await this.threadEvents();
+      const added = decide(events);
+      if (!added.length) return events;
+      await mkdir(dirname(this.threadsFile), { recursive: true });
+      const text = added.map((e) => `${JSON.stringify(e)}\n`).join('');
+      // A new log starts by saying what it is. Appended, so that what another process added stays.
+      await appendFile(this.threadsFile, existsSync(this.threadsFile) ? text : THREADS_HEADER + text);
+      return [...events, ...added];
+    });
+    // A change that is refused is refused to whoever asked for it: the next one still goes through.
+    this.writes = done.then(() => {}, () => {});
+    return done;
   }
 
   /**

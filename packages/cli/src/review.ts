@@ -132,7 +132,8 @@ async function reviewInBackground(opts: ReviewOptions, io: ReviewIo): Promise<nu
           io.err(`Waiting for an answer in the browser${opening ? ', which is opening' : ''}. Ctrl+C stops waiting; the page stays open.\n`);
           return;
         }
-        if (message.event === 'answer') {
+        // Follow-ups go only to whoever said it takes them, as an agent's tools do: never to this command.
+        if (message.event === 'answer' && message.decision !== 'asked') {
           const record: Outcome = message.decision === 'approved'
             ? { decision: 'approved', message: 'The reviewer approved this change with no comments.', comments: [] }
             : { decision: 'commented', message: message.markdown.trimEnd(), comments: message.comments.map(brief) };

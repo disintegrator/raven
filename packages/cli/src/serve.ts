@@ -32,8 +32,8 @@ export interface Served {
   allowHost(host: string): void;
   /** The change as it opens, read ahead so the page and the language servers are ready; undefined if it cannot open. */
   opened: Promise<ChangeSetSummary | undefined>;
-  /** Resolves when the reviewer answers. Never settles when nobody is waiting. */
-  answer: Promise<Answer>;
+  /** Resolves when the reviewer answers. Never settles when nobody is waiting. Follow-ups are never given here. */
+  answer: Promise<Exclude<Answer, { decision: 'asked' }>>;
   close(): Promise<void>;
 }
 
@@ -41,10 +41,12 @@ export async function serve(opts: ServeOptions): Promise<Served> {
   const engine = new ReviewEngine(opts.engine);
   const session = new ReviewSession({ target: opts, engine, base: '', ...(opts.waiting ? { answers: 'once' as const, who: opts.waiting.who } : {}) });
   const front = await openFront({ host: opts.host, port: opts.port }, (req, res, url) => session.handle(req, res, url.pathname, url));
-  let settle!: (answer: Answer) => void;
-  const answer = new Promise<Answer>((resolve) => (settle = resolve));
+  let settle!: (answer: Exclude<Answer, { decision: 'asked' }>) => void;
+  const answer = new Promise<Exclude<Answer, { decision: 'asked' }>>((resolve) => (settle = resolve));
   if (opts.waiting) {
+    // Attached as a command that takes no follow-ups: what it is given is an answer.
     session.attach(async (given) => {
+      if (given.decision === 'asked') return false;
       settle(given);
       return true;
     });

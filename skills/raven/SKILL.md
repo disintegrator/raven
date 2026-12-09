@@ -1,8 +1,8 @@
 ---
 name: raven
-description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
+description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
 license: MIT
-compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or as the raven command in a shell. Explaining and focusing a change need the tools.
+compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or as the raven command in a shell. Explaining, focusing and follow-ups need the tools.
 ---
 
 # Driving raven
@@ -20,8 +20,8 @@ itself, as notes on the code that they walk through: "Explaining a change" below
 ## Two ways in
 
 - **Tools.** When your host offers `open_review` and `wait_for_review`, use them. `describe_review`
-  and `add_inquiry` come with them, for explaining a change, and `focus_review` and
-  `configure_review`, for what the review shows.
+  and `add_inquiry` come with them, for explaining a change, `reply_to_followups`, for what the user
+  asks under notes, and `focus_review` and `configure_review`, for what the review shows.
 - **The command.** Otherwise run `raven` in a shell.
 
 Both lead to the same review. There is one page for a checkout, whoever asks, and the user's marks
@@ -96,6 +96,9 @@ waiting on the review.
 **No answer** is not approval. Do not go on with anything that depended on the review. Say where
 the page is, and that their answer will be picked up when they are ready.
 
+**Follow-ups** may come with comments or approval, or alone (`decision` is `asked`): "Follow-ups"
+below.
+
 **After you have dealt with comments**, think about what the review was for. If something waits on
 their approval (a commit, a push, a merge), ask again: the same call brings back the same page,
 which shows them what changed since they last looked. If nothing waits on it, report what you did
@@ -156,9 +159,40 @@ them. Five good stops beat fifteen. A stop whose file or lines are not there is 
 result says which: fix it and call again. Writing one of the same title again replaces it, so you
 can put it right.
 
-An explanation is not a review comment. It asks nothing of the user, so do not call
-`wait_for_review` for it: wait only when you want their review. They can add notes of their own
-beside yours, and those are theirs: explanations too, not work for you.
+An explanation is not a review comment. It asks nothing of the user, so there is no answer to wait
+for. They can add notes of their own beside yours, and those are theirs: explanations too, not work
+for you. They can also ask about any note, theirs or yours: "Follow-ups" below.
+
+## Follow-ups
+
+Under any note, theirs or yours, and under the summary of a line of inquiry, the user can write a
+follow-up: a question or a remark about what it says. They write as many as they like, then ask
+them all at once. Follow-ups reach you through `wait_for_review`, each with its note (or summary),
+the code the note is about, and what was asked and replied under it before. So you have what you
+need even for a note written in another session, or one the user has since changed: a note that is
+gone is given as it read, and says so.
+
+1. Read each one, and the code it points at.
+2. Call `reply_to_followups` with a reply for each `followup_id`, in one call when you can. A reply
+   is Markdown, as a summary is, `mermaid` diagrams included (`check_diagram` checks them first).
+   The user reads it under the follow-up, and may ask again there.
+3. Call `wait_for_review` again: more follow-ups come that way, and so does the review's answer.
+
+Answer what is asked. A follow-up is a question about the change, not a comment to act on: change
+code only when one asks for a change, and then say in the reply what you changed and where.
+
+Follow-ups the user asks while you work come back with the result of `reply_to_followups`: they are
+yours from then on, so reply to those too. A call naming a follow-up the user took away, or one
+with a reply already, is refused, by id, and nothing is written: leave it out and call again.
+
+How follow-ups find you depends on your host, as the answer does:
+
+- **The wait comes back at once, as a task.** There, `add_inquiry` and `reply_to_followups` are
+  the wait themselves: each comes back as a task, which ends with what the user does next (their
+  follow-ups, or the review's answer), and says again what the call did. Do not call
+  `wait_for_review` after them. Tell the user where your line of inquiry is all the same.
+- **The call itself waits.** Do not wait on an explanation. Follow-ups asked meanwhile are kept,
+  and come with your next `wait_for_review`, or when you reply to others.
 
 ## Focusing a review
 

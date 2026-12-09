@@ -29,7 +29,8 @@ The host starts `raven mcp` itself, so `raven` must be on the host's `PATH` (see
 | Tool | Does |
 |---|---|
 | `open_review` | Opens the review of a checkout and returns the link to its page |
-| `wait_for_review` | Waits for your answer to an open review, and returns it |
+| `wait_for_review` | Waits for your answer to an open review, and returns it, with any follow-ups you asked |
+| `reply_to_followups` | Writes the agent's replies to your follow-ups, under them |
 | `describe_review` | Says what an open review holds: its files, and the changed declarations with their lines |
 | `add_inquiry` | Writes an explanation into an open review, for you to walk there |
 | `remove_inquiry` | Takes lines of inquiry out of an open review, by id |
@@ -57,7 +58,8 @@ the call itself waits, a while at a time: "How long a call waits".
 the same page, with your marks and comments as you left them.
 
 `describe_review` and `add_inquiry` are for explaining a change, not for reviewing it: "Having a
-change explained" below. The last two shape what the review shows: "A focused review" below.
+change explained" below; `reply_to_followups` answers what you ask about it: "Follow-ups" below.
+The last two shape what the review shows: "A focused review" below.
 
 ## Getting the link to you
 
@@ -107,7 +109,7 @@ code that show it, each with a note.
 What holds:
 
 - **It explains, and asks nothing.** A note is not a comment. It is never sent, never counts as
-  viewed, and is no part of the review's answer. The agent does not wait for anything after writing.
+  viewed, and is no part of the review's answer. You can ask about it: "Follow-ups" below.
 - **Every stop is checked.** One that names a file or lines that are not in the checkout is refused,
   and the agent is told which, so it can put it right.
 - **Notes are signed.** An agent's say "An agent". You can add your own: write on a line as for a
@@ -121,6 +123,46 @@ What holds:
 - **The agent sets their order.** The outline lists them in the order they were written, a new one
   last; `order_inquiries` puts them in another, the one to read first at the top (decision 0024).
 - **They go with a shared file**, with the code each stop shows.
+
+## Follow-ups
+
+Under any note, the agent's or your own, and under a line of inquiry's summary, you can write a
+follow-up: a question about what it says, or a remark (decision 0026). **Follow up** under the note
+opens a field; what you write there is kept as a draft, which you can change or take away. When you
+have written all you want to, **Ask** in the bar under the header asks them all at once. Asking sends
+nothing else: your comments stay unsent, and the review stays unanswered.
+
+The agent replies under each, in Markdown, and the page says when a reply arrives. Under a note you
+can then ask again, for as many rounds as it takes. One follow-up at a time waits for its reply under
+a note; under other notes, you write as many as you like.
+
+How a follow-up reaches the agent:
+
+- **It waits in `wait_for_review`:** it has your follow-ups at once, as an answer of their own
+  (`decision` is `asked`), or with your comments or approval when you give both.
+- **It is at work:** follow-ups asked meanwhile come back with the result of its next
+  `reply_to_followups`, and are its own from then on.
+- **Neither:** they wait for its next `wait_for_review`. On a host that runs tools as tasks, an
+  agent is never without a wait once it has explained: `add_inquiry` and `reply_to_followups` come
+  back as a wait of their own, a task that ends with your next follow-ups or your answer. Anywhere
+  else, an agent that is not waiting hears nothing: tell it to look.
+
+Each follow-up comes with the note, or the summary, the code the note is about, and what was asked
+and replied under it before. So an agent of another session, or a note you changed since, is no
+obstacle. An agent changes code only when a follow-up asks for a change, and says in its reply what
+it changed.
+
+What holds:
+
+- **Until an agent has it, a follow-up is yours to change.** After, it stays as it was asked. One an
+  agent took and never replied to (its session ended, say) can be asked again: **Ask again** under
+  it.
+- **A thread outlives its note.** When a note goes, or its line of inquiry is written anew without
+  it, the thread stays, in the line of inquiry's panel, with the note as it read.
+- **Only an agent is given them.** `raven review` in a shell, waiting on the same page, is not: a
+  follow-up asked while it waits waits for an agent. The page offers follow-ups once an agent has
+  opened the review through these tools.
+- **They go with a shared file**, to read.
 
 ## A focused review
 
