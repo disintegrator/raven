@@ -17,9 +17,9 @@ That is source code: send the file only to those who may read it. It opens in a 
 reader can comment; "raven import <file>" takes their comments into this review.
 ```
 
-In the review's page, **Share** in the header saves the same file through the browser. The Review
-panel in Paseo has no such button yet: run `raven share` in the worktree. It shares the same
-review, because comments, marks and the canvas are kept with the review and not with the panel.
+In the review's page, **Share** in the header saves the same file through the browser. It shares
+the same review, because comments, marks and the canvas are kept with the review and not with the
+page.
 
 The file is made on your machine and goes nowhere until you send it.
 
@@ -114,5 +114,5 @@ there brings your comments into their own review, under your name.
 ## Not yet
 
 - A link instead of a file.
-- A Share button in Paseo's panel, and taking a returned copy in from the page.
+- Taking a returned copy in from the page.
 - Opening a shared file against your own checkout, so that lookups its author did not make work.

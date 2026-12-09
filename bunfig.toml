@@ -1,4 +1,4 @@
 [install]
-# Paseo resolves the plugin's packages from the folders above it, as npm laid them out.
+# Packages laid out flat, as npm lays them out.
 linker = "hoisted"
 

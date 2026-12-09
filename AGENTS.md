@@ -19,9 +19,7 @@ the order they were made. Read the ones about what you are changing before you c
 
 The review app is in `packages/ui/src/app`, a React app (decision 0015 says what it is built from,
 and why). Every host mounts it: the page of `raven review` and `raven serve`
-(`packages/cli/src/web/main.ts`), a shared file (`web/viewer.ts`), and Paseo's panel
-(`packages/paseo-plugin/app/panel.ts`, built ahead of time into `client/review-app.js` by
-`bun run build:paseo-app`, since Paseo cannot build it).
+(`packages/cli/src/web/main.ts`) and a shared file (`web/viewer.ts`).
 
 Vite builds its scripts (`packages/ui/build.ts`). Run from source, the command builds them on first
 use and keeps them in `node_modules/.cache/raven`, used again until a file they were built from
@@ -34,7 +32,7 @@ as soon as it is saved.
 What it is built from:
 
 - TanStack Router for routes and for state kept in the address. Not TanStack Start: there is no
-  server of ours behind a shared file or Paseo's panel.
+  server of ours behind a shared file.
 - TanStack Query for data. Not TanStack DB.
 - TanStack Form for every form.
 - TanStack Markdown wherever Markdown is shown.
@@ -132,4 +130,4 @@ Before using ui-sdk, follow the ui-sdk skill if it's installed, and read
 `node_modules/@ui-sdk/react/docs/core.md` by heading, and read `rendering.md` next to it.
 
 A sheet over the review is `components/sheet.tsx`: ui-sdk's dialog kept inside the app (`inline`),
-so that in Paseo it covers the panel and not Paseo.
+so that inside somebody else's page it covers the app and not their page.

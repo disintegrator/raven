@@ -1,7 +1,7 @@
 # Settings
 
 Settings are one TOML file that belongs to you. Nothing in a repository under review can change
-it, and no host (Paseo or any other) owns it.
+it, and no host owns it.
 
 | Where | When |
 |---|---|
@@ -90,7 +90,7 @@ A program name is looked for on the `PATH`, in this order:
 1. If you have allowed the repository's own tools (next section): the folders its dependencies
    install programs into.
 2. The project's environment, when mise gives one.
-3. The environment the tool itself started with (for the Paseo plugin: the Paseo daemon's).
+3. The environment the tool itself started with.
 
 Entries of the `PATH` that are not full paths, such as `.`, are passed over.
 
@@ -112,7 +112,7 @@ worktree is and whenever it is made: a new agent worktree needs no new answer.
 
 **It is kept on this machine, by raven**: in `trusted.json` in raven's state folder
 (`$XDG_STATE_HOME/raven`, usually `~/.local/state/raven`). Not in a repository, and not in a
-host's own settings, which Paseo deletes when a plugin is removed. The command line and every host
+host's own settings. The command line and every host
 read the same file. Take an answer back with "Stop allowing" in the sheet.
 
 ```sh

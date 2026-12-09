@@ -208,8 +208,8 @@ The review app (`packages/ui/src/app`) keeps what it knows in four places:
 | The canvas | Where the reviewer is and went: the trees open (a file's, or a line of inquiry's), the side trips from each | `features/canvas/store.ts`, saved with the review as `raven.canvas` |
 | The rest | What a part shows for now: a composer, find, the map | Not kept |
 
-Only the canvas is saved with the review. That is what makes a review look the same in Paseo's
-panel, in a browser page and in a shared file.
+Only the canvas is saved with the review. That is what makes a review look the same in every browser page
+and in a shared file.
 
 One choice about how a page shows things is remembered by the browser instead, for every review it
 opens: whether the outline is open (`raven.outline` in its storage).

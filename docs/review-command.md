@@ -1,6 +1,6 @@
 # Asking for a review from a terminal
 
-`raven review` opens the review in a browser and waits for an answer. It is for use outside Paseo:
+`raven review` opens the review in a browser and waits for an answer. It is for use
 by you, or by an agent that wants you to look at what it changed.
 
 ```sh
@@ -34,8 +34,8 @@ or has not been run yet, the buttons read **Send N comments when asked** and **A
 comments when asked**: your answer is kept, and the next command that asks gets it at once. A bar
 says so, with **Take it back**.
 
-Your marks and comments are saved with the review, not with the page. The Review panel in Paseo
-shows the same ones: both save a review under its pull request, which the command learns from GitHub
+Your marks and comments are saved with the review, not with the page. `raven serve` shows the
+same ones: both save a review under its pull request, which the command learns from GitHub
 through `gh`, and under its branch when there is none.
 
 **To hand the review to somebody**, press **Share** in the page, or run `raven share`: one file
