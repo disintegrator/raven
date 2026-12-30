@@ -13,7 +13,35 @@ on:
 permissions: {}
 
 jobs:
+  page:
+    name: Build the shared Wasm page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      checksum: ${{ steps.page.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-blood
+        with:
+          wasm: 'true'
+      - id: page
+        run: |
+          scripts/tool.sh pagebuild
+          echo "checksum=$(sha256sum blood/web/dist/page.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          scripts/porcelain.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-page
+          path: blood/web/dist/page.html
+          if-no-files-found: error
+          retention-days: 1
+
   native:
+    needs: page
     name: ${{ matrix.target }}
     permissions:
       contents: read
@@ -23,7 +51,7 @@ jobs:
         include:
           - { target: linux-x64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
-          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-arm64, runner: macos-latest }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -31,12 +59,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-blood
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-page
+          path: blood/out/page
       - name: Build and run on the target platform
         env:
+          PAGE_SHA: ${{ needs.page.outputs.checksum }}
           TAG: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
-          scripts/build.sh --version "$TAG" --target "$TARGET"
+          test "$(shasum -a 256 blood/out/page/page.html | cut -d' ' -f1)" = "$PAGE_SHA"
+          scripts/build.sh --page blood/out/page/page.html --version "$TAG" --target "$TARGET"
           export RAVEN_BIN="$PWD/dist/raven-$TARGET"
           test "$("$RAVEN_BIN" --version)" = "raven $TAG"
           scripts/tool.sh probe smoke

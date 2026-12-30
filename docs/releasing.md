@@ -18,7 +18,7 @@ the workspace shipped to users. No JavaScript toolchain is required.
 |---|---|
 | `raven-linux-x64` | Ubuntu 24.04, x86-64 |
 | `raven-linux-arm64` | Ubuntu 24.04, arm64 |
-| `raven-darwin-arm64` | macOS 15, Apple silicon |
+| `raven-darwin-arm64` | `macos-latest`, Apple silicon |
 
 `scripts/build.sh` accepts `--version v1.2.3` (default `dev`), `--target linux-arm64` (must be the
 build machine) and `--out DIR` (absolute or relative to this repository; only the release files are
@@ -43,9 +43,11 @@ a changed checkout or files left untracked. Generated artifacts belong under the
 
 `.github/workflows/build.yml` is shared with the release. The shared
 [setup action](../.github/actions/setup-blood/action.yml) uses `jdx/mise-action` to install Blood
-from `mise.toml`. It checks out the UI at the revision in `blood/package.lock` and installs Clang
-and the Wasm linker with the platform package manager. Each runner
-builds and runs its own artifact, including the CLI tests. Only release runs upload these artifacts
+from `mise.toml`. It checks out the UI at the revision in `blood/package.lock` and uses the runner’s Clang.
+The build matrix shares one Wasm page built on Linux. The page job uses an existing `wasm-ld`
+or installs `lld-18` if missing. Each runner checks the temporary page artifact against the page
+job’s digest, embeds it with `scripts/build.sh --page FILE` and runs the native CLI tests. macOS
+needs only Xcode’s native compiler. Only release runs upload the native binaries
 and run **Collect binaries**. That job checks the notices match,
 combines and verifies `SHA256SUMS`, and collects the three binaries. When upgrading Blood, update
 the mise and workspace pins, package lock, browser build and license check together.
