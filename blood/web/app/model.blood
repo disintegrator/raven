@@ -1,0 +1,375 @@
+/// What the page knows, and everything it can be asked to do.
+namespace raven.web
+
+/// Everything that can happen in the page: a control Blood drew, a key, or a control of the
+/// document pane, which hands back the message it was given (`Action`).
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Msg {
+    /// `path` is a file of the change.
+    Pick { path: str }
+    File { forward: bool }
+    Hunk { forward: bool }
+    /// A line of the pane, by its row.
+    Row { row: u64, extend: bool }
+    Rows { from: u64, to: u64 }
+    Line { down: bool, extend: bool }
+    Word { row: u64, column: u64, name: str, open: bool }
+    Go { place: raven.contract.Place }
+    Viewed
+    /// One unit of the file on show, by its key; without one, the unit the chosen line is in.
+    Unit { key: str }
+    UnitViewed { key: Option<str> }
+    Whole
+    Outline
+    Refresh
+    Show { screen: Screen }
+    /// Out of whatever is open, one thing at a time.
+    Back
+    Filter { text: str }
+    LookUp
+    ClosePlaces
+    Write { question: bool }
+    Rewrite { question: bool, id: str }
+    /// What a draft reads now. The box in the browser has it already.
+    Typed { draft: u64, text: str }
+    Save { draft: u64 }
+    Discard { draft: u64 }
+    /// Puts a draft on the lines chosen now, when its own can't be told any more.
+    Aim { draft: u64 }
+    Delete { id: str, revision: u64 }
+    Prepare { decision: raven.contract.Decision }
+    /// The prepared text was copied or saved to a file.
+    Exported
+    /// The person says they delivered it.
+    Sent
+    Dismiss
+    Key { key: str }
+}
+
+@derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum Screen { File, Review, Prepared, Help }
+
+/// What an answer is to. Its own request is gone by then.
+pub enum Wait {
+    Open
+    Read { path: str }
+    Mark
+    Save { draft: u64 }
+    Delete
+    LookUp { name: str }
+    GoTo
+    Prepare { decision: raven.contract.Decision, snapshot_id: str }
+    Ack
+}
+
+/// `snapshot_id` is what was open when it was asked.
+pub struct Waiting { pub id: u64, pub what: Wait, pub snapshot_id: str }
+
+/// A line of the file as it is shown: of its diff, or of the whole file with its diff in it.
+pub struct Line {
+    pub kind: raven.contract.RowKind
+    pub base: Option<u64>
+    pub head: Option<u64>
+    pub text: str
+    /// What stands above it, where lines were left out.
+    pub gap: Option<str> = .None
+}
+
+/// A comment or a question being written. The host has nothing of it until it is saved.
+pub struct Draft {
+    pub n: u64
+    pub question: bool
+    /// The one it rewords.
+    pub id: Option<str>
+    pub revision: Option<u64>
+    pub anchor: raven.contract.Anchor
+    /// The snapshot `anchor` was chosen in. Empty when it was the host's: that may name lines that
+    /// read otherwise by now.
+    pub snapshot_id: str = ""
+    pub text: str
+    pub saving: bool = false
+    /// To be saved once its file is read and its lines are found to read the same.
+    pub checking: bool = false
+    /// Its lines read otherwise now. It isn't saved until it is put on others.
+    pub lost: bool = false
+    pub fault: str = ""
+}
+
+pub struct Prepared {
+    /// What was open when it was asked for.
+    pub snapshot_id: str
+    pub decision: raven.contract.Decision
+    pub ticket: str
+    pub text: str
+    pub exported: bool = false
+    pub sending: bool = false
+}
+
+pub struct Found {
+    pub name: str
+    pub places: Vec<raven.contract.FoundPlace>
+    pub precise: bool
+}
+
+pub struct Notice { pub text: str, pub bad: bool }
+
+pub struct Model {
+    pub dark: bool = true
+    pub base: Option<str> = .None
+    pub head: Option<str> = .None
+    pub next_id: u64 = 1
+    /// Requests to send, one JSON object each.
+    pub out: Vec<str> = []
+    pub waiting: Vec<Waiting> = []
+    pub opened: bool = false
+    /// Why there is no change to show.
+    pub fault: str = ""
+    pub change: raven.contract.Change = nothing()
+    pub review: raven.contract.Review = unreviewed()
+    /// Read files of this snapshot, and why others can't be.
+    pub files: Map<str, raven.contract.FileContent> = Map.new()
+    pub unreadable: Map<str, str> = Map.new()
+    pub path: str = ""
+    pub whole: bool = false
+    pub rows: Vec<Line> = []
+    /// The lines chosen: the end that moves, and the one that stays.
+    pub at: u64 = 0
+    pub from: u64 = 0
+    /// Where to go once the file's text is here.
+    pub goal: Option<raven.contract.Place> = .None
+    /// Goes up when the pane has to bring `at` into view.
+    pub reveal: u64 = 0
+    pub word: str = ""
+    pub column: u64 = 0
+    pub screen: Screen = .File
+    pub drafts: Vec<Draft> = []
+    pub next_draft: u64 = 1
+    pub prepared: Option<Prepared> = .None
+    pub found: Option<Found> = .None
+    pub notice: Option<Notice> = .None
+    /// An agent pointed here while the reviewer was writing.
+    pub pointed: Option<raven.contract.Place> = .None
+    pub stale: bool = false
+    pub filter: str = ""
+    pub outline: bool = true
+    /// Room for the files or the pane, not both.
+    pub narrow: bool = false
+    /// Goes up when what the pane shows changed.
+    pub pane: u64 = 1
+    /// What `frame` last gave the browser.
+    pub given: u64 = 0
+    pub giving: str = ""
+    /// The file the outline was last scrolled to.
+    pub outlined: str = ""
+}
+
+priv fn nothing() -> raven.contract.Change {
+    let side = raven.contract.Side { rev: "", commit: .None, tree: "" }
+    raven.contract.Change { version: 0, review_id: "", snapshot_id: "", root: "", base: side.clone(), head: side, totals: raven.contract.Totals {}, files: [] }
+}
+
+priv fn unreviewed() -> raven.contract.Review {
+    raven.contract.Review { review_id: "", revision: 0, marks: [], comments: [], questions: [], at: .None }
+}
+
+/// Which file of the change `path` is.
+pub fn file_index(m: Model, path: str) -> Option<u64> {
+    for i in 0..m.change.files.len() { if m.change.files[i].path == path { return .Some(i) } }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Seen { No, Changed, Yes }
+
+pub fn unit_seen(m: Model, key: str) -> Seen {
+    for mark in m.review.marks {
+        if mark.unit == key { return if mark.state is .Viewed { .Yes } else { .Changed } }
+    }
+    .No
+}
+
+/// A file is viewed when all its units are, and changed when any was viewed and reads otherwise now.
+pub fn file_seen(m: Model, f: raven.contract.File) -> Seen {
+    let all = !f.units.is_empty()
+    for unit in f.units {
+        match unit_seen(m, unit.key) {
+            .Changed => return .Changed,
+            .No => { all = false },
+            .Yes => (),
+        }
+    }
+    if all { .Yes } else { .No }
+}
+
+pub fn seen_units(m: Model) -> u64 {
+    let n: u64 = 0
+    for f in m.change.files { for unit in f.units { if unit_seen(m, unit.key) is .Yes { n += 1 } } }
+    n
+}
+
+pub fn matches_filter(m: Model, path: str) -> bool {
+    m.filter.is_empty() || std.text.ascii_lower_str(path).contains(std.text.ascii_lower_str(m.filter))
+}
+
+pub fn unsent(m: Model, question: bool) -> u64 {
+    let n: u64 = 0
+    if question { for q in m.review.questions { if !q.sent { n += 1 } } } else { for c in m.review.comments { if !c.sent { n += 1 } } }
+    n
+}
+
+pub fn selection(m: Model) -> (u64, u64) { if m.at < m.from { (m.at, m.from) } else { (m.from, m.at) } }
+
+/// The lines `lo` to `hi` of the pane as a place to write about: at head where any of them is there,
+/// else at base. A file with no text is written about as a whole.
+pub fn anchor_of(m: Model, lo: u64, hi: u64) -> Option<raven.contract.Anchor> {
+    let .Some(i) = file_index(m, m.path) else { return .None }
+    let f: view raven.contract.File = m.change.files[i]
+    let gone = f.status is .Deleted
+    if m.rows.is_empty() {
+        if f.units.is_empty() || f.skipped is .None { return .None }
+        return .Some(raven.contract.Anchor {
+            unit: f.units[0].key.clone(), path: m.path.clone(), side: if gone { .Base } else { .Head },
+            lines: raven.contract.Lines { start: 0, end: 0 }, quote: "",
+        })
+    }
+    let side: raven.contract.SideName = .Base
+    for r in lo..hi + 1 { if m.rows[r].head is .Some(_) { side = .Head } }
+    let start: u64 = 0
+    let end: u64 = 0
+    let quote = ""
+    for r in lo..hi + 1 {
+        let .Some(n) = line_at(m.rows[r], side) else { continue }
+        if start == 0 { start = n } else { quote.push("\n") }
+        end = n
+        quote.push(m.rows[r].text)
+    }
+    .Some(raven.contract.Anchor { unit: unit_at(f, side, start), path: m.path.clone(), side, lines: raven.contract.Lines { start, end }, quote })
+}
+
+pub fn line_at(row: Line, side: raven.contract.SideName) -> Option<u64> {
+    if side is .Head { row.head } else { row.base }
+}
+
+/// The declaration that holds the line, else what is left of the file, else the unit nearest to it:
+/// unchanged lines around a declaration are in neither.
+pub fn unit_at(f: raven.contract.File, side: raven.contract.SideName, line: u64) -> str {
+    let rest: Option<str> = .None
+    let near = ""
+    let off = std.u64.MAX
+    for unit in f.units {
+        if unit.kind is .Rest { rest = .Some(unit.key.clone()); continue }
+        let d: u64 = match if side is .Head { unit.head } else { unit.base } {
+            .Some(l) => if line < l.start { l.start - line } else if line > l.end { line - l.end } else { return unit.key.clone() },
+            .None => std.u64.MAX - 1,
+        }
+        if d < off { off = d; near = unit.key.clone() }
+    }
+    rest ?? near
+}
+
+/// The unit a row belongs to, or nothing for an unchanged line that no changed declaration holds.
+pub fn unit_of(f: raven.contract.File, row: Line) -> Option<u64> {
+    for u in 0..f.units.len() {
+        if f.units[u].kind is .Rest { continue }
+        if holds(f.units[u].head, row.head) || holds(f.units[u].base, if row.head is .Some(_) { .None } else { row.base }) { return .Some(u) }
+    }
+    if row.kind is .Context { return .None }
+    for u in 0..f.units.len() { if f.units[u].kind is .Rest { return .Some(u) } }
+    .None
+}
+
+priv fn holds(lines: Option<raven.contract.Lines>, line: Option<u64>) -> bool {
+    if lines is .Some(l) && line is .Some(n) { l.start <= n && n <= l.end } else { false }
+}
+
+/// Whether the file is more than one thing to mark.
+pub fn split(f: raven.contract.File) -> bool { f.units.len() > 1 || (f.units.len() == 1 && f.units[0].kind is .Declaration) }
+
+pub fn unit_name(unit: raven.contract.Unit) -> str { if unit.kind is .Rest { "Outside declarations" } else { unit.name.clone() } }
+
+/// Whether an anchor's lines read now as it quotes them, by the text of its file. `.None` when that
+/// isn't here. The host quotes lines afresh on every save, so nothing is saved before this is true.
+pub fn reads_same(m: Model, a: raven.contract.Anchor) -> Option<bool> {
+    let .Some(i) = file_index(m, a.path) else { return .Some(false) }
+    if m.change.files[i].skipped is .Some(_) { return .Some(a.lines.start == 0) }
+    if m.unreadable.contains(a.path) { return .Some(false) }
+    let .Some(c) = m.files.get_view(a.path) else { return .None }
+    if a.lines.start == 0 { return .Some(false) }
+    let lines = lines_of(if a.side is .Head { c.head ?? "" } else { c.base ?? "" })
+    if a.lines.end > lines.len() { return .Some(false) }
+    let now = ""
+    for n in a.lines.start..a.lines.end + 1 {
+        if n > a.lines.start { now.push("\n") }
+        now.push(lines[n - 1])
+    }
+    .Some(now == a.quote)
+}
+
+/// Whether what was prepared is about files that have changed since.
+pub fn is_old(m: Model, p: Prepared) -> bool { m.stale || p.snapshot_id != m.change.snapshot_id }
+
+/// The row a comment stands under: its last, when all its lines are on the page and read as they did.
+pub fn row_of(m: Model, anchor: raven.contract.Anchor) -> Option<u64> {
+    let now = ""
+    let next = anchor.lines.start
+    for r in 0..m.rows.len() {
+        if line_at(m.rows[r], anchor.side) != .Some(next) { continue }
+        if next > anchor.lines.start { now.push("\n") }
+        now.push(m.rows[r].text)
+        if next == anchor.lines.end { return if now == anchor.quote { .Some(r) } else { .None } }
+        next += 1
+    }
+    .None
+}
+
+/// A file's lines, without the empty one after a last newline.
+pub fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            out.push(text[from..i].clone())
+            from = i + 1
+        }
+    }
+    if from < text.len() { out.push(text[from..text.len()].clone()) }
+    out
+}
+
+/// The rows of a file: Git's, or with `whole` all of its lines with Git's in their places.
+pub fn rows_of(c: raven.contract.FileContent, whole: bool) -> Vec<Line> {
+    let rows: Vec<Line> = []
+    let all: Vec<str> = if whole || c.hunks.is_empty() {
+        if c.head is .Some(text) { lines_of(text) } else if c.hunks.is_empty() { lines_of(c.base ?? "") } else { [] }
+    } else { [] }
+    let base: u64 = 0
+    let head: u64 = 0
+    for h in c.hunks {
+        let first = true
+        for row in h.rows {
+            if first && !all.is_empty() {
+                // Git names the line before a side that has none of the hunk's lines.
+                let upto = if h.head_count == 0 { h.head_start } else { h.head_start - 1 }
+                while head < upto && head < all.len() {
+                    rows.push(Line { kind: .Context, base: .Some(base + 1), head: .Some(head + 1), text: all[head].clone() })
+                    base += 1
+                    head += 1
+                }
+            }
+            let gap: Option<str> = if first && all.is_empty() { .Some(h.section.clone()) } else { .None }
+            first = false
+            if row.base is .Some(n) { base = n }
+            if row.head is .Some(n) { head = n }
+            rows.push(Line { kind: row.kind, base: row.base, head: row.head, text: row.text.clone(), gap })
+        }
+    }
+    let only_base = c.head is .None
+    while head < all.len() {
+        rows.push(Line { kind: .Context, base: .Some(base + 1), head: if only_base { .None } else { .Some(head + 1) }, text: all[head].clone() })
+        base += 1
+        head += 1
+    }
+    rows
+}

@@ -1,0 +1,34 @@
+/// Text as wide as this browser draws it. Blood's own web surface gives every character one width
+/// (`ui.OutlineText`), and then words lose their ends or squeeze.
+namespace ui.web
+
+/// `widths` has 95 characters, space to `~`, for each of the faces 0 to 6, as parts of the font's size.
+pub struct Measured { pub widths: Vec<f32> = [] }
+
+/// A character the table hasn't got. Most the page draws itself are arrows, dashes and dots.
+priv const OTHER: f32 = 0.86
+
+priv fn Measured.ems(t: Measured, face: u8, bytes: Vec<u8>, at: u32, len: u32) -> f32 {
+    let from = at.to_u64()
+    let to = std.num.min(from + len.to_u64(), bytes.len())
+    let row = if face <= 6 { face.to_u64() * 95 } else { 0 }
+    let w: f32 = 0.0
+    for i in from..to {
+        let c = bytes[i]
+        if c >= ' ' && c <= '~' && row + 95 <= t.widths.len() { w += t.widths[row + (c - ' ').to_u64()] } else if ui.utf8_is_lead(c) { w += OTHER }
+    }
+    w
+}
+
+impl ui.engine.TextSystem for ui.web.Measured {
+    fn line(t: ui.web.Measured, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let m = ui.OutlineText {}.line(font, bytes, at, len)
+        // Up to a whole point: a label a hair too narrow loses its last letter.
+        ui.engine.GlyphMetrics { w: std.f32.ceil(t.ems(font.face, bytes, at, len) * font.effective_scale() * 13.0), ..m }
+    }
+    /// Nothing the page draws wraps: what is read is in the document pane.
+    fn wrap(_t: ui.web.Measured, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        ui.OutlineText {}.wrap(font, bytes, at, len, width)
+    }
+    fn empty(_t: ui.web.Measured, font: ui.Font) -> ui.engine.GlyphMetrics { ui.OutlineText {}.empty(font) }
+}

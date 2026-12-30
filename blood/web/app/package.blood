@@ -1,0 +1,15 @@
+/// The review page. Pure state in `model`, `update` and `pane`, drawn by `view`; `frame` is what
+/// the browser calls. It reaches nothing outside itself: requests leave as text, answers come in as text.
+Package {
+    name: "raven.web"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "raven.contract", source: .Path { path: "../contract" } }
+        Dep { name: "ui", source: .Path { path: "../ui" }, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Path { path: "../ui/tokens" } }
+        Dep { name: "ui.web", source: .Path { path: "../ui/web" } }
+    ]
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "raven_*"] }
+}

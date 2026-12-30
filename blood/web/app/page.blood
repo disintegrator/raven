@@ -1,0 +1,116 @@
+/// What the browser calls, beside the frame exports the build adds from Blood's own preview host
+/// (`frame.blood`): lines from the host, messages from the pane, and what the page has to say.
+namespace raven.web
+
+@derive(std.Json)
+priv struct Settings {
+    dark: bool
+    narrow: bool
+    base: Option<str>
+    head: Option<str>
+    /// How wide the browser draws each character (`ui.web.Measured`).
+    widths: Vec<f32>
+}
+
+/// Once, before the first frame: sets the page up and asks for the change.
+@export("raven_start")
+pub fn raven_start(handle: u64, bytes: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(bytes) ?? return false
+    let given = std.json.decode<Settings>(text) ?? return false
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.text = ui.web.Measured { widths: given.widths.clone() }
+    s.model.dark = given.dark
+    s.model.narrow = given.narrow
+    s.model.outline = !given.narrow
+    s.model.base = given.base.clone()
+    s.model.head = given.head.clone()
+    refresh(mut s.model)
+    true
+}
+
+@derive(std.Json, Copy)
+priv struct Looks { dark: bool, narrow: bool }
+
+/// When the browser's colours or its room change.
+@export("raven_look")
+pub fn raven_look(handle: u64, bytes: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(bytes) ?? return false
+    let now = std.json.decode<Looks>(text) ?? return false
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.dark = now.dark
+    if s.model.narrow != now.narrow {
+        s.model.narrow = now.narrow
+        s.model.outline = !now.narrow
+    }
+    s.surface.win.invalidate()
+    true
+}
+
+/// A line of the host's.
+@export("raven_receive")
+pub fn raven_receive(handle: u64, bytes: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(bytes) ?? return false
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.win.invalidate()
+    receive(mut s.model, text)
+}
+
+/// A message of the pane's, or a key.
+@export("raven_do")
+pub fn raven_do(handle: u64, bytes: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(bytes) ?? return false
+    let msg = std.json.decode<Msg>(text) ?? return false
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.win.invalidate()
+    apply(mut s.model, msg)
+    true
+}
+
+/// Readies something to be copied out and says how many bytes it is: 0 a request to send, 1 the
+/// pane when it changed, 2 the chosen lines. Nothing to give is 0 bytes.
+@export("raven_take")
+pub fn raven_take(handle: u64, what: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.giving = ""
+    if what == 0 {
+        s.model.giving = s.model.out.remove(0) ?? ""
+    } else if what == 1 {
+        if s.model.given != s.model.pane {
+            s.model.given = s.model.pane
+            s.model.giving = std.json.encode(pane(s.model))
+        }
+    } else { s.model.giving = std.json.encode(cursor(s.model)) }
+    s.model.giving.len().to_u32()
+}
+
+@export("raven_copy")
+pub fn raven_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.model.giving.len()
+    if out.len() < n { return 0u32 }
+    for i in 0..n { out[i] = s.model.giving.byte(i) }
+    n.to_u32()
+}
+
+/// After a frame: brings the file on show into the outline's view. True when that moved it.
+@export("raven_settle")
+pub fn raven_settle(handle: u64, now_ns: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.outlined == s.model.path || !s.model.outline { return false }
+    let list = ui.key("page").child("body").child("outline").child("files")
+    let .Some(row) = s.surface.win.rect_of(list.child(s.model.path)) else { return false }
+    let .Some(box) = s.surface.win.rect_of(list) else { return false }
+    let .Some(range) = s.surface.win.scroll_range_of(list) else { return false }
+    s.model.outlined = s.model.path.clone()
+    let by = if row.y < box.y { row.y - box.y - 40.0 } else if row.y + ROW > box.y + box.h { row.y + ROW - box.y - box.h + 40.0 } else { return false }
+    let moved = s.surface.win.eph.scroll_by(list, by, range.most, now_ns)
+    s.surface.win.invalidate()
+    moved
+}

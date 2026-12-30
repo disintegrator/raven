@@ -1,0 +1,283 @@
+/// The document pane: what the browser lays out as text, so that it wraps and can be selected. Blood
+/// says what is in it, in blocks; the browser draws them and hands back the messages of their controls.
+namespace raven.web
+
+/// A block with the id and content it had stays the element it was, with its selection and focus.
+@derive(std.Json)
+pub struct Pane {
+    /// What is shown. Each keeps its own scroll position.
+    pub key: str
+    pub blocks: Vec<Block>
+    /// Words that would be lost on leaving.
+    pub unsaved: bool
+}
+
+/// The chosen lines, apart from the blocks: they move often and change none of them.
+@derive(std.Json, Eq)
+pub struct Cursor { pub from: u64, pub to: u64, pub at: u64, pub reveal: u64, pub word: str }
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Block {
+    /// Rows from `first` on, by their place in the pane.
+    Code { id: str, first: u64, rows: Vec<PaneRow> }
+    Gap { id: str, text: str }
+    Unit { id: str, name: str, additions: u64, deletions: u64, seen: str, action: Action }
+    Thread { id: str, question: bool, label: str, tag: str, quote: str, body: str, at_ms: u64, replies: Vec<raven.contract.Reply>, actions: Vec<Action> }
+    /// `text` is what it began with, for a box that isn't there yet.
+    Draft { id: str, draft: u64, label: str, quote: str, text: str, hint: str, saving: bool, fault: str, save: Action, others: Vec<Action> }
+    Title { id: str, text: str, detail: str }
+    Say { id: str, text: str, bad: bool }
+    Keys { id: str, keys: Vec<KeyName> }
+    /// Text to deliver. The browser offers to copy and save it, and says so with `Exported`.
+    Text { id: str, text: str, name: str, off: bool }
+    Actions { id: str, actions: Vec<Action> }
+}
+
+@derive(std.Json)
+pub struct PaneRow {
+    pub kind: raven.contract.RowKind
+    @std.Json(omit_empty) pub base: Option<u64>
+    @std.Json(omit_empty) pub head: Option<u64>
+    pub text: str
+}
+
+@derive(std.Json)
+pub struct KeyName { pub key: str, pub does: str }
+
+@derive(std.Json)
+pub struct Action { pub label: str, pub message: Msg, pub main: bool = false, pub off: bool = false }
+
+/// Rows in one block. Enough that a file of thousands of lines is few elements to compare.
+priv const BLOCK_ROWS: u64 = 100
+
+pub fn cursor(m: Model) -> Cursor {
+    let (from, to) = selection(m)
+    Cursor { from, to, at: m.at, reveal: m.reveal, word: m.word.clone() }
+}
+
+pub fn pane(m: Model) -> Pane {
+    let blocks: Vec<Block> = []
+    let key = match m.screen {
+        .File => { file_blocks(m, mut blocks); "file:${m.path}:${m.whole}" },
+        .Review => { review_blocks(m, mut blocks); "review" },
+        .Prepared => { prepared_blocks(m, mut blocks); "prepared" },
+        .Help => { help_blocks(mut blocks); "help" },
+    }
+    let unsaved = false
+    for d in m.drafts { if !d.text.trim().is_empty() { unsaved = true } }
+    Pane { key, blocks, unsaved }
+}
+
+priv fn line_out(mut out: Vec<Block>, id: str, text: str, bad: bool) { out.push(.Say { id: id.clone(), text: text.clone(), bad }) }
+
+pub fn why_skipped(skip: raven.contract.Skip) -> str {
+    match skip {
+        .Binary => "A binary file. There is no text to show.",
+        .TooLarge => "Too large to show: more than 2 MiB.",
+        .OverBudget => "Not read: the files before it took all the room one change has.",
+        .Submodule => "A submodule. Its commit changed.",
+        .PathEncoding => "Its path isn’t UTF-8, so it can’t be read here.",
+    }
+}
+
+/// A comment or a question, whichever it is.
+priv struct Said {
+    id: str, question: bool, revision: u64, anchor: raven.contract.Anchor, body: str, sent: bool, outdated: bool, at_ms: u64
+    replies: Vec<raven.contract.Reply>
+}
+
+priv fn all_said(m: Model) -> Vec<Said> {
+    let out: Vec<Said> = []
+    for c in m.review.comments { out.push(Said { id: c.id.clone(), question: false, revision: c.revision, anchor: c.anchor.clone(), body: c.body.clone(), sent: c.sent, outdated: c.outdated, at_ms: c.at_ms, replies: [] }) }
+    for q in m.review.questions { out.push(Said { id: q.id.clone(), question: true, revision: q.revision, anchor: q.anchor.clone(), body: q.body.clone(), sent: q.sent, outdated: q.outdated, at_ms: q.at_ms, replies: q.replies.clone() }) }
+    out
+}
+
+pub fn lines_label(a: raven.contract.Anchor) -> str {
+    let was = if a.side is .Base { " before the change" } else { "" }
+    if a.lines.start == 0 { "the file" } else if a.lines.start == a.lines.end { "line ${a.lines.start}$was" } else { "lines ${a.lines.start}–${a.lines.end}$was" }
+}
+
+priv fn rewriting(m: Model, id: str) -> bool {
+    for d in m.drafts { if d.id == .Some(id.clone()) { return true } }
+    false
+}
+
+/// `elsewhere` when it doesn't stand under its lines: then it says which they are, and how they read.
+priv fn thread(m: Model, s: Said, elsewhere: bool) -> Block {
+    let actions: Vec<Action> = []
+    if elsewhere && file_index(m, s.anchor.path) is .Some(_) && !s.outdated && s.anchor.lines.start > 0 && !(m.screen is .File) {
+        actions.push(Action { label: "Show", message: .Go { place: raven.contract.Place { path: s.anchor.path.clone(), side: s.anchor.side, line: s.anchor.lines.end } } })
+    }
+    if !s.sent {
+        actions.push(Action { label: "Edit", message: .Rewrite { question: s.question, id: s.id.clone() } })
+        actions.push(Action { label: "Delete", message: .Delete { id: s.id.clone(), revision: s.revision } })
+    }
+    let whose = if s.question { "Question" } else { "Comment" }
+    let place = lines_label(s.anchor)
+    Block.Thread {
+        id: "said:${s.id}",
+        question: s.question,
+        label: if m.screen is .File { "$whose on $place" } else { "$whose on ${s.anchor.path}, $place" },
+        tag: if s.outdated { "Outdated" } else if s.sent { if s.question && s.replies.is_empty() { "Waiting for an answer" } else { "Sent" } } else { "Not sent" },
+        quote: if elsewhere { s.anchor.quote.clone() } else { "" },
+        body: s.body.clone(), at_ms: s.at_ms, replies: s.replies.clone(), actions,
+    }
+}
+
+priv fn draft_block(m: Model, d: Draft, elsewhere: bool) -> Block {
+    let whose = if d.question { "Ask about" } else { "Comment on" }
+    let others: Vec<Action> = []
+    if d.lost { others.push(Action { label: "Put it on the chosen lines", message: .Aim { draft: d.n } }) }
+    others.push(Action { label: if d.id is .Some(_) { "Cancel" } else { "Discard" }, message: .Discard { draft: d.n }, off: d.saving })
+    let place = lines_label(d.anchor)
+    Block.Draft {
+        id: "draft:${d.n}", draft: d.n,
+        label: if m.screen is .File { "$whose $place" } else { "$whose ${d.anchor.path}, $place" },
+        quote: if elsewhere { d.anchor.quote.clone() } else { "" },
+        text: d.text.clone(),
+        hint: if d.question { "What do you want to know?" } else { "What should change, or what did you notice?" },
+        saving: d.saving, fault: d.fault.clone(),
+        save: Action { label: if d.id is .Some(_) { "Save" } else if d.question { "Add question" } else { "Add comment" }, message: .Save { draft: d.n }, main: true, off: d.saving },
+        others,
+    }
+}
+
+priv fn file_blocks(m: Model, mut out: Vec<Block>) {
+    if !m.opened {
+        if m.fault.is_empty() { line_out(mut out, "wait", "Reading the change…", false) } else {
+            out.push(.Title { id: "fault", text: "The change can’t be read", detail: m.fault.clone() })
+            out.push(.Actions { id: "again", actions: [Action { label: "Try again", message: .Refresh, main: true }] })
+        }
+        return
+    }
+    let .Some(i) = file_index(m, m.path) else {
+        out.push(.Title { id: "none", text: "Nothing changed", detail: "${m.change.head.rev} is the same as ${m.change.base.rev}. Refresh after you edit something." })
+        return
+    }
+    let f: view raven.contract.File = m.change.files[i]
+    if f.old_path is .Some(old) && old != f.path { line_out(mut out, "moved", "Moved from $old", false) }
+    if f.skipped is .Some(skip) { line_out(mut out, "skipped", why_skipped(skip), false) }
+    if m.unreadable.get_view(m.path) is .Some(why) { line_out(mut out, "unreadable", why.to_owned(), true) }
+    let text = m.files.get_view(m.path)
+    if text is .Some(c) {
+        if c.lossy { line_out(mut out, "lossy", "Some bytes aren’t UTF-8 and show as �.", false) }
+        if c.hunks.is_empty() { line_out(mut out, "same", if f.base_mode != f.head_mode && f.status is .Modified { "Only its mode changed, from ${f.base_mode} to ${f.head_mode}." } else if m.rows.is_empty() { "The file is empty." } else { "Its text didn’t change." }, false) }
+    } else if f.skipped is .None && !m.unreadable.contains(m.path) { line_out(mut out, "wait", "Reading the file…", false) }
+
+    // What stands under a row, or above the code when its lines aren't here.
+    let loaded = text is .Some(_) || f.skipped is .Some(_) || m.unreadable.contains(m.path)
+    let under: Map<u64, Vec<Block>> = Map.new()
+    for s in all_said(m) {
+        if s.anchor.path != m.path || rewriting(m, s.id) { continue }
+        let row: Option<u64> = if s.outdated { .None } else { row_of(m, s.anchor) }
+        if row is .Some(r) { put_under(mut under, r, thread(m, s, false)) } else if loaded { out.push(thread(m, s, s.anchor.lines.start > 0)) }
+    }
+    for d in m.drafts {
+        if d.anchor.path != m.path { continue }
+        if row_of(m, d.anchor) is .Some(r) { put_under(mut under, r, draft_block(m, d, false)) } else if loaded { out.push(draft_block(m, d, d.anchor.lines.start > 0)) }
+    }
+    code_blocks(m, f, mut under, mut out)
+}
+
+priv fn put_under(mut under: Map<u64, Vec<Block>>, r: u64, move b: Block) {
+    let here = under.remove(r) ?? []
+    here.push(move b)
+    under.insert(r, here)
+}
+
+priv fn code_blocks(m: Model, f: raven.contract.File, mut under: Map<u64, Vec<Block>>, mut out: Vec<Block>) {
+    let units = split(f)
+    let unit: Option<u64> = .None
+    let rows: Vec<PaneRow> = []
+    let first: u64 = 0
+    for r in 0..m.rows.len() {
+        let row: view Line = m.rows[r]
+        let of: Option<u64> = if units { unit_of(f, row) } else { .None }
+        let heads = of is .Some(_) && of != unit
+        // Blocks end at round numbers, so that a comment changes only the one it is in.
+        if heads || row.gap is .Some(_) || r % BLOCK_ROWS == 0 { flush(mut rows, first, mut out); first = r }
+        if row.gap is .Some(section) { out.push(.Gap { id: "gap:$r", text: section.clone() }) }
+        if heads && of is .Some(u) {
+            unit = of
+            let part: view raven.contract.Unit = f.units[u]
+            let seen = unit_seen(m, part.key)
+            out.push(.Unit {
+                id: "unit:${part.key}:$r", name: unit_name(part), additions: part.additions, deletions: part.deletions,
+                seen: match seen { .Yes => "viewed", .Changed => "changed", .No => "" },
+                action: Action { label: if seen is .Yes { "Viewed" } else { "Mark viewed" }, message: .UnitViewed { key: .Some(part.key.clone()) } },
+            })
+        }
+        rows.push(PaneRow { kind: row.kind, base: row.base, head: row.head, text: row.text.clone() })
+        if under.remove(r) is .Some(blocks) {
+            flush(mut rows, first, mut out)
+            first = r + 1
+            for b in blocks { out.push(b.clone()) }
+        }
+    }
+    flush(mut rows, first, mut out)
+}
+
+priv fn flush(mut rows: Vec<PaneRow>, first: u64, mut out: Vec<Block>) {
+    if rows.is_empty() { return }
+    out.push(.Code { id: "code:$first", first, rows: std.mem.replace(mut rows, []) })
+}
+
+pub fn count(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+priv fn review_blocks(m: Model, mut out: Vec<Block>) {
+    let comments = unsent(m, false)
+    let questions = unsent(m, true)
+    let total = m.change.totals.units
+    out.push(.Title { id: "title", text: "Your review", detail: "${seen_units(m)} of $total viewed, ${count(comments, "comment", "comments")} and ${count(questions, "question", "questions")} not sent" })
+    out.push(.Actions { id: "send", actions: [
+        Action { label: "Prepare comments", message: .Prepare { decision: .Comment }, main: comments > 0, off: comments == 0 },
+        Action { label: "Prepare questions", message: .Prepare { decision: .Ask }, main: comments == 0 && questions > 0, off: questions == 0 },
+        Action { label: "Prepare approval", message: .Prepare { decision: .Approve }, off: comments > 0 || m.stale || opening(m) },
+    ] })
+    if m.stale { line_out(mut out, "stale", "The files changed since this was read. Read them again before you approve.", true) }
+    line_out(mut out, "how", if comments > 0 { "Preparing shows the text first and sends nothing. You can approve once no comment is left unsent." } else { "Preparing shows the text first and sends nothing." }, false)
+    for d in m.drafts { out.push(draft_block(m, d, true)) }
+    for sent in [false, true] {
+        for s in all_said(m) { if s.sent == sent && !rewriting(m, s.id) { out.push(thread(m, s, true)) } }
+    }
+}
+
+priv fn prepared_blocks(m: Model, mut out: Vec<Block>) {
+    let .Some(p) = m.prepared else { return }
+    let (title, name) = match p.decision {
+        .Comment => ("Comments, ready to send", "review-comments.md"),
+        .Approve => (if is_old(m, p) { "An old approval" } else { "Approval, ready to send" }, "review-approval.md"),
+        .Ask => ("Questions, ready to send", "review-questions.md"),
+    }
+    out.push(.Title { id: "title", text: title, detail: "This page can’t deliver it. Copy or save the text, give it to the agent, then say that you did." })
+    let approval = p.decision is .Approve
+    let old = is_old(m, p)
+    if old { line_out(mut out, "old", if approval {
+        "This approval is old: the files changed after it was prepared, and it doesn’t speak for them. Go back and prepare another. If you already delivered it, tell the agent which state it was for."
+    } else { "The files changed after this was prepared. It quotes them as they were." }, true) }
+    let unsaved: u64 = 0
+    for d in m.drafts { if !d.text.trim().is_empty() { unsaved += 1 } }
+    if unsaved > 0 { line_out(mut out, "drafts", "${count(unsaved, "draft isn’t", "drafts aren’t")} in it: not added to the review yet.", true) }
+    out.push(.Text { id: "text:${p.ticket}", text: p.text.clone(), name, off: old && approval })
+    out.push(.Actions { id: "sent", actions: [
+        Action { label: if p.sending { "Marking…" } else { "I delivered it: mark as sent" }, message: .Sent, main: p.exported, off: !p.exported || p.sending },
+        Action { label: "Back, nothing sent", message: .Show { screen: .Review }, off: p.sending },
+    ] })
+}
+
+priv fn help_blocks(mut out: Vec<Block>) {
+    out.push(.Title { id: "title", text: "Keys", detail: "" })
+    let keys: Vec<KeyName> = []
+    for (k, does) in [
+        ("J  K", "Next and previous file"), ("N  P", "Next and previous change in the file"),
+        ("↓  ↑", "Next and previous line; with Shift, choose several"),
+        ("V", "Mark the file viewed, or take that back"), ("Shift V", "The same for the declaration the line is in"),
+        ("F", "The diff or the whole file"), ("C", "Comment on the chosen lines"), ("A", "Ask about the chosen lines"),
+        ("U", "Look up the chosen name"), ("S", "Your review: read it through and send it"), ("O", "Show or hide the files"),
+        ("R", "Read the change again"), ("Esc", "Close what is open"), ("?", "These keys"),
+    ] { keys.push(KeyName { key: k.clone(), does: does.clone() }) }
+    out.push(.Keys { id: "keys", keys })
+    line_out(mut out, "mouse", "Click a line to choose it, Shift-click for several, or select text. Click a name to choose it; Ctrl-click or Cmd-click looks it up.", false)
+}
