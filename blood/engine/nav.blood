@@ -1,0 +1,799 @@
+namespace raven.engine
+
+/// How a host runs language servers.
+pub struct NavOptions {
+    /// Where the reviewer's answers about repositories are kept: `trust_folder()`.
+    pub trust_dir: str
+    /// Each server leads a process group of its own. `false` for a host whose runner ends its whole group.
+    pub own_group: bool = true
+    /// Starts the servers a change needs as it opens, not at the first lookup.
+    pub prewarm: bool = false
+}
+
+pub enum NavEvent {
+    /// Once for every `look_up`.
+    Answered { request: u64, precise: raven.contract.Precise }
+    /// `status` would give something else.
+    Changed
+}
+
+/// Servers for one review at a time. It never waits: call `step`, about every 20 ms while `busy`. It holds
+/// processes, so it has to be closed.
+pub linear struct Nav {
+    priv options: NavOptions
+    priv limits: NavLimits
+    priv settings: Settings
+    priv settings_stamp: str
+    priv trust_stamp: str
+    priv repo: Option<Repo>
+    priv tools: raven.contract.OwnTools
+    priv shown: Option<Shown>
+    /// Why no server can be asked about this review. Empty when one can.
+    priv closed: str
+    priv base_tree: str
+    priv blobs: Map<str, str>
+    /// The servers the change would use, the one with most files first.
+    priv needs: Vec<Need>
+    priv servers: Vec<Server>
+    priv fetches: Vec<Fetch>
+    priv tries: Vec<Try>
+    priv refusals: Vec<Refusal>
+    priv crashes: Map<str, Vec<u64>>
+    priv wants: Vec<Want>
+    priv next: u64
+    priv out: Vec<NavEvent>
+    priv measured: u64
+    priv looked: u64
+    priv told: str
+}
+
+/// A server that files of the change would use. `path` is one of them.
+priv struct Need { key: str, row: ServerRow, folder: str, path: str, language: str, files: u64 }
+
+/// A server on its way: what is left to try, and what was.
+priv struct Try { key: str, row: ServerRow, folder: str, path: str, language: str, left: Vec<FoundCommand>, env: Vec<str>, note: str, failed: Vec<str> }
+
+/// mise, asked for a project's environment.
+priv linear struct Fetch { key: str, child: std.sys.IoChild, out: std.bytes.Bytes, said: std.bytes.Bytes, until: u64 }
+
+priv struct Refusal { key: str, row: str, folder: str, missing: bool, message: str, own: Option<str>, until: u64 }
+
+/// A lookup with no answer yet. `serial` is its number with the servers, 0 until one was asked.
+priv struct Want { request: u64, serial: u64 = 0, from: raven.contract.Place, name: str, key: str = "", until: u64, units: Units = .Utf16, left: u64 = 0, heard: Heard = Heard {} }
+
+pub fn Nav.open(move options: NavOptions) -> Nav needs { std.sys.Fs, std.sys.Env } { nav_with(options, NavLimits {}) }
+
+priv fn nav_with(move options: NavOptions, move limits: NavLimits) -> Nav needs { std.sys.Fs, std.sys.Env } {
+    Nav {
+        settings: load_settings(), settings_stamp: stamp_of(settings_file()), trust_stamp: stamp_of(trust_file(options.trust_dir)), options, limits,
+        repo: .None, tools: .NotAllowed, shown: .None, closed: "Nothing is open.", base_tree: "", blobs: Map.new(), needs: [],
+        servers: Vec.new_linear<Server>(), fetches: Vec.new_linear<Fetch>(), tries: [], refusals: [], crashes: Map.new(),
+        wants: [], next: 1, out: [], measured: 0, looked: std.perf.now_ns(), told: "",
+    }
+}
+
+/// Stops every server. They get a moment to end by themselves, and are ended after it.
+pub fn Nav.close(move nav: Nav) needs { std.sys.Process } {
+    let Nav { servers, fetches, limits, .. } = move nav
+    fetches.drain_with() { move f => drop_fetch(move f) }
+    let until = std.perf.now_ns() + limits.leave_ns * 2
+    for i in 0..servers.len() { servers[i].leave("the review was closed") }
+    let there = true
+    while there && std.perf.now_ns() < until {
+        there = false
+        for i in 0..servers.len() {
+            let _ = servers[i].step()
+            if !(servers[i].phase is .Gone) {
+                there = true
+                let _ = (try servers[i].child.wait_within(10_000_000)).ok()
+            }
+        }
+    }
+    servers.drain_with() { move s => s.drop() }
+}
+
+priv fn drop_fetch(move f: Fetch) needs { std.sys.Process } {
+    let Fetch { child, .. } = move f
+    child.abort()
+}
+
+priv fn stamp_of(file: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(file) catch { std.sys.IoError { .. } => return "" }
+    "${st.inode} ${st.modified.ns} ${st.len}"
+}
+
+/// Takes the change that was opened. Lookups in the one before are answered as cut off, and running servers
+/// are told which files moved on.
+pub fn Nav.review(mut n: Nav, snapshot: raven.contract.Snapshot) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    n.give_up("The change was read again since.")
+    let change = snapshot.change
+    let root = change.root.clone()
+    let same = n.shown is .Some(s) && s.root == root
+    let moved = if same { n.moved_since(change) } else { [] }
+    n.shown = .Some(shown_of(snapshot))
+    n.base_tree = change.base.tree.clone()
+    n.blobs = Map.new()
+    for f in change.files {
+        n.blobs.insert(f.path.clone(), f.head_blob.clone() ?? "")
+        if f.old_path is .Some(old) && !n.blobs.contains(old) { n.blobs.insert(old.clone(), "") }
+    }
+    n.closed = not_on_disk(change)
+    if !same {
+        n.stop_all("another checkout was opened")
+        n.refusals = []
+        n.repo = (try repo_at(root)).ok()
+    }
+    n.weigh()
+    if same { for i in 0..n.servers.len() { if n.servers[i].phase is .Ready { n.servers[i].files_moved(root, moved) } } }
+    n.needs = if n.closed.is_empty() { n.needs_of(change) } else { [] }
+    if n.options.prewarm && n.settings.lsp.enabled {
+        for i in 0..std.num.min(3, n.needs.len()) {
+            let need = n.needs[i].clone()
+            if !n.on_the_way(need.key) && !n.refused(need.key) { n.begin(need) }
+        }
+    }
+}
+
+/// Why servers, which read the disk, can't be asked about this change. Empty when it is what is on disk.
+priv fn not_on_disk(change: raven.contract.Change) -> str needs { std.sys.Process, std.sys.Env } {
+    if change.head.rev == "worktree" { return "" }
+    let place = Place { dir: change.root.clone(), env: clean_env(), index: "", objects: "" }
+    let there = commit_side(place, "HEAD") catch { fault => if fault is .Disk { .. } { return fault.message() } else { return "This review is not of the files in the checkout, which is what a language server reads." } }
+    if there.tree == change.head.tree { "" } else { "This review is not of the commit that is checked out, and a language server reads the files on disk." }
+}
+
+/// What may be different on disk since the change before this one.
+priv fn Nav.moved_since(n: Nav, change: raven.contract.Change) -> Vec<FileMoved> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let now: Map<str, str> = Map.new()
+    for f in change.files {
+        now.insert(f.path.clone(), f.head_blob.clone() ?? "")
+        if f.old_path is .Some(old) && !now.contains(old) { now.insert(old.clone(), "") }
+    }
+    let kinds: Map<str, u64> = Map.new()
+    // What the base has where the change has nothing is not known here. It is there, so it changed.
+    n.blobs.for_each { path, blob => if !now.contains(path) { kinds.insert(path.clone(), if blob.is_empty() { 1 } else { 2 }) } }
+    now.for_each { path, blob =>
+        let was = n.blobs.lookup(path)
+        if !(was is .Some(w) && w == blob) { kinds.insert(path.clone(), if blob.is_empty() { 3 } else if was is .Some(w) && w.is_empty() { 1 } else { 2 }) }
+    }
+    if n.base_tree != change.base.tree && !n.base_tree.is_empty() {
+        let place = Place { dir: change.root.clone(), env: clean_env(), index: "", objects: "" }
+        let out = (try git(place, "compare", ["diff-tree", "-r", "-z", "--name-status", "--no-renames", n.base_tree.clone(), change.base.tree.clone()], READ_NS, MAX_LISTING_BYTES)).ok() ?? []
+        let words = text(out).split("\0")
+        let i: u64 = 0
+        while i + 1 < words.len() {
+            if !kinds.contains(words[i + 1]) { kinds.insert(words[i + 1].clone(), if words[i] == "A" { 1 } else if words[i] == "D" { 3 } else { 2 }) }
+            i += 2
+        }
+    }
+    let moved: Vec<FileMoved> = []
+    kinds.for_each { path, kind => moved.push(FileMoved { path: path.clone(), kind }) }
+    // The disk has the last word on what is there.
+    for i in 0..moved.len() {
+        let there = (try std.sys.Fs.stat(std.path.join(change.root, moved[i].path))) is .Ok(_)
+        if !there { moved[i].kind = 3 } else if moved[i].kind == 3 { moved[i].kind = 2 }
+    }
+    moved
+}
+
+/// Reads again whether the repository's own tools are allowed.
+priv fn Nav.weigh(mut n: Nav) needs { std.sys.Fs } {
+    n.tools = if n.repo is .Some(repo) { is_allowed(n.settings, n.options.trust_dir, repo) } else { .NotAllowed }
+}
+
+priv fn Nav.allowed(n: Nav) -> bool { !(n.tools is .NotAllowed) }
+
+priv fn Nav.needs_of(n: Nav, change: raven.contract.Change) -> Vec<Need> needs { std.sys.Fs } {
+    let out: Vec<Need> = []
+    let known: Map<str, str> = Map.new()
+    for f in change.files {
+        if f.status is .Deleted || f.skipped is .Some(_) { continue }
+        let .Some(language) = language_in(n.settings, f.path) else { continue }
+        let .Some(row) = row_for(n.settings, language) else { continue }
+        let dir = std.path.join(change.root, folder_of(f.path))
+        let place = "${row.name} $dir"
+        let folder = known.lookup(place) ?? project_folder(change.root, dir, row.roots)
+        known.insert(place, folder.clone())
+        let key = "${row.name} $folder"
+        if out.find_index({ x => x.key == key }) is .Some(i) { out[i].files += 1 }
+        else { out.push(Need { key, row, folder, path: f.path.clone(), language, files: 1 }) }
+    }
+    out.sort_by { a, b => b.files.cmp(a.files) }
+    if out.len() > 8 { out.truncate(8) }
+    out
+}
+
+/// Asks where `name`, as it stands at `from`, is defined and used. `request` is the caller's to choose.
+pub fn Nav.look_up(mut n: Nav, request: u64, from: raven.contract.Place, name: str) {
+    n.wants.push(Want { request, from: from.clone(), name: name.clone(), until: std.perf.now_ns() + n.limits.lookup_ns })
+}
+
+/// Gives up on a lookup. It is answered as cut off, if it wasn't answered before.
+pub fn Nav.cancel(mut n: Nav, request: u64) {
+    for w in n.wants.clone() {
+        if w.request != request { continue }
+        n.hush(w)
+        n.no_server(request, "The lookup was cut off.", .None, false)
+    }
+    n.wants.retain { w => w.request != request }
+}
+
+priv fn Nav.give_up(mut n: Nav, why: str) {
+    for w in n.wants.clone() {
+        n.hush(w)
+        n.no_server(w.request, why, .None, false)
+    }
+    n.wants = []
+}
+
+/// Tells the server that nobody waits for a lookup any more.
+priv fn Nav.hush(mut n: Nav, w: Want) {
+    if w.serial == 0 { return }
+    for i in 0..n.servers.len() { if n.servers[i].key == w.key && n.servers[i].phase is .Ready { n.servers[i].cancel(w.serial) } }
+}
+
+priv fn Nav.no_server(mut n: Nav, request: u64, message: str, own: Option<str>, fault: bool) {
+    n.out.push(.Answered { request, precise: .NoServer { why: raven.contract.NoServer { message: message.clone(), own: own.clone(), fault } } })
+}
+
+/// Whether something is under way that `step` should look at soon.
+pub fn Nav.busy(n: Nav) -> bool {
+    if !n.wants.is_empty() || !n.out.is_empty() || n.fetches.len() > 0 { return true }
+    for i in 0..n.servers.len() { if !(n.servers[i].phase is .Ready) || !n.servers[i].work.is_empty() || !n.servers[i].outbox.is_empty() { return true } }
+    false
+}
+
+/// Moves everything on that can move without waiting, and gives what came of it.
+pub fn Nav.step(mut n: Nav) -> Vec<NavEvent> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let now = std.perf.now_ns()
+    if now - n.looked > 1_000_000_000 {
+        n.looked = now
+        n.reread()
+    }
+    n.fetch()
+    n.listen_all()
+    n.ask_all()
+    if now - n.measured > n.limits.measure_ns && n.servers.len() > 0 {
+        n.measured = now
+        n.measure()
+    }
+    let status = std.json.encode(n.status())
+    if status != n.told {
+        n.told = status
+        n.out.push(.Changed)
+    }
+    std.mem.take(mut n.out)
+}
+
+/// The settings and the answers about repositories are files, which the person may change at any time.
+priv fn Nav.reread(mut n: Nav) needs { std.sys.Env, std.sys.Fs } {
+    let settings = stamp_of(n.settings.file)
+    if settings != n.settings_stamp {
+        n.settings_stamp = settings
+        n.settings = load_settings()
+        n.stop_all("the settings changed")
+        n.refusals = []
+        n.crashes = Map.new()
+        n.reneed()
+    }
+    let trust = stamp_of(trust_file(n.options.trust_dir))
+    if trust != n.trust_stamp {
+        n.trust_stamp = trust
+        n.settle_tools()
+    }
+}
+
+/// After the settings changed, the same files may need other servers.
+priv fn Nav.reneed(mut n: Nav) needs { std.sys.Fs } {
+    let before = n.tools
+    n.weigh()
+    if !(before is .NotAllowed) && !n.allowed() { n.refusals = [] }
+    let .Some(shown) = n.shown else { return }
+    let out: Vec<Need> = []
+    for old in n.needs.clone() {
+        let .Some(language) = language_in(n.settings, old.path) else { continue }
+        let .Some(row) = row_for(n.settings, language) else { continue }
+        let folder = project_folder(shown.root, std.path.join(shown.root, folder_of(old.path)), row.roots)
+        let key = "${row.name} $folder"
+        if !out.any({ x => x.key == key }) { out.push(Need { key, row, folder, path: old.path.clone(), language, files: old.files }) }
+    }
+    n.needs = out
+}
+
+/// After the answer about the repository changed: what was missing is looked for again, and what ran because
+/// it was allowed stops.
+priv fn Nav.settle_tools(mut n: Nav) needs { std.sys.Fs } {
+    let before = n.allowed()
+    n.weigh()
+    if before == n.allowed() { return }
+    n.refusals = []
+    if before { n.stop_all("this repository's own tools are no longer allowed") }
+}
+
+/// Allows what the repository's dependencies installed to run, or takes that back. For the reviewer only.
+pub fn Nav.allow_tools(mut n: Nav, allow: bool) needs { std.sys.Fs, std.sys.Clock } fails { TrustFault } {
+    let .Some(repo) = n.repo else { fail .NotARepository { dir: if n.shown is .Some(s) { s.root.clone() } else { "This" } } }
+    set_allowed(n.settings, n.options.trust_dir, repo, allow)?
+    n.trust_stamp = stamp_of(trust_file(n.options.trust_dir))
+    n.settle_tools()
+}
+
+/// Reads the settings again, and starts what the change needs, also what was missing or failed before.
+pub fn Nav.retry(mut n: Nav) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    n.looked = std.perf.now_ns()
+    n.reread()
+    n.refusals = []
+    n.crashes = Map.new()
+    if !n.settings.lsp.enabled { return }
+    for need in n.needs.clone() { if !n.on_the_way(need.key) { n.begin(need) } }
+}
+
+priv fn Nav.stop_all(mut n: Nav, why: str) {
+    for i in 0..n.servers.len() { n.servers[i].leave(why) }
+    n.tries = []
+    // What waited for them is asked again of what comes after them.
+    for i in 0..n.wants.len() {
+        n.wants[i].serial = 0
+        n.wants[i].heard = Heard {}
+    }
+}
+
+/// Whether a server runs, or is on its way.
+priv fn Nav.on_the_way(n: Nav, key: str) -> bool {
+    if n.tries.any({ t => t.key == key }) { return true }
+    for i in 0..n.servers.len() { if n.servers[i].key == key && n.servers[i].running() { return true } }
+    false
+}
+
+priv fn Nav.refused(mut n: Nav, key: str) -> bool {
+    let now = std.perf.now_ns()
+    n.refusals.retain { r => r.key != key || r.until > now }
+    n.refusals.any { r => r.key == key }
+}
+
+priv fn Nav.refuse(mut n: Nav, t: Try, missing: bool, message: str, own: Option<str>, ns: u64) {
+    n.tries.retain { x => x.key != t.key }
+    n.refusals.retain { r => r.key != t.key }
+    n.refusals.push(Refusal { key: t.key.clone(), row: t.row.name.clone(), folder: t.folder.clone(), missing, message: message.clone(), own: own.clone(), until: std.perf.now_ns() + ns })
+}
+
+/// Sets out to start a server: its environment first, if mise is to give that.
+priv fn Nav.begin(mut n: Nav, need: Need) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(repo) = n.repo else { return }
+    let allowed = n.allowed()
+    let t = Try { key: need.key.clone(), row: need.row.clone(), folder: need.folder.clone(), path: need.path.clone(), language: need.language.clone(), left: [], env: [], note: "", failed: [] }
+    let search = search_path(std.sys.Env.var("PATH") ?? "", repo, allowed)
+    // What a project pins comes with the project, and so does what mise then runs. So by itself it is asked
+    // only where the repository is allowed.
+    let use = n.settings.lsp.environment
+    if use is .Mise || (use is .Auto && allowed) {
+        if first_with(search, "mise") is .Some(mise) {
+            let cmd = std.sys.command(mise)
+            cmd.args = ["env", "--json"]
+            cmd.cwd = need.folder.clone()
+            cmd.env = .Some(server_env(search, repo, true, []))
+            let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: n.options.own_group, reset_sigpipe: true }
+            if (try std.sys.spawn_io(cmd, options)) is .Ok(child) {
+                n.fetches.push_linear(Fetch { key: need.key.clone(), child, out: std.bytes.Bytes.new(), said: std.bytes.Bytes.new(), until: std.perf.now_ns() + n.limits.mise_ns })
+                n.tries.push(t)
+                return
+            }
+        }
+        if use is .Mise { t.note = "lsp.environment is \"mise\", and mise could not be run" }
+    }
+    n.tries.push(t.clone())
+    n.find(t, [])
+}
+
+/// Hears mise out.
+priv fn Nav.fetch(mut n: Nav) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if n.fetches.len() == 0 { return }
+    let all = std.mem.replace(mut n.fetches, Vec.new_linear<Fetch>())
+    for f in move all {
+        let ended = false
+        while (try f.child.read_stdout_within(mut f.out, 0)) is .Ok(got) {
+            if got == 0 || f.out.len() > 16_777_216 {
+                ended = true
+                break
+            }
+        }
+        while (try f.child.read_stderr_within(mut f.said, 0)) is .Ok(got) { if got == 0 || f.said.len() > 1_048_576 { break } }
+        let exit: Option<std.sys.Exit> = if ended { (try f.child.wait_within(20_000_000)).ok() ?? .None } else { .None }
+        let late = std.perf.now_ns() > f.until
+        if !(exit is .Some(_)) && !late {
+            n.fetches.push_linear(move f)
+            continue
+        }
+        let vars: Vec<str> = []
+        let good = exit is .Some(.Code(0)) && read_vars(f.out.view_of(), mut vars)
+        let why = if late && !(exit is .Some(_)) { "it took too long" } else { complaint_of(f.said.view_of()) }
+        let key = f.key.clone()
+        drop_fetch(move f)
+        let .Some(i) = n.tries.find_index({ t => t.key == key }) else { continue }
+        if !good { n.tries[i].note = "mise did not give this project's environment, so the server has Raven's own: $why" }
+        let t = n.tries[i].clone()
+        n.find(t, if good { vars } else { [] })
+    }
+}
+
+/// An object of texts, as `KEY=VALUE`s.
+priv fn read_vars(json: [u8], mut vars: Vec<str>) -> bool {
+    let doc = std.json.Doc.parse_bytes(json) catch { std.json.Bad { .. } => return false }
+    let root = doc.root()
+    if !root.is_object() { return false }
+    let it = root.fields()
+    while it.next(root) is .Some(f) {
+        let key = f.key_str()
+        if f.value.as_str() is .Some(v) && !key.is_empty() && !key.contains("=") && !key.contains("\0") && !v.contains("\0") { vars.push("$key=$v") }
+    }
+    true
+}
+
+/// The line that says what went wrong, or the first.
+priv fn complaint_of(said: [u8]) -> str {
+    let first = ""
+    for l in without_colours(std.text.from_utf8_lossy(said)).lines() {
+        let t = l.trim()
+        if t.is_empty() { continue }
+        if std.text.ascii_lower_str(t).contains("error") { return cut_text(t, 300) }
+        if first.is_empty() { first = cut_text(t, 300) }
+    }
+    if first.is_empty() { "it said nothing" } else { first }
+}
+
+/// Finds the programs of a row, and starts the first. `vars` is the project's environment.
+priv fn Nav.find(mut n: Nav, t: Try, vars: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let (repo, shown) = match (n.repo.clone(), n.shown.clone()) { (.Some(r), .Some(s)) => (r, s), _ => return }
+    let allowed = n.allowed()
+    let given = var_of(vars, "PATH")
+    let search = search_path(if given.is_empty() { std.sys.Env.var("PATH") ?? "" } else { given }, repo, allowed)
+    let tools = own_tool_folders(repo, std.path.join(shown.root, folder_of(t.path)))
+    let found = find_commands(t.row.commands, if allowed { tools.clone() } else { [] }, search)
+    let usable: Vec<FoundCommand> = []
+    let held = ""
+    for f in found { if allowed || !runs_the_checkout(f.program) { usable.push(f.clone()) } else if held.is_empty() { held = std.path.file_name(f.program) ?? "" } }
+    if usable.is_empty() {
+        let names: Vec<str> = []
+        for c in t.row.commands {
+            let name = std.path.file_name(c[0]) ?? c[0].clone()
+            if !names.contains(name) { names.push(name) }
+        }
+        let list = std.text.join(names, " and ")
+        let many = names.len() > 1
+        if !held.is_empty() {
+            n.refuse(t, true, "$held runs what a project says just to read it, such as build scripts. It is not started until you allow this repository's own tools.", .Some(held), n.limits.missing_ns)
+            return
+        }
+        if !allowed {
+            let local = find_commands(t.row.commands, tools, [])
+            if !local.is_empty() {
+                let own = std.path.file_name(local[0].program) ?? ""
+                n.refuse(t, true, "$list ${if many { "were" } else { "was" }} not found on the PATH. This repository has its own $own installed, which is not run until you allow this repository's own tools.", .Some(own), n.limits.missing_ns)
+                return
+            }
+        }
+        let note = if t.note.is_empty() { "" } else { " (${t.note})" }
+        n.refuse(t, true, "$list ${if many { "were" } else { "was" }} not found on the PATH. Install ${if many { "one of them" } else { "it" }}, or give a full path as command under [lsp.servers.${t.row.name}] in ${n.settings.file}.$note", .None, n.limits.missing_ns)
+        return
+    }
+    let more = vars.clone()
+    for e in t.row.env { more.push(e.clone()) }
+    let own_path = var_of(t.row.env, "PATH")
+    let last = if own_path.is_empty() { search } else { search_path(own_path, repo, allowed) }
+    let .Some(i) = n.tries.find_index({ x => x.key == t.key }) else { return }
+    n.tries[i].left = usable
+    n.tries[i].env = server_env(last, repo, allowed, more)
+    n.try_next(t.key)
+}
+
+/// Starts the next program of a row. With none left, says what each did.
+priv fn Nav.try_next(mut n: Nav, key: str) needs { std.sys.Process } {
+    while true {
+        let .Some(i) = n.tries.find_index({ t => t.key == key }) else { return }
+        let t = n.tries[i].clone()
+        if t.left.is_empty() {
+            n.refuse(t, false, "The ${t.row.name} language server did not start. ${std.text.join(t.failed, "; ")}", .None, n.limits.failed_ns)
+            return
+        }
+        let command = t.left[0].clone()
+        n.tries[i].left = t.left.slice(1, t.left.len())
+        let l = Launch { key: key.clone(), row: t.row.clone(), folder: t.folder.clone(), command: command.clone(), env: t.env.clone(), note: t.note.clone(), own_group: n.options.own_group }
+        match try launch(l, n.limits) {
+            .Ok(server) => {
+                n.servers.push_linear(move server)
+                return
+            },
+            .Err(e) => n.tries[i].failed.push("${command.program}: ${e.kind.message()}"),
+        }
+    }
+}
+
+/// Hears every server, and sees to those that ended.
+priv fn Nav.listen_all(mut n: Nav) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if n.servers.len() == 0 { return }
+    let said: Vec<(str, Vec<Said>)> = []
+    for i in 0..n.servers.len() { said.push((n.servers[i].key.clone(), n.servers[i].step())) }
+    for (_, list) in said { for s in list { n.hear(s) } }
+    let gone = false
+    for i in 0..n.servers.len() {
+        if n.servers[i].phase is .Gone { gone = true }
+        // One that answered the first message is the one to keep.
+        if n.servers[i].phase is .Ready {
+            let key = n.servers[i].key.clone()
+            if n.tries.find_index({ t => t.key == key }) is .Some(at) {
+                let t = n.tries[at].clone()
+                n.tries.retain { x => x.key != key }
+                // A server reads a project when it is given a file of it.
+                if n.shown is .Some(shown) && shown.changed.lookup(t.path) is .Some(.Some(text)) { n.servers[i].open(file_uri(std.path.join(shown.root, t.path)), t.language, text) }
+            }
+        }
+    }
+    if !gone { return }
+    let all = std.mem.replace(mut n.servers, Vec.new_linear<Server>())
+    let ended: Vec<Ended> = []
+    for s in move all {
+        if !(s.phase is .Gone) {
+            n.servers.push_linear(move s)
+            continue
+        }
+        ended.push(Ended { key: s.key.clone(), program: s.command.program.clone(), why: s.ended.clone() ?? "", product: s.product.clone() })
+        s.drop()
+    }
+    for e in ended { n.ended(e) }
+}
+
+priv struct Ended { key: str, program: str, why: str, product: str }
+
+/// One stopped. While it was starting the next program is tried. One that keeps stopping is left alone.
+priv fn Nav.ended(mut n: Nav, e: Ended) needs { std.sys.Process } {
+    let Ended { key, program, why, product } = e.clone()
+    if product.is_empty() && n.tries.find_index({ t => t.key == key }) is .Some(i) && !n.servers_run(key) {
+        n.tries[i].failed.push("${std.path.file_name(program) ?? program.clone()}: $why")
+        n.try_next(key)
+        return
+    }
+    // Those on purpose had their lookups taken from them before.
+    let hurt = false
+    for w in n.wants.clone() {
+        if w.key != key || w.serial == 0 { continue }
+        hurt = true
+        n.no_server(w.request, "$product stopped while it was asked: $why", .None, true)
+    }
+    n.wants.retain { w => w.key != key || w.serial == 0 }
+    if n.servers_run(key) || !(hurt || why.starts_with("it ")) { return }
+    let now = std.perf.now_ns()
+    let times = (n.crashes.lookup(key) ?? []).filter { at => now - at < n.limits.crash_ns }
+    times.push(now)
+    if times.len() >= 3 {
+        n.crashes.remove(key)
+        let row = key.split(" ")[0].clone()
+        n.refusals.retain { r => r.key != key }
+        n.refusals.push(Refusal { key: key.clone(), folder: key[row.len() + 1..key.len()].clone(), row: row.clone(), missing: false, message: "$product stopped ${times.len()} times in ${n.limits.crash_ns / 60_000_000_000} minutes and is left alone for now. The last time $why", own: .None, until: now + n.limits.crash_ns })
+    } else { n.crashes.insert(key.clone(), times) }
+}
+
+priv fn Nav.servers_run(n: Nav, key: str) -> bool {
+    for i in 0..n.servers.len() { if n.servers[i].key == key && n.servers[i].running() { return true } }
+    false
+}
+
+/// Puts one answer with the lookup it is for.
+priv fn Nav.hear(mut n: Nav, s: Said) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(i) = n.wants.find_index({ w => w.serial == s.lookup && w.serial != 0 }) else { return }
+    n.wants[i].left -= 1
+    if s.error is .Some(why) {
+        // The other two are refused for names they don't apply to: that is no gap.
+        if s.topic is .Definition { n.wants[i].heard.gaps.push("definition: $why") }
+        if s.topic is .References { n.wants[i].heard.gaps.push("references: $why") }
+    } else if (try std.json.Doc.parse_bytes(s.body)).ok() is .Some(doc) && doc.root().get("result") is .Some(result) {
+        match s.topic {
+            .Definition => { n.wants[i].heard.definitions = spotted(result) },
+            .References => { n.wants[i].heard.references = spotted(result) },
+            .Implementation => { n.wants[i].heard.implementations = spotted(result) },
+            .Hover => { n.wants[i].heard.hover = hover_of(result) },
+            _ => {},
+        }
+    }
+    if n.wants[i].left == 0 { n.finish(i) }
+}
+
+/// Answers a lookup with what was heard.
+priv fn Nav.finish(mut n: Nav, i: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let w = n.wants[i].clone()
+    n.wants.retain { x => x.request != w.request || x.serial != w.serial }
+    let product = w.key.clone()
+    for s in 0..n.servers.len() { if n.servers[s].key == w.key && !n.servers[s].product.is_empty() { product = n.servers[s].product.clone() } }
+    let .Some(shown) = n.shown.clone() else { return }
+    match precise_answer(shown, Asker { name: w.name, path: w.from.path, server: product.clone(), units: w.units }, w.heard) {
+        .Some(result) => n.out.push(.Answered { request: w.request, precise: .Found { result } }),
+        .None => if w.heard.gaps.is_empty() { n.out.push(.Answered { request: w.request, precise: .Nothing { server: product.clone() } }) }
+            else { n.no_server(w.request, "$product could not answer. ${std.text.join(w.heard.gaps, "; ")}", .None, true) },
+    }
+}
+
+/// Brings every lookup as far as it goes: finds its server, starts it, or asks it.
+priv fn Nav.ask_all(mut n: Nav) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let now = std.perf.now_ns()
+    let todo = n.wants.clone()
+    for w in todo {
+        let .Some(i) = n.wants.find_index({ x => x.request == w.request }) else { continue }
+        if now >= w.until {
+            n.late(i)
+            continue
+        }
+        if w.serial != 0 { continue }
+        n.ask(i)
+    }
+}
+
+/// Time is up. What did come is worth having.
+priv fn Nav.late(mut n: Nav, i: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let w = n.wants[i].clone()
+    n.hush(w)
+    if !w.heard.definitions.is_empty() || !w.heard.references.is_empty() {
+        n.wants[i].heard.gaps.push("the rest took too long")
+        n.finish(i)
+        return
+    }
+    let doing = ""
+    for s in 0..n.servers.len() { if n.servers[s].key == w.key && !n.servers[s].work.is_empty() { doing = " It is busy: ${n.servers[s].doing()}." } }
+    n.wants.retain { x => x.request != w.request }
+    n.no_server(w.request, "The language server took too long.$doing Ask again in a while.", .None, false)
+}
+
+priv fn Nav.ask(mut n: Nav, i: u64) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let w = n.wants[i].clone()
+    let refusal: Option<(str, Option<str>, bool)> = .None
+    let need: Option<Need> = .None
+    let said = if !n.settings.lsp.enabled { "Language servers are turned off in the settings." }
+        else if !n.closed.is_empty() { n.closed.clone() }
+        else if w.from.side is .Base { "Removed lines are looked up by their text only: a language server reads the code as it is now." }
+        else if n.repo is .None { "The repository could not be read." }
+        else { "" }
+    if !said.is_empty() { refusal = .Some((said, .None, false)) }
+    else {
+        match n.server_for(w.from.path) {
+            .Ok(found) => { need = .Some(found) },
+            .Err(why) => { refusal = .Some((why, .None, false)) },
+        }
+    }
+    if need is .Some(d) {
+        n.wants[i].key = d.key.clone()
+        if n.refused(d.key) {
+            for r in n.refusals { if r.key == d.key { refusal = .Some((r.message.clone(), r.own.clone(), r.own is .None)) } }
+        } else if !n.on_the_way(d.key) { n.begin(d) }
+    }
+    if refusal is .Some(r) {
+        n.wants.retain { x => x.request != w.request }
+        n.no_server(w.request, r.0, r.1, r.2)
+        return
+    }
+    let .Some(d) = need else { return }
+    let .Some(shown) = n.shown.clone() else { return }
+    for s in 0..n.servers.len() {
+        if n.servers[s].key != d.key || !(n.servers[s].phase is .Ready) { continue }
+        let pages = Pages {}
+        let text = page_of(mut pages, shown, w.from.path)
+        let .Some(line) = nav_line(text, w.from.line - 1) else { break }
+        let serial = n.next
+        n.next += 1
+        let uri = file_uri(std.path.join(shown.root, w.from.path))
+        n.wants[i].serial = serial
+        n.wants[i].left = 4
+        n.wants[i].units = n.servers[s].units
+        n.servers[s].open(uri, d.language, text)
+        n.servers[s].look_up(serial, uri, w.from.line - 1, units_before(line, name_column(line, w.name, w.from.column), n.servers[s].units))
+        return
+    }
+}
+
+/// Where `name` starts in the line: at `column` if it is there, else where it first stands as a word.
+priv fn name_column(line: str, name: str, column: u64) -> u64 {
+    let at: u64 = 0
+    let first = column
+    let found = false
+    while !name.is_empty() && (try line.find_from(name, at)).ok() is .Some(i) {
+        let end = i + name.len()
+        let whole = !(i > 0 && word_byte(line.byte(i - 1))) && !(end < line.len() && word_byte(line.byte(end)))
+        if whole && i == column { return i }
+        if whole && !found {
+            first = i
+            found = true
+        }
+        at = end
+    }
+    first
+}
+
+/// The row and the project folder that serve a file, or why none does.
+priv fn Nav.server_for(n: Nav, path: str) -> Result<Need, str> needs { std.sys.Fs } {
+    let .Some(shown) = n.shown else { return .Err("Nothing is open.") }
+    for part in path.split("/") { if part.is_empty() || part == "." || part == ".." { return .Err("That is not a path in the checkout.") } }
+    let .Some(language) = language_in(n.settings, path) else { return .Err("No language server is set up for this kind of file.") }
+    let .Some(row) = row_for(n.settings, language) else { return .Err("No language server is set up for $language files.") }
+    let folder = project_folder(shown.root, std.path.join(shown.root, folder_of(path)), row.roots)
+    .Ok(Need { key: "${row.name} $folder", row, folder, path: path.clone(), language, files: 1 })
+}
+
+/// Measures memory, and stops what should not keep running: a server over the budget by itself, the one asked
+/// longest ago while all together are over it, and any that nobody asks.
+priv fn Nav.measure(mut n: Nav) needs { std.sys.Process, std.sys.Fs } {
+    let now = std.perf.now_ns()
+    let pids: Vec<u64> = []
+    for i in 0..n.servers.len() { pids.push(n.servers[i].child.pid().to_u64()) }
+    let sizes = memory_of(pids)
+    if sizes.len() == n.servers.len() { for i in 0..n.servers.len() { n.servers[i].memory = sizes[i] } }
+    let budget = n.settings.lsp.memory ?? usual_memory()
+    let total: u64 = 0
+    for i in 0..n.servers.len() {
+        if !n.servers[i].running() { continue }
+        if budget == 0 || n.servers[i].memory <= budget {
+            total += n.servers[i].memory
+            continue
+        }
+        let key = n.servers[i].key.clone()
+        let message = "${n.servers[i].product} held ${size(n.servers[i].memory)}, more than the ${size(budget)} that memory under [lsp] in ${n.settings.file} allows, so it was stopped. Raise that to use it here."
+        n.refusals.push(Refusal { key: key.clone(), row: n.servers[i].row.clone(), folder: n.servers[i].folder.clone(), missing: false, message, own: .None, until: now + n.limits.heavy_ns })
+        n.servers[i].leave("too much memory")
+        n.tries.retain { t => t.key != key }
+        for w in 0..n.wants.len() { if n.wants[w].key == key { n.wants[w].serial = 0 } }
+    }
+    while budget > 0 && total > budget {
+        // One that is answering goes last.
+        let pick: Option<u64> = .None
+        let left: u64 = 0
+        for i in 0..n.servers.len() {
+            if !n.servers[i].running() { continue }
+            left += 1
+            if pick is .Some(p) && (!n.servers[p].asked.is_empty(), n.servers[p].used).cmp((!n.servers[i].asked.is_empty(), n.servers[i].used)) is .Less | .Equal { continue }
+            pick = .Some(i)
+        }
+        let .Some(p) = pick else { break }
+        if left < 2 { break }
+        total -= n.servers[p].memory
+        n.rest(p, "to keep language servers within their memory")
+    }
+    let idle = n.settings.lsp.idle_ms * 1_000_000
+    if idle == 0 { return }
+    for i in 0..n.servers.len() { if n.servers[i].running() && n.servers[i].asked.is_empty() && now - n.servers[i].used > idle { n.rest(i, "nobody asked it anything for a while") } }
+}
+
+/// Stops a server that may start again when it is next asked.
+priv fn Nav.rest(mut n: Nav, i: u64, why: str) {
+    let key = n.servers[i].key.clone()
+    n.servers[i].leave(why)
+    for w in 0..n.wants.len() { if n.wants[w].key == key { n.wants[w].serial = 0 } }
+}
+
+/// The settings in use and every server that runs, was tried, or would be used by the change.
+pub fn Nav.status(n: Nav) -> raven.contract.Servers {
+    let out: Vec<raven.contract.ServerStatus> = []
+    let told: Set<str> = Set.new()
+    let root = if n.shown is .Some(s) { s.root.clone() } else { "" }
+    for i in 0..n.servers.len() {
+        if !n.servers[i].running() || !told.insert(n.servers[i].key.clone()) { continue }
+        let starting = n.servers[i].phase is .Starting
+        let loading = n.servers[i].loading()
+        out.push(raven.contract.ServerStatus {
+            name: n.servers[i].row.clone(), folder: folder_in(root, n.servers[i].folder), command: n.servers[i].command.program.clone(), product: n.servers[i].product.clone(),
+            state: if starting { .Starting } else if loading { .Loading } else { .Ready },
+            // By steps of 16 MiB: every other change would be news.
+            memory: n.servers[i].memory / 16_777_216 * 16_777_216,
+            note: if starting || !loading { n.servers[i].note.clone() } else { n.servers[i].doing() }, own: .None,
+        })
+    }
+    for t in n.tries { if told.insert(t.key.clone()) { out.push(server_status(root, t.row.name, t.folder, .Starting, t.note, .None)) } }
+    for r in n.refusals { if told.insert(r.key.clone()) { out.push(server_status(root, r.row, r.folder, if r.missing { .Missing } else { .Failed }, r.message, r.own)) } }
+    if n.settings.lsp.enabled { for d in n.needs { if told.insert(d.key.clone()) { out.push(server_status(root, d.row.name, d.folder, .Idle, "", .None)) } } }
+    raven.contract.Servers {
+        enabled: n.settings.lsp.enabled, settings: n.settings.file.clone(), settings_exist: n.settings.exists, problems: n.settings.problems.clone(), tools: n.tools, servers: out,
+    }
+}
+
+priv fn server_status(root: str, row: str, folder: str, state: raven.contract.ServerState, note: str, own: Option<str>) -> raven.contract.ServerStatus {
+    raven.contract.ServerStatus { name: row.clone(), folder: folder_in(root, folder), state, command: "", product: "", memory: 0, note: note.clone(), own: own.clone() }
+}
+
+priv fn folder_in(root: str, folder: str) -> str {
+    if folder == root || !under(folder, root) { "" } else { std.path.relative(root, folder) }
+}

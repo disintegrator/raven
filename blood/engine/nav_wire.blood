@@ -1,0 +1,279 @@
+namespace raven.engine
+
+/// A message larger than this answers no lookup, and reading on would only fill memory.
+priv const MAX_MESSAGE_BYTES: u64 = 67_108_864
+priv const MAX_HEADER_BYTES: u64 = 8192
+
+/// Bytes from a server, cut into messages: a `Content-Length` header, a blank line, that many bytes of JSON.
+pub struct Inbox {
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Of the message being read, once its header is in.
+    head: u64 = 0
+    need: u64 = 0
+    /// How far there is no end of a header.
+    looked: u64 = 0
+}
+
+@derive(std.Eq, std.Show)
+pub struct Garbled { why: str }
+
+/// The next whole message, if it is here.
+pub fn Inbox.take_message(mut i: Inbox) -> Option<Vec<u8>> fails { Garbled } {
+    if i.need == 0 {
+        let end = i.looked
+        let all = i.bytes.view_of()
+        while end + 4 <= all.len && !(all[end] == '\r' && all[end + 1] == '\n' && all[end + 2] == '\r' && all[end + 3] == '\n') { end += 1 }
+        if end + 4 > all.len {
+            if all.len > MAX_HEADER_BYTES { fail Garbled { why: "it sent something that is not the language server protocol" } }
+            i.looked = end
+            return .None
+        }
+        if end > MAX_HEADER_BYTES { fail Garbled { why: "it sent something that is not the language server protocol" } }
+        let length: Option<u64> = .None
+        for l in std.text.from_utf8_lossy(all[0..end]).lines() {
+            let low = std.text.ascii_lower_str(l)
+            if low.starts_with("content-length:") { length = (try std.num.parse_u64(low["content-length:".len()..low.len()].trim())).ok() }
+        }
+        let .Some(n) = length else { fail Garbled { why: "it sent something that is not the language server protocol" } }
+        if n > MAX_MESSAGE_BYTES { fail Garbled { why: "it sent a message too large to read" } }
+        i.head = end + 4
+        i.need = end + 4 + n
+    }
+    if i.bytes.len() < i.need { return .None }
+    let body = i.bytes.view_of()[i.head..i.need].to_vec()
+    i.bytes.consume(i.need)
+    i.head = 0
+    i.need = 0
+    i.looked = 0
+    .Some(body)
+}
+
+/// Frames `body` onto `out`.
+priv fn frame(mut out: std.bytes.Bytes, body: str) {
+    out.push_str("Content-Length: ")
+    out.push_u64(body.len())
+    out.push_str("\r\n\r\n")
+    out.push_str(body)
+}
+
+priv fn json_text(s: str) -> str { std.json.encode(s) }
+
+/// `file:` and the path, with everything escaped that a URI has another use for.
+priv fn file_uri(path: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("file://")
+    let hex = "0123456789ABCDEF"
+    for b in std.bytes.of_str(path) {
+        if word_byte(b) && b < 128 && b != '$' || b == '/' || b == '-' || b == '.' || b == '~' { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// The path a `file:` URI names on this machine. `.None` for any other, such as a library inside the server.
+priv fn uri_path(uri: str) -> Option<str> {
+    if !uri.starts_with("file:///") { return .None }
+    let raw = std.bytes.of_str(uri)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 7
+    while i < raw.len() {
+        if raw[i] == '?' || raw[i] == '#' { break }
+        if raw[i] != '%' {
+            out.push_byte(raw[i])
+            i += 1
+            continue
+        }
+        if i + 2 >= raw.len() { return .None }
+        let (high, low) = (hex_value(raw[i + 1])?, hex_value(raw[i + 2])?)
+        out.push_byte(high * 16 + low)
+        i += 3
+    }
+    let path = (try out.to_str()).ok()?
+    if path.contains("\0") { .None } else { .Some(std.path.normalize(path)) }
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// How a server counts characters in a line.
+@derive(std.Eq, std.Show, Copy)
+priv enum Units { Utf8, Utf16 }
+
+/// What the server is told for `column` bytes into `line`.
+priv fn units_before(line: str, column: u64, units: Units) -> u64 {
+    let end = line.floor_char_boundary(std.num.min(column, line.len()))
+    if units is .Utf8 { return end }
+    let n: u64 = 0
+    for i in 0..end {
+        let b = line.byte(i)
+        // Each character has one first byte. One of four bytes is two units.
+        if b & 192 != 128 { n += if b >= 240 { 2 } else { 1 } }
+    }
+    n
+}
+
+/// Bytes before what a server calls `count`. One past the end is the end, and one inside a character its start.
+priv fn bytes_before(line: str, count: u64, units: Units) -> u64 {
+    if units is .Utf8 { return line.floor_char_boundary(std.num.min(count, line.len())) }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        let (wide, more): (u64, u64) = if b >= 240 { (2, 4) } else if b >= 224 { (1, 3) } else if b >= 192 { (1, 2) } else { (1, 1) }
+        if n + wide > count { return i }
+        n += wide
+        i += more
+    }
+    line.len()
+}
+
+/// A place a server pointed at, lines from 0, and characters as it counts them.
+@derive(std.Eq, std.Show)
+priv struct Spotted { uri: str, line: u64, character: u64 }
+
+/// More than this many are not read.
+priv const MAX_SPOTTED: u64 = 20_000
+
+/// One place, a list of them, or a list of links: all become a list, each line once.
+priv fn spotted(result: std.json.DocNode) -> Vec<Spotted> {
+    let out: Vec<Spotted> = []
+    let seen: Set<str> = Set.new()
+    if result.is_array() {
+        let it = result.elems()
+        while it.next(result) is .Some(n) { if out.len() < MAX_SPOTTED { take_spot(n, mut out, mut seen) } }
+    } else { take_spot(result, mut out, mut seen) }
+    out
+}
+
+priv fn take_spot(n: std.json.DocNode, mut out: Vec<Spotted>, mut seen: Set<str>) {
+    if !n.is_object() { return }
+    let link = text_of(n, "targetUri")
+    let uri = if link.is_empty() { text_of(n, "uri") } else { link }
+    if uri.is_empty() { return }
+    for key in ["targetSelectionRange", "targetRange", "range"] {
+        let .Some(range) = n.get(key) else { continue }
+        let .Some(start) = range.get("start") else { continue }
+        let .Some(l) = start.get("line") else { continue }
+        let .Some(line) = l.as_u64() else { continue }
+        let character = number_of(start, "character")
+        if seen.insert("$line $uri") { out.push(Spotted { uri, line, character }) }
+        return
+    }
+}
+
+priv fn text_of(n: std.json.DocNode, key: str) -> str {
+    let .Some(v) = n.get(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn number_of(n: std.json.DocNode, key: str) -> u64 {
+    let .Some(v) = n.get(key) else { return 0 }
+    v.as_u64() ?? 0
+}
+
+priv const MAX_SIGNATURE_BYTES: u64 = 1500
+priv const MAX_DOC_BYTES: u64 = 2500
+
+/// A hover answer, which may be text, marked code, a list of either, or Markdown, as code and prose. Plain
+/// text both: what a server says comes from the code it read.
+priv fn hover_of(result: std.json.DocNode) -> Option<raven.contract.Hover> {
+    let .Some(contents) = result.get("contents") else { return .None }
+    let all = ""
+    if contents.is_array() {
+        let it = contents.elems()
+        while it.next(contents) is .Some(n) {
+            all.push(hover_part(n))
+            all.push("\n\n")
+        }
+    } else { all.push(hover_part(contents)) }
+    if all.len() > 262_144 { all = all[0..all.floor_char_boundary(262_144)].clone() }
+    let code: Vec<str> = []
+    let prose: Vec<str> = []
+    let block: Option<Vec<str>> = .None
+    for l in all.replace("\r\n", "\n").split("\n") {
+        if l.trim().starts_with("```") {
+            if block is .Some(lines) {
+                code.push(std.text.join(lines, "\n").trim())
+                block = .None
+            } else { block = .Some([]) }
+            continue
+        }
+        if block is .Some(lines) {
+            let more = lines.clone()
+            more.push(l.clone())
+            block = .Some(more)
+            continue
+        }
+        let plain = plain_prose(l)
+        if plain.is_empty() && (prose.is_empty() || prose[prose.len() - 1].is_empty()) { continue }
+        prose.push(plain)
+    }
+    if block is .Some(lines) { code.push(std.text.join(lines, "\n").trim()) }
+    code.retain { c => !c.is_empty() }
+    // The declaration comes first, and what it belongs to after it.
+    let signature = cut_text(std.text.join(code, "\n\n"), MAX_SIGNATURE_BYTES)
+    let doc = cut_text(std.text.join(prose, "\n").trim(), MAX_DOC_BYTES)
+    if signature.is_empty() && doc.is_empty() { .None } else { .Some(raven.contract.Hover { signature, doc }) }
+}
+
+priv fn hover_part(n: std.json.DocNode) -> str {
+    if n.as_str() is .Some(s) { return s }
+    let value = text_of(n, "value")
+    let language = text_of(n, "language")
+    if !language.is_empty() { return "```$language\n$value\n```" }
+    if text_of(n, "kind") == "plaintext" { value.replace("```", "'''") } else { value }
+}
+
+/// A line of Markdown without its links and escapes. Rules and lines that are only a link go.
+priv fn plain_prose(line: str) -> str {
+    let t = line.trim()
+    if t.len() >= 3 && (t.replace("-", "").is_empty() || t.replace("*", "").is_empty() || t.replace("_", "").is_empty()) { return "" }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let whole = false
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '\\' && i + 1 < line.len() && line.byte(i + 1) < 128 && !word_byte(line.byte(i + 1)) && line.byte(i + 1) != ' ' {
+            out.push_byte(line.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == '[' {
+            let mid = (try line.find_from("](", i)).ok()
+            if mid is .Some(m) && (try line.find_from(")", m)).ok() is .Some(end) {
+                if i == 0 && end + 1 == t.len() && line.len() == t.len() { whole = true }
+                out.push_str(line[i + 1..m])
+                i = end + 1
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    if whole { "" } else { std.text.from_utf8_lossy(out.view_of()) }
+}
+
+priv fn cut_text(s: str, limit: u64) -> str {
+    if s.len() <= limit { s.clone() } else { "${s[0..s.floor_char_boundary(limit)].trim()}…" }
+}
+
+/// A server's version as a word. gopls sends its whole build record as JSON.
+priv fn product_name(name: str, version: str) -> str {
+    let v = version.trim()
+    if v.starts_with("{") {
+        v = match try std.json.Doc.parse(v) {
+            .Ok(d) => text_of(d.root(), "Version"),
+            .Err(_) => "",
+        }
+    }
+    if v.starts_with("v") && v.len() > 1 && digit(v.byte(1)) { v = v[1..v.len()].clone() }
+    let short = cut_text(name.trim(), 60)
+    if v.is_empty() || v.len() > 40 { short } else { "$short $v" }
+}

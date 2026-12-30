@@ -1,0 +1,170 @@
+namespace raven.engine
+
+/// A command whose program is there.
+priv struct FoundCommand {
+    /// The program's full path.
+    program: str
+    args: Vec<str>
+    /// It is one of the repository's own installed tools.
+    own: bool
+}
+
+/// Folders from `from` up to `root`, nearest first. `from` outside gives `root` alone.
+priv fn folders_up(root: str, from: str) -> Vec<str> {
+    if !under(from, root) { return [root.clone()] }
+    let out: Vec<str> = []
+    let at = from.clone()
+    while at != root && out.len() < 200 {
+        out.push(at.clone())
+        at = std.path.parent(at) ?? root.clone()
+    }
+    out.push(root.clone())
+    out
+}
+
+/// The project folder of a file in `folder`: for each marker in order, the nearest folder that has it, up
+/// to the root. The root when none does.
+priv fn project_folder(root: str, folder: str, markers: Vec<str>) -> str needs { std.sys.Fs } {
+    let up = folders_up(root, folder)
+    let listed: Vec<Vec<str>> = []
+    for d in up {
+        let names: Vec<str> = []
+        for e in std.sys.Fs.list(d) ?? [] { names.push(e.name.clone()) }
+        listed.push(names)
+    }
+    for m in markers {
+        for i in 0..up.len() {
+            let there = if m.contains("*") { listed[i].any({ n => star_match(m, n) }) } else { listed[i].contains(m) }
+            if there { return up[i].clone() }
+        }
+    }
+    root.clone()
+}
+
+/// Whether `name` is `pattern`, where a star stands for anything.
+priv fn star_match(pattern: str, name: str) -> bool {
+    let parts = pattern.split("*")
+    let first = parts[0]
+    let last = parts[parts.len() - 1]
+    if name.len() < first.len() + last.len() || !name.starts_with(first) || !name.ends_with(last) { return false }
+    let at = first.len()
+    for i in 1..parts.len() - 1 {
+        let found = (try name.find_from(parts[i], at)).ok()
+        let .Some(f) = found else { return false }
+        at = f + parts[i].len()
+        if at + last.len() > name.len() { return false }
+    }
+    true
+}
+
+/// Where a repository's dependencies put programs, nearest first, never above the repository. A worktree
+/// that has nothing installed uses its main checkout's.
+priv fn own_tool_folders(repo: Repo, folder: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let places: Vec<(str, str)> = [(repo.root.clone(), folder.clone())]
+    if !repo.main.is_empty() && repo.main != repo.root && under(folder, repo.root) {
+        places.push((repo.main.clone(), "${repo.main}${folder[repo.root.len()..folder.len()]}"))
+    }
+    for (root, from) in places {
+        for d in folders_up(root, from) {
+            for tools in ["node_modules/.bin", ".venv/bin", "venv/bin"] { out.push(std.path.join(d, tools)) }
+        }
+    }
+    out
+}
+
+/// Whether there is a program at `path` that may be run. Links are followed: tools are often links.
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let st = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File && st.mode & 73 != 0
+}
+
+/// Every command of a row that can be run: its program among `tools`, else on `search`.
+priv fn find_commands(commands: Vec<Vec<str>>, tools: Vec<str>, search: Vec<str>) -> Vec<FoundCommand> needs { std.sys.Fs } {
+    let out: Vec<FoundCommand> = []
+    for c in commands {
+        let args = c.slice(1, c.len())
+        if c[0].starts_with("/") {
+            if is_program(c[0]) { out.push(FoundCommand { program: c[0].clone(), args, own: false }) }
+            continue
+        }
+        // Never one relative to a folder. The settings refuse those too.
+        if c[0].contains("/") { continue }
+        let own = first_with(tools, c[0])
+        if own is .Some(program) {
+            out.push(FoundCommand { program, args, own: true })
+        } else if first_with(search, c[0]) is .Some(program) {
+            out.push(FoundCommand { program, args, own: false })
+        }
+    }
+    out
+}
+
+priv fn first_with(folders: Vec<str>, program: str) -> Option<str> needs { std.sys.Fs } {
+    for d in folders {
+        let full = std.path.join(d, program)
+        if is_program(full) { return .Some(full) }
+    }
+    .None
+}
+
+/// The folders of a PATH, without any that is not a full path: a server starts in the project, so `.` there
+/// would let the checkout supply the program. Nor, unless its tools are allowed, one inside the repository.
+priv fn search_path(path: str, repo: Repo, allowed: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let root = std.sys.Fs.resolve(repo.root) ?? repo.root.clone()
+    for d in path.split(":") {
+        if !d.starts_with("/") || out.contains(d) { continue }
+        if !allowed {
+            let real = std.sys.Fs.resolve(d) ?? std.path.normalize(d)
+            if under(real, root) || under(std.path.normalize(d), repo.root) { continue }
+            if !repo.main.is_empty() && under(real, repo.main) { continue }
+            if repo.worktrees.any({ w => under(real, w) }) { continue }
+        }
+        out.push(d.clone())
+    }
+    out
+}
+
+/// Programs that run what the checkout says, just by reading a project: rust-analyzer runs build scripts,
+/// procedural macros and what `.cargo/config.toml` names, typescript-language-server loads the project's own
+/// TypeScript, and pylsp the project's Python settings and plugins.
+priv fn runs_the_checkout(program: str) -> bool {
+    let name = std.path.file_name(program) ?? ""
+    name == "rust-analyzer" || name == "typescript-language-server" || name == "pylsp"
+}
+
+/// This program's environment for a server in a repository. `more` goes over it.
+priv fn server_env(search: Vec<str>, repo: Repo, allowed: bool, more: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let vars: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key)
+        if !key.is_empty() { vars.insert(key, std.text.from_utf8_lossy(e.value)) }
+    }
+    // A program on the PATH may be mise's stand-in. It installs nothing for being asked here.
+    for fixed in ["MISE_AUTO_INSTALL=false", "MISE_NOT_FOUND_AUTO_INSTALL=false", "MISE_EXEC_AUTO_INSTALL=false", "MISE_YES=0"] { set_var(mut vars, fixed) }
+    // Nor does it read what the checkout tells it, which can name programs to run.
+    if !allowed {
+        let ignored = repo.root.clone()
+        if !repo.main.is_empty() && repo.main != repo.root { ignored.push(":${repo.main}") }
+        set_var(mut vars, "MISE_IGNORED_CONFIG_PATHS=$ignored")
+    }
+    for m in more { set_var(mut vars, m) }
+    set_var(mut vars, "PATH=${std.text.join(search, ":")}")
+    let out: Vec<str> = []
+    vars.for_each { k, v => out.push("$k=$v") }
+    out
+}
+
+priv fn set_var(mut vars: std.OrderedMap<str, str>, entry: str) {
+    let at = entry.find("=") catch { std.NotFound { .. } => return }
+    if at > 0 { vars.insert(entry[0..at].clone(), entry[at + 1..entry.len()].clone()) }
+}
+
+/// The value of `key` among `KEY=VALUE`s.
+priv fn var_of(env: Vec<str>, key: str) -> str {
+    let found = ""
+    for e in env { if e.starts_with("$key=") { found = e[key.len() + 1..e.len()].clone() } }
+    found
+}

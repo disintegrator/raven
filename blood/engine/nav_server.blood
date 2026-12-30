@@ -1,0 +1,525 @@
+namespace raven.engine
+
+/// How long things may take. A test brings shorter ones.
+priv struct NavLimits {
+    /// For a server's first answer.
+    start_ns: u64 = 30_000_000_000
+    /// For one lookup, from when it was asked.
+    lookup_ns: u64 = 60_000_000_000
+    /// For the project's environment, from mise.
+    mise_ns: u64 = 20_000_000_000
+    /// For a server to end when it is asked to.
+    leave_ns: u64 = 1_500_000_000
+    missing_ns: u64 = 30_000_000_000
+    failed_ns: u64 = 60_000_000_000
+    /// A server that stops three times within this is left alone for as long.
+    crash_ns: u64 = 600_000_000_000
+    heavy_ns: u64 = 1_800_000_000_000
+    measure_ns: u64 = 5_000_000_000
+}
+
+/// Past this many, the document asked about longest ago is closed.
+priv const MAX_DOCUMENTS: u64 = 48
+/// What waits to be written to a server that doesn't read.
+priv const MAX_UNSENT_BYTES: u64 = 134_217_728
+/// What is read of one server in one step.
+priv const STEP_BYTES: u64 = 4_194_304
+priv const MAX_SAID_BYTES: u64 = 4096
+/// How long after it started a server may take to say that it is reading the project.
+priv const SETTLE_NS: u64 = 4_000_000_000
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Phase {
+    /// Until it answered the first message.
+    Starting
+    Ready
+    /// It was asked to shut down.
+    Leaving
+    /// It is ending, or it closed its output. Only how it ended is waited for.
+    Ending
+    Gone
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Topic { Initialize, Definition, References, Implementation, Hover, Shutdown }
+
+/// A request that has no answer yet. `lookup` is the one it belongs to.
+@derive(Copy)
+priv struct Asked { id: u64, lookup: u64, topic: Topic }
+
+/// `body` is the whole message, and `error` why there is no result.
+pub struct Said { lookup: u64, topic: Topic, body: Vec<u8>, error: Option<str> }
+
+priv struct Document { uri: str, version: u64, text: str }
+priv struct Work { token: str, title: str, text: str }
+
+/// One language server: a process that serves one project folder. It is told which documents are open and
+/// what changed on disk, asked, and stopped. Nothing it asks for changes a file or shows a dialog. No step
+/// waits for it.
+pub linear struct Server {
+    key: str
+    row: str
+    /// The project folder, in full.
+    folder: str
+    command: FoundCommand
+    child: std.sys.IoChild
+    settings: str
+    phase: Phase = .Starting
+    /// When what `phase` waits for has taken too long.
+    until: u64
+    started: u64
+    /// When something was last asked of it.
+    used: u64
+    memory: u64 = 0
+    product: str = ""
+    /// A remark about its environment.
+    note: str = ""
+    units: Units = .Utf16
+    outbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    inbox: Inbox = Inbox {}
+    complaint: std.bytes.Bytes = std.bytes.Bytes.new()
+    next: u64 = 1
+    asked: Vec<Asked> = []
+    documents: Vec<Document> = []
+    work: Vec<Work> = []
+    /// It finished its first work or answered something, so it has read the project.
+    warm: bool = false
+    /// Why it stopped, the first reason there was.
+    ended: Option<str> = .None
+    leave_ns: u64
+}
+
+priv struct Launch {
+    key: str
+    row: ServerRow
+    folder: str
+    command: FoundCommand
+    env: Vec<str>
+    note: str
+    own_group: bool
+}
+
+/// Starts a server and says hello. It answers later.
+priv fn launch(l: Launch, limits: NavLimits) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(l.command.program)
+    cmd.args = l.command.args.clone()
+    cmd.cwd = l.folder.clone()
+    cmd.env = .Some(l.env.clone())
+    // Its own group, unless told otherwise, so that stopping it also stops what it started.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: l.own_group, reset_sigpipe: true })?
+    let now = std.perf.now_ns()
+    let s = Server {
+        key: l.key.clone(), row: l.row.name.clone(), folder: l.folder.clone(), command: l.command.clone(), child,
+        settings: l.row.settings.clone(), until: now + limits.start_ns, started: now, used: now, note: l.note.clone(), leave_ns: limits.leave_ns,
+    }
+    let uri = json_text(file_uri(l.folder))
+    let name = json_text(std.path.file_name(l.folder) ?? "/")
+    s.request(0, .Initialize, "initialize", "{\"processId\":${std.os.current_pid()},\"clientInfo\":{\"name\":\"raven\"},\"rootUri\":$uri,\"rootPath\":${json_text(l.folder)},\"workspaceFolders\":[{\"uri\":$uri,\"name\":$name}],\"initializationOptions\":${l.row.options},\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true,\"didChangeWatchedFiles\":{\"dynamicRegistration\":true,\"relativePatternSupport\":true}},\"textDocument\":{\"synchronization\":{\"dynamicRegistration\":false,\"didSave\":false},\"definition\":{\"linkSupport\":true},\"implementation\":{\"linkSupport\":true},\"references\":{},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]}}}}")
+    s
+}
+
+/// Ends it at once, with everything in its group.
+pub fn Server.drop(move s: Server) needs { std.sys.Process } {
+    let Server { child, .. } = move s
+    child.abort()
+}
+
+pub fn Server.running(s: Server) -> bool { s.ended is .None && (s.phase is .Starting || s.phase is .Ready) }
+
+priv fn Server.send(mut s: Server, body: str) {
+    if s.outbox.len() + body.len() > MAX_UNSENT_BYTES {
+        s.condemn("it stopped reading what it was sent")
+        return
+    }
+    frame(mut s.outbox, body)
+}
+
+priv fn Server.request(mut s: Server, lookup: u64, topic: Topic, method: str, params: str) {
+    let id = s.next
+    s.next += 1
+    s.asked.push(Asked { id, lookup, topic })
+    s.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")
+}
+
+priv fn Server.notify(mut s: Server, method: str, params: str) {
+    s.send("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}")
+}
+
+/// Makes it read a file as `text`, whatever is on disk: the text under review.
+pub fn Server.open(mut s: Server, uri: str, language: str, text: str) {
+    let quoted_uri = json_text(uri)
+    if s.documents.find_index({ d => d.uri == uri }) is .Some(i) {
+        let d = s.documents[i].clone()
+        s.documents.retain { x => x.uri != uri }
+        if d.text != text {
+            d.version += 1
+            d.text = text.clone()
+            s.notify("textDocument/didChange", "{\"textDocument\":{\"uri\":$quoted_uri,\"version\":${d.version}},\"contentChanges\":[{\"text\":${json_text(text)}}]}")
+        }
+        // The one asked about last is the last.
+        s.documents.push(d)
+        return
+    }
+    s.notify("textDocument/didOpen", "{\"textDocument\":{\"uri\":$quoted_uri,\"languageId\":${json_text(document_language(language))},\"version\":1,\"text\":${json_text(text)}}}")
+    s.documents.push(Document { uri: uri.clone(), version: 1, text: text.clone() })
+    if s.documents.len() > MAX_DOCUMENTS {
+        let oldest = s.documents[0].uri.clone()
+        s.documents.retain { d => d.uri != oldest }
+        s.close_document(oldest)
+    }
+}
+
+priv fn Server.close_document(mut s: Server, uri: str) {
+    s.notify("textDocument/didClose", "{\"textDocument\":{\"uri\":${json_text(uri)}}}")
+}
+
+/// The protocol's own names for two languages.
+priv fn document_language(language: str) -> str {
+    match language {
+        "tsx" => "typescriptreact",
+        "jsx" => "javascriptreact",
+        _ => language.clone(),
+    }
+}
+
+/// `kind` is 1 for a new file, 2 for a changed one and 3 for one that is gone.
+@derive(std.Eq, std.Show)
+pub struct FileMoved { path: str, kind: u64 }
+
+/// Says which files changed on disk: servers here keep no watch of their own. Open copies are closed, so
+/// that the disk is read.
+pub fn Server.files_moved(mut s: Server, root: str, moved: Vec<FileMoved>) {
+    let at: u64 = 0
+    while at < moved.len() {
+        let end = std.num.min(at + 500, moved.len())
+        let list: Vec<str> = []
+        for i in at..end {
+            let uri = file_uri(std.path.join(root, moved[i].path))
+            if s.documents.any({ d => d.uri == uri }) {
+                s.documents.retain { d => d.uri != uri }
+                s.close_document(uri)
+            }
+            list.push("{\"uri\":${json_text(uri)},\"type\":${moved[i].kind}}")
+        }
+        s.notify("workspace/didChangeWatchedFiles", "{\"changes\":[${std.text.join(list, ",")}]}")
+        at = end
+    }
+}
+
+/// Asks where the name at a place is defined, used and implemented, and what it is.
+pub fn Server.look_up(mut s: Server, lookup: u64, uri: str, line: u64, character: u64) {
+    s.used = std.perf.now_ns()
+    let at = "\"textDocument\":{\"uri\":${json_text(uri)}},\"position\":{\"line\":$line,\"character\":$character}"
+    s.request(lookup, .Definition, "textDocument/definition", "{$at}")
+    s.request(lookup, .References, "textDocument/references", "{$at,\"context\":{\"includeDeclaration\":false}}")
+    s.request(lookup, .Implementation, "textDocument/implementation", "{$at}")
+    s.request(lookup, .Hover, "textDocument/hover", "{$at}")
+}
+
+/// Tells it to stop working on a lookup. What it still says about it is passed over.
+pub fn Server.cancel(mut s: Server, lookup: u64) {
+    for a in s.asked.clone() { if a.lookup == lookup && lookup != 0 { s.notify("$/cancelRequest", "{\"id\":${a.id}}") } }
+    s.asked.retain { a => a.lookup != lookup || lookup == 0 }
+}
+
+/// Asks it to stop. It has a moment for that, and is made to after it.
+pub fn Server.leave(mut s: Server, why: str) {
+    if s.phase is .Leaving | .Ending | .Gone { return }
+    if s.ended is .None { s.ended = .Some(why.clone()) }
+    s.asked = []
+    s.until = std.perf.now_ns() + s.leave_ns
+    if s.phase is .Ready {
+        s.phase = .Leaving
+        s.request(0, .Shutdown, "shutdown", "null")
+    } else { s.phase = .Ending }
+}
+
+/// It did what no server does: nothing more can be asked.
+priv fn Server.condemn(mut s: Server, why: str) {
+    if s.ended is .None { s.ended = .Some(why.clone()) }
+    s.end()
+}
+
+/// Its input or output closed. How it exits says why, so that is waited for a moment.
+priv fn Server.end(mut s: Server) {
+    if s.phase is .Ending | .Gone { return }
+    s.phase = .Ending
+    s.until = std.perf.now_ns() + 500_000_000
+}
+
+/// Writes what is waiting, reads what has come, and gives the answers that were in it. Never waits.
+pub fn Server.step(mut s: Server) -> Vec<Said> needs { std.sys.Process } {
+    let out: Vec<Said> = []
+    if s.phase is .Gone { return out }
+    s.write()
+    s.read(mut out)
+    s.write()
+    let now = std.perf.now_ns()
+    let exit = (try s.child.try_wait()).ok() ?? .None
+    if exit is .Some(how) {
+        // What it said last is in the pipe.
+        s.listen()
+        s.phase = .Gone
+        s.sum_up(how)
+        return out
+    }
+    if s.phase is .Ready || now < s.until { return out }
+    if s.phase is .Starting { s.ended = .Some("it did not answer within ${(now - s.started) / 1_000_000_000} seconds of starting") }
+    s.sum_up(.Unknown)
+    s.phase = .Gone
+    out
+}
+
+priv fn Server.sum_up(mut s: Server, how: std.sys.Exit) { if s.ended is .None { s.ended = .Some(s.epitaph(how)) } }
+
+/// How it ended, with the last it said.
+priv fn Server.epitaph(s: Server, how: std.sys.Exit) -> str {
+    let end = match how {
+        .Code(c) => "it exited with code $c",
+        .Signal(n) => "it was stopped by signal $n",
+        .Unknown => "it broke off",
+    }
+    let words: Vec<str> = []
+    let lines = without_colours(std.text.from_utf8_lossy(s.complaint.view_of())).lines()
+    for i in 0..lines.len() { if i + 5 >= lines.len() && !lines[i].trim().is_empty() { words.push(lines[i].trim()) } }
+    if words.is_empty() { end } else { "$end: ${cut_text(std.text.join(words, " "), 500)}" }
+}
+
+priv fn without_colours(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 27 {
+            i += 1
+            while i < s.len() && !(s.byte(i) >= 'A' && s.byte(i) <= 'Z' || s.byte(i) >= 'a' && s.byte(i) <= 'z') { i += 1 }
+            i += 1
+            continue
+        }
+        if s.byte(i) >= ' ' || s.byte(i) == '\n' || s.byte(i) == '\t' { out.push_byte(s.byte(i)) }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn Server.write(mut s: Server) needs { std.sys.Process } {
+    if s.phase is .Ending {
+        s.child.close_stdin()
+        return
+    }
+    while !s.outbox.is_empty() {
+        let n = std.num.min(s.outbox.len(), 65_536)
+        match try s.child.write_some(s.outbox.view_of()[0..n]) {
+            .Ok(sent) => s.outbox.consume(sent),
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { s.end() }
+                return
+            },
+        }
+    }
+}
+
+priv fn Server.read(mut s: Server, mut out: Vec<Said>) {
+    let got: u64 = 0
+    while got < STEP_BYTES {
+        let n = s.child.read_stdout_within(mut s.inbox.bytes, 0) catch { e => {
+            // Nothing there yet is no failure.
+            if !(e.kind is .TimedOut || e.kind is .WouldBlock) { s.end() }
+            break
+        } }
+        s.listen()
+        if n == 0 {
+            s.end()
+            break
+        }
+        got += n
+        while true {
+            let next = s.inbox.take_message() catch { Garbled { why } => {
+                s.condemn(why)
+                return
+            } }
+            let .Some(body) = next else { break }
+            if s.phase is .Ending { return }
+            s.take(body, mut out)
+        }
+    }
+    s.listen()
+}
+
+/// Reads what it complains about, and keeps the end of it.
+priv fn Server.listen(mut s: Server) {
+    let more = std.bytes.Bytes.new()
+    while more.len() < 1_048_576 {
+        let n = s.child.read_stderr_within(mut more, 0) catch { std.sys.IoError { .. } => break }
+        if n == 0 { break }
+    }
+    if more.is_empty() { return }
+    s.complaint.push_bytes(more)
+    if s.complaint.len() > MAX_SAID_BYTES { s.complaint.consume(s.complaint.len() - MAX_SAID_BYTES) }
+}
+
+/// Takes one message: an answer, a request of its own, or news.
+priv fn Server.take(mut s: Server, move body: Vec<u8>, mut out: Vec<Said>) {
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => {
+        s.condemn("it sent a message that is not JSON")
+        return
+    } }
+    let m = doc.root()
+    let method = text_of(m, "method")
+    if !method.is_empty() {
+        if m.get("id") is .Some(id) && !id.is_null() {
+            let sections: Vec<str> = []
+            if method == "workspace/configuration" && m.get("params") is .Some(p) && p.get("items") is .Some(list) {
+                let it = list.elems()
+                while it.next(list) is .Some(n) { sections.push(text_of(n, "section")) }
+            }
+            s.reply(id.encode(), method, sections)
+        } else if method == "$/progress" && m.get("params") is .Some(p) { s.progress(p) }
+        return
+    }
+    let id = number_of(m, "id")
+    let .Some(i) = s.asked.find_index({ a => a.id == id }) else { return }
+    let a = s.asked[i]
+    s.asked.retain { x => x.id != id }
+    let error: Option<str> = if m.get("error") is .Some(e) && e.is_object() { .Some(cut_text(text_of(e, "message"), 300)) } else { .None }
+    match a.topic {
+        .Initialize => {
+            if error is .Some(why) {
+                s.condemn("it refused to start: $why")
+                return
+            }
+            if m.get("result") is .Some(r) {
+                if r.get("serverInfo") is .Some(info) { s.product = product_name(text_of(info, "name"), text_of(info, "version")) }
+                if r.get("capabilities") is .Some(c) && text_of(c, "positionEncoding") == "utf-8" { s.units = .Utf8 }
+            }
+            if s.product.is_empty() { s.product = std.path.file_name(s.command.program) ?? s.row.clone() }
+            s.phase = .Ready
+            s.used = std.perf.now_ns()
+            s.notify("initialized", "{}")
+        },
+        .Shutdown => {
+            s.notify("exit", "null")
+            s.write_last()
+        },
+        _ => {
+            s.used = std.perf.now_ns()
+            if error is .None { s.warm = true }
+            out.push(Said { lookup: a.lookup, topic: a.topic, body, error })
+        },
+    }
+}
+
+/// It agreed to stop: after what is written now there is nothing more to say.
+priv fn Server.write_last(mut s: Server) {
+    let _ = (try s.child.write_some(s.outbox.view_of())).ok()
+    s.outbox.clear()
+    s.phase = .Ending
+}
+
+/// Answers what it asks of an editor. It gets its settings, and is refused every edit.
+priv fn Server.reply(mut s: Server, id: str, method: str, sections: Vec<str>) {
+    let uri = json_text(file_uri(s.folder))
+    let result = match method {
+        "workspace/configuration" => {
+            let items = [setting_at(s.settings, name) for name in sections]
+            "[${std.text.join(items, ",")}]"
+        },
+        "workspace/workspaceFolders" => "[{\"uri\":$uri,\"name\":${json_text(std.path.file_name(s.folder) ?? "/")}}]",
+        "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" | "window/showMessageRequest" => "null",
+        "window/showDocument" => "{\"success\":false}",
+        "workspace/applyEdit" => "{\"applied\":false,\"failureReason\":\"this client only reads\"}",
+        _ => {
+            s.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"not supported\"}}")
+            return
+        },
+    }
+    s.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+}
+
+/// A section of a server's settings, as JSON: `gopls`, or a dotted path into them, `typescript.format`.
+priv fn setting_at(settings: str, section: str) -> str {
+    let doc = std.json.Doc.parse(settings) catch { std.json.Bad { .. } => return "null" }
+    let root = doc.root()
+    if section.is_empty() { return settings.clone() }
+    if root.get(section) is .Some(n) { return n.encode() }
+    let dot = section.find(".") catch { std.NotFound { .. } => return "null" }
+    let .Some(n) = root.get(section[0..dot].clone()) else { return "null" }
+    setting_at(n.encode(), section[dot + 1..section.len()].clone())
+}
+
+priv fn Server.progress(mut s: Server, p: std.json.DocNode) {
+    let .Some(t) = p.get("token") else { return }
+    let .Some(v) = p.get("value") else { return }
+    let token = t.encode()
+    let message = cut_text(advice_off(text_of(v, "message")), 200)
+    let found = s.work.find_index({ w => w.token == token })
+    match text_of(v, "kind") {
+        "begin" => if s.work.len() < 100 { s.work.push(Work { token, title: cut_text(text_of(v, "title"), 100), text: message }) },
+        "report" => if found is .Some(i) && !message.is_empty() { s.work[i].text = message },
+        "end" => {
+            s.work.retain { w => w.token != token }
+            if s.work.is_empty() { s.warm = true }
+        },
+        _ => {},
+    }
+}
+
+/// gopls ends some messages with advice for editor users: `(Set "analysisProgressReporting" to false …)`.
+priv fn advice_off(s: str) -> str {
+    let at = s.find("(Set \"") catch { std.NotFound { .. } => return s.clone() }
+    s[0..at].trim()
+}
+
+/// Reading the project for the first time. Servers report work for as long as they run, so later work is
+/// not loading.
+pub fn Server.loading(s: Server) -> bool {
+    s.phase is .Ready && !s.warm && (!s.work.is_empty() || std.perf.now_ns() - s.started < SETTLE_NS)
+}
+
+/// What it says it is doing.
+pub fn Server.doing(s: Server) -> str {
+    for w in s.work {
+        if w.title.is_empty() && w.text.is_empty() { continue }
+        return if w.text.is_empty() { w.title.clone() } else if w.title.is_empty() { w.text.clone() } else { "${w.title}: ${w.text}" }
+    }
+    if s.work.is_empty() { "Starting" } else { "Working" }
+}
+
+/// The resident bytes of each of `pids` with everything under it. Empty when they can't be read.
+priv fn memory_of(pids: Vec<u64>) -> Vec<u64> needs { std.sys.Process, std.sys.Fs } {
+    // By its full path: this program may run in a checkout, and the PATH may name that.
+    let program = if is_program("/bin/ps") { "/bin/ps" } else { "/usr/bin/ps" }
+    let cmd = std.sys.command(program)
+    cmd.cwd = "/"
+    cmd.args = ["-A", "-o", "pid=,ppid=,rss="]
+    cmd.timeout_ns = 2_000_000_000
+    let table = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return [] }
+    tree_memory(table.stdout, pids)
+}
+
+/// `table` has a process a line: its id, its parent's, and its resident kibibytes.
+priv fn tree_memory(table: str, pids: Vec<u64>) -> Vec<u64> {
+    let sizes: Map<u64, u64> = Map.new()
+    let children: Map<u64, Vec<u64>> = Map.new()
+    for l in table.lines() {
+        let words = l.split(" ").filter { w => !w.is_empty() }
+        if words.len() != 3 { continue }
+        let (pid, parent, kib) = (std.num.parse_u64(words[0]) ?? 0, std.num.parse_u64(words[1]) ?? 0, std.num.parse_u64(words[2]) ?? 0)
+        sizes.insert(pid, kib * 1024)
+        let under = children.lookup(parent) ?? []
+        under.push(pid)
+        children.insert(parent, under)
+    }
+    let out: Vec<u64> = []
+    for p in pids {
+        let total: u64 = 0
+        let seen: Set<u64> = Set.new()
+        let todo = [p].to_vec()
+        while (try todo.pop()).ok() is .Some(at) {
+            if !seen.insert(at) { continue }
+            total += sizes.lookup(at) ?? 0
+            for c in children.lookup(at) ?? [] { todo.push(c) }
+        }
+        out.push(total)
+    }
+    out
+}

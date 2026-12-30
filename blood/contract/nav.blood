@@ -1,0 +1,128 @@
+namespace raven.contract
+
+/// What a language server says about a name. The text search (`LookUp`) answers at once; this comes
+/// later, and takes its place.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Precise {
+    Found { result: NavResult }
+    /// The server knows nothing about it, as of a keyword. The text search stands.
+    Nothing { server: str }
+    /// No server can answer, for a reason a reviewer can read. The text search stands.
+    NoServer { why: NoServer }
+}
+
+@derive(std.Json)
+pub struct NoServer {
+    pub message: str
+    /// The program among the repository's own installed tools that would answer, were they allowed.
+    /// Ask the reviewer, and send `AllowTools`.
+    @std.Json(omit_empty) pub own: Option<str>
+    /// Something for the person to put right: not installed, or it fails. Otherwise it is how things are.
+    pub fault: bool
+}
+
+@derive(std.Json)
+pub struct NavResult {
+    pub name: str
+    /// What the server calls itself: `gopls 0.24.0`.
+    pub server: str
+    /// Each list has what is near where it was asked first. None of them names a place outside the checkout.
+    pub definitions: Vec<NavPlace>
+    pub references: Vec<NavPlace>
+    pub implementations: Vec<NavPlace>
+    /// There were more than are listed.
+    pub truncated: bool
+    @std.Json(omit_empty) pub hover: Option<Hover>
+    /// Where it is defined, when that is not in the checkout.
+    @std.Json(omit_empty) pub outside: Option<Outside>
+    /// What the server could not say, and why: `references: not supported`.
+    pub gaps: Vec<str>
+}
+
+@derive(std.Json)
+pub struct NavPlace {
+    pub place: Place
+    /// The line, to show in a list.
+    pub text: str
+    /// Its file is in the change.
+    pub in_change: bool
+    /// The line itself is an added one.
+    pub changed: bool
+}
+
+/// Plain text, both. Never Markdown or HTML to render.
+@derive(std.Json)
+pub struct Hover { pub signature: str, pub doc: str }
+
+/// A definition in the language's library or a dependency.
+@derive(std.Json)
+pub struct Outside {
+    /// `bufio`, `github.com/jackc/pgx/v5`, `react`.
+    pub module: str
+    pub standard: bool
+    /// Where it is, shortened: `bufio/scan.go`.
+    pub label: str
+    /// Always `https:`.
+    @std.Json(omit_empty) pub docs: Option<str>
+    /// The code there, read from this machine. `start` is the number of its first line.
+    pub line: u64
+    pub start: u64
+    pub source: str
+}
+
+/// Language servers for the open change, and the settings they run by.
+@derive(std.Json)
+pub struct Servers {
+    pub enabled: bool
+    /// The settings file, whether or not it exists, and the mistakes in it. Each mistake leaves that setting as built in.
+    pub settings: str
+    pub settings_exist: bool
+    pub problems: Vec<str>
+    pub tools: OwnTools
+    pub servers: Vec<ServerStatus>
+}
+
+/// Whether programs that this repository's dependencies installed may be run as language servers. Only
+/// the reviewer decides, for the repository with all its worktrees.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum OwnTools {
+    NotAllowed
+    Allowed
+    /// By a folder under `lsp.trust` in the settings. `AllowTools` cannot take that back.
+    AllowedBySettings
+}
+
+@derive(std.Json)
+pub struct ServerStatus {
+    /// Its row in the settings: `go`.
+    pub name: str
+    /// The project folder it serves, within the checkout. Empty for the checkout itself.
+    pub folder: str
+    pub state: ServerState
+    /// The program, as a full path. Empty before one is found.
+    pub command: str
+    pub product: str
+    /// Resident bytes of it and what it started. 0 when not measured yet.
+    pub memory: u64
+    /// What it is doing, or why it does nothing.
+    pub note: str
+    /// As in `NoServer`.
+    @std.Json(omit_empty) pub own: Option<str>
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum ServerState {
+    /// Files of the change would use it, and it isn't running. A lookup starts it.
+    Idle
+    Starting
+    /// It answers, late, once it has read the project.
+    Loading
+    Ready
+    /// No program of the row is installed.
+    Missing
+    /// It would not start, kept stopping, or used too much memory.
+    Failed
+}

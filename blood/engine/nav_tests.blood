@@ -1,0 +1,303 @@
+namespace raven.engine
+
+priv fn inbox_of(parts: Vec<str>) -> Vec<str> fails { Garbled } {
+    let i = Inbox {}
+    let out: Vec<str> = []
+    for p in parts {
+        i.bytes.push_str(p)
+        while i.take_message()? is .Some(body) { out.push(std.text.from_utf8_lossy(body)) }
+    }
+    out
+}
+
+test "messages are whole however their bytes arrive" {
+    let framed = std.bytes.Bytes.new()
+    frame(mut framed, "{\"a\":\"é\"}")
+    frame(mut framed, "{}")
+    let all = framed.to_str()?
+    assert all.starts_with("Content-Length: 10\r\n\r\n")
+    assert inbox_of([all.clone()])? == ["{\"a\":\"é\"}", "{}"]
+    let bytes = Inbox {}
+    let got: u64 = 0
+    for b in std.bytes.of_str(all) {
+        bytes.bytes.push_byte(b)
+        if bytes.take_message()? is .Some(_) { got += 1 }
+    }
+    assert got == 2
+    assert inbox_of(["content-type: x\r\nCONTENT-LENGTH:2\r\n\r\n[]"])? == ["[]"]
+}
+
+test "what is no message is refused, and so is one too large, before it is read" {
+    assert (try inbox_of(["hello\r\n\r\n"])) is .Err(_)
+    assert (try inbox_of(["Content-Length: 99999999999\r\n\r\n"])) is .Err(_)
+    assert (try inbox_of(["Content-Length: -1\r\n\r\n"])) is .Err(_)
+    let junk = std.bytes.Bytes.new()
+    for _ in 0..9000 { junk.push_str("x") }
+    assert (try inbox_of([junk.to_str()?])) is .Err(_)
+}
+
+test "a column is counted as the server counts, and back" {
+    // One, two, three and four bytes; one, one, one and two units.
+    let line = "aé€😀z"
+    let bytes: Vec<u64> = [0, 1, 3, 6, 10, 11]
+    let units: Vec<u64> = [0, 1, 2, 3, 5, 6]
+    for i in 0..bytes.len() {
+        assert units_before(line, bytes[i], .Utf16) == units[i]
+        assert bytes_before(line, units[i], .Utf16) == bytes[i]
+        assert units_before(line, bytes[i], .Utf8) == bytes[i]
+        assert bytes_before(line, bytes[i], .Utf8) == bytes[i]
+    }
+    // Inside a character is its start, and past the end is the end.
+    assert bytes_before(line, 4, .Utf16) == 6 && bytes_before(line, 99, .Utf16) == 11
+    assert units_before(line, 4, .Utf16) == 2 && units_before(line, 99, .Utf16) == 6
+    assert bytes_before(line, 7, .Utf8) == 6 && bytes_before("", 5, .Utf16) == 0
+}
+
+test "a path survives being a URI, and nothing but a file is a path" {
+    for p in ["/a/b.go", "/with space/#1?/100%.ts", "/é/😀/$$x", "/a+b/@scope/(x)/[id].tsx"] { assert uri_path(file_uri(p)) == .Some(p.clone()) }
+    assert file_uri("/a b") == "file:///a%20b"
+    assert uri_path("file:///a/../b/%2e%2e/c") == .Some("/c")
+    for bad in ["bundled:///libs/lib.d.ts", "file://host/x", "http://x/y", "file:///a%00b", "file:///a%f", "file:///%ff", "untitled:1"] { assert uri_path(bad) is .None }
+}
+
+test "every shape of answer is a list of places" {
+    let one = "{\"uri\":\"file:///a\",\"range\":{\"start\":{\"line\":3,\"character\":4}}}"
+    let link = "{\"targetUri\":\"file:///b\",\"targetRange\":{\"start\":{\"line\":1,\"character\":0}},\"targetSelectionRange\":{\"start\":{\"line\":2,\"character\":5}}}"
+    let of = Spotted { uri: "file:///a", line: 3, character: 4 }
+    assert spotted(std.json.Doc.parse(one)?.root()) == [of.clone()]
+    assert spotted(std.json.Doc.parse("[$one,$one,$link]")?.root()) == [of, Spotted { uri: "file:///b", line: 2, character: 5 }]
+    for none in ["null", "[]", "[null,3,{}]", "{\"uri\":\"file:///a\"}", "[{\"uri\":\"file:///a\",\"range\":{\"start\":{\"line\":-1}}}]"] { assert spotted(std.json.Doc.parse(none)?.root()).is_empty() }
+}
+
+test "a hover is code and prose, without markup" {
+    let h = hover_of(std.json.Doc.parse(r#"{"contents":{"kind":"markdown","value":"```go\nfunc F(n int) error\n```\n\n---\n\nF does \\*it\\*. See [other](http://x/y).\n\n[`F` on pkg](https://pkg/F)"}}"#)?.root())
+    let .Some(hover) = h else { return std.test.fail_msg("no hover") }
+    assert hover.signature == "func F(n int) error"
+    assert hover.doc == "F does *it*. See other."
+    let list = hover_of(std.json.Doc.parse(r#"{"contents":[{"language":"ts","value":"const a: 1"},"words"]}"#)?.root())
+    assert list is .Some(l) && l.signature == "const a: 1" && l.doc == "words"
+    let plain = hover_of(std.json.Doc.parse(r#"{"contents":{"kind":"plaintext","value":"```x"}}"#)?.root())
+    assert plain is .Some(p) && p.signature == "" && p.doc == "'''x"
+    assert hover_of(std.json.Doc.parse("{\"contents\":\"\"}")?.root()) is .None
+}
+
+test "settings: a mistake is said and leaves that one setting, a repository row goes over the built-in one" {
+    let s = read_settings(r#"
+colour = "red"
+[lsp]
+memory = "2 GiB"
+idle = "1h30m"
+trust = ["~/code", "relative"]
+[lsp.servers.go]
+command = ["~/bin/gopls", "-v"]
+env = { GOFLAGS = "-tags=x" }
+settings = { gopls = { staticcheck = true } }
+[lsp.servers.rust]
+enabled = false
+[lsp.servers.zig]
+languages = ["zig"]
+command = ["zls"]
+[lsp.servers.bad]
+languages = ["bad"]
+command = ["./bin/server"]
+[lsp.servers.word]
+languages = ["w"]
+command = "one string"
+[languages]
+zig = [".ZIG", "build.zon"]
+[web]
+port = 80
+[review]
+view = "diff"
+"#, "/c.toml", "/home/me")
+    assert s.lsp.memory == .Some(2 * GIB) && s.lsp.idle_ms == 5_400_000 && s.lsp.trust == ["/home/me/code"]
+    assert s.view is .Diff && s.web.port == 7283
+    let names = [r.name.clone() for r in s.lsp.rows]
+    assert names == ["go", "zig", "typescript", "python"]
+    assert s.lsp.rows[0].commands == [["/home/me/bin/gopls", "-v"]] && s.lsp.rows[0].roots == ["go.work", "go.mod"]
+    assert s.lsp.rows[0].env == ["GOFLAGS=-tags=x"] && setting_at(s.lsp.rows[0].settings, "gopls") == "{\"staticcheck\":true}"
+    assert setting_at(s.lsp.rows[0].settings, "gopls.staticcheck") == "true" && setting_at(s.lsp.rows[0].settings, "x.y") == "null"
+    assert language_in(s, "a/b.Zig") == .Some("zig") && language_in(s, "build.zon") == .Some("zig") && language_in(s, "a.tsx") == .Some("tsx") && language_in(s, "zig") is .None
+    let said = std.text.join(s.problems, "\n")
+    for part in ["colour is not", "lsp.trust has \"relative\"", "web.port", "lsp.servers.bad.command cannot be used", "lsp.servers.bad has no command", "single string"] { assert said.contains(part) }
+    assert s.problems.len() == 7
+}
+
+test "settings: a broken file is one problem and the built-in rows" {
+    let s = read_settings("[lsp\nx", "/c.toml", "/home/me")
+    assert s.exists && s.problems.len() == 1 && s.problems[0].contains("line 1") && s.lsp.rows.len() == 4 && s.lsp.enabled
+    for (text, ms) in [("90s", 90_000u64), ("15m", 900_000), ("1h30m", 5_400_000), ("250ms", 250)] { assert duration(.Str(text.clone())) == .Some(ms) }
+    for bad in ["", "m", "5", "5x", "-1m", "1 2"] { assert duration(.Str(bad.clone())) is .None }
+    for (text, n) in [("512MiB", 536_870_912u64), ("8GB", 8_000_000_000), ("0", 0), ("1.5k", 1536)] { assert byte_size(.Str(text.clone())) == .Some(n) }
+}
+
+test "the project folder is the nearest with an earlier marker, and never above the root" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "touch go.work; mkdir -p r/a/b r/c; touch r/go.mod r/a/go.mod r/a/b/x.sln")?
+        let r = tmp.join("r")?
+        assert project_folder(r, "$r/a/b", ["go.work", "go.mod"]) == "$r/a"
+        assert project_folder(r, "$r/c", ["go.mod"]) == r
+        assert project_folder(r, "$r/a/b", ["*.sln", "go.mod"]) == "$r/a/b"
+        assert project_folder(r, "/elsewhere", ["none"]) == r
+        assert !star_match("*.sln", "sln") && star_match("a*b*c", "axxbc") && !star_match("a*b*c", "acb")
+    }
+}
+
+test "no program comes from the checkout by the PATH, unless it is allowed" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "mkdir -p r/bin r/web/node_modules/.bin r/node_modules/.bin good; for d in r/bin r/web/node_modules/.bin r/node_modules/.bin good; do printf '#!/bin/sh\n' > $$d/srv; chmod +x $$d/srv; done; touch good/plain; ln -s \"$$PWD/r/bin\" sneaky")?
+        let t = std.sys.Fs.resolve(tmp.path())?
+        let repo = Repo { root: "$t/r", id: "$t/r/.git", main: "$t/r", worktrees: ["$t/r"] }
+        let path = ".::bin:$t/r/bin:$t/sneaky:$t/good:$t/good"
+        assert search_path(path, repo, false) == ["$t/good"]
+        assert search_path(path, repo, true) == ["$t/r/bin", "$t/sneaky", "$t/good"]
+        let tools = own_tool_folders(repo, "$t/r/web")
+        assert tools[0] == "$t/r/web/node_modules/.bin" && tools[3] == "$t/r/node_modules/.bin" && tools.len() == 6
+        let outside = find_commands([["srv", "-x"], ["plain"], ["../r/bin/srv"]], [], ["$t/good"])
+        assert outside.len() == 1 && outside[0].program == "$t/good/srv" && outside[0].args == ["-x"] && !outside[0].own
+        let own = find_commands([["srv"]], tools, ["$t/good"])
+        assert own[0].program == "$t/r/web/node_modules/.bin/srv" && own[0].own
+        // What mise reads in the checkout can name programs too.
+        assert server_env(["/a"], repo, false, []).contains("MISE_IGNORED_CONFIG_PATHS=$t/r")
+        assert server_env(["/a"], repo, true, ["X=1", "PATH=/evil"]).contains("PATH=/a")
+    }
+}
+
+priv fn answer(settings: Settings, store: str, repo: Repo, allow: bool) needs { std.sys.Fs } fails { TrustFault } {
+    provide { std.sys.Clock.Fixed } { set_allowed(settings, store, repo, allow)? }
+}
+
+test "one answer covers a repository and its worktrees, and no folder that only claims to be one" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "mkdir r; cd r; git init -q .; git commit -q --allow-empty -m one; git worktree add -q ../w; mkdir ../liar; printf 'gitdir: %s/.git\n' \"$$PWD\" > ../liar/.git; mkdir ../other; cd ../other; git init -q .")?
+        let store = tmp.join("state")?
+        let settings = default_settings("/none")
+        let (r, w, liar, other) = (repo_at(tmp.join("r")?)?, repo_at(tmp.join("w")?)?, repo_at(tmp.join("liar")?)?, repo_at(tmp.join("other")?)?)
+        assert r.id == w.id && w.main == r.root && r.id == liar.id
+        assert is_allowed(settings, store, r) is .NotAllowed
+        answer(settings, store, r, true)?
+        assert is_allowed(settings, store, r) is .Allowed && is_allowed(settings, store, w) is .Allowed
+        assert is_allowed(settings, store, liar) is .NotAllowed && is_allowed(settings, store, other) is .NotAllowed
+        let st = std.sys.Fs.stat(trust_file(store))?
+        assert st.mode & 63 == 0
+        answer(settings, store, w, false)?
+        assert is_allowed(settings, store, r) is .NotAllowed
+        // A folder in the settings allows what is in it, and is taken back only there.
+        settings.lsp.trust = [r.root.clone()]
+        assert is_allowed(settings, store, w) is .AllowedBySettings && is_allowed(settings, store, liar) is .NotAllowed
+        assert (try answer(settings, store, r, false)) is .Err(.BySettings { .. })
+        // A damaged file allows nothing and is left as it is.
+        std.sys.write_text(trust_file(store), "{")?
+        assert is_allowed(default_settings("/none"), store, r) is .NotAllowed
+        assert (try answer(settings, store, r, true)) is .Err(.Unreadable { .. })
+        assert std.sys.Fs.read_text(trust_file(store))? == "{"
+    }
+}
+
+test "a place outside is named by what it is part of" {
+    for (uri, module, standard, label) in [
+        ("file:///home/a/go/pkg/mod/github.com/!burnt!sushi/toml@v1.2.3/decode.go", "github.com/BurntSushi/toml", false, "github.com/BurntSushi/toml/decode.go"),
+        ("file:///usr/lib/go/src/bufio/scan.go", "bufio", true, "bufio/scan.go"),
+        ("file:///home/a/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.25.0.linux-arm64/src/net/http/server.go", "net/http", true, "net/http/server.go"),
+        ("file:///r/node_modules/@scope/pkg/dist/index.d.ts", "@scope/pkg", false, "@scope/pkg/dist/index.d.ts"),
+        ("file:///r/node_modules/@types/node/fs.d.ts", "node", true, "@types/node/fs.d.ts"),
+        ("bundled:///libs/lib.es5.d.ts", "TypeScript's built-in library", true, "lib.es5.d.ts"),
+        ("file:///home/a/.cargo/registry/src/index.crates.io-6f17/serde_json-1.0.1/src/de.rs", "serde_json", false, "serde_json/src/de.rs"),
+        ("file:///v/lib/python3.12/site-packages/attr/_make.py", "attr", false, "attr/_make.py"),
+        ("file:///usr/lib/python3.12/json/decoder.py", "json", true, "json/decoder.py"),
+    ] {
+        let (m, s, l, docs) = outside_module(uri, "X")
+        assert m == module && s == standard && l == label
+        assert docs is .None || docs is .Some(d) && d.starts_with("https://")
+    }
+}
+
+test "memory counts a server with everything it started" {
+    assert tree_memory("  1 0 10\n 5 1 100\n 6 5 50\n 7 6 25\n 9 1 1000\njunk\n", [5, 9, 77]) == [175 * 1024, 1_024_000, 0]
+}
+
+test "a server's name is short" {
+    assert product_name("gopls", "{\"GoVersion\":\"go1.27\",\"Version\":\"v0.24.0\"}") == "gopls 0.24.0"
+    assert product_name("tsgo", "7.0.2") == "tsgo 7.0.2" && product_name("x", "") == "x" && product_name("x", "{") == "x"
+    assert name_column("Foo(Food, Foo)", "Foo", 10) == 10 && name_column("Food(Foo)", "Foo", 2) == 5 && name_column("abc", "x", 1) == 1
+}
+
+/// A server that says hello and nothing more.
+priv const HELLO: str = "printf 'Content-Length: 36\\r\\n\\r\\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'; exec cat 3>&1 >/dev/null"
+
+priv fn scripted(rows: str, name: str, script: str) -> ServerRow {
+    ServerRow { name: name.clone(), languages: [rows.clone()], roots: [], commands: [["sh", "-c", script.clone()]] }
+}
+
+/// The lookups asked at once in `a.go` and `b.ts`, answered, with how the servers stand then.
+priv fn answered(mut n: Nav, asked: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.NotFound } {
+    let out = [""].to_vec()
+    out.clear()
+    for i in 0..asked.len() { n.look_up(i + 1, raven.contract.Place { path: asked[i].clone(), side: .Head, line: 1 }, "a") }
+    let until = std.perf.now_ns() + 10_000_000_000
+    while out.len() < asked.len() {
+        if std.perf.now_ns() > until { fail std.NotFound {} }
+        for e in n.step() {
+            if e is .Answered { precise: .NoServer { why }, .. } { out.push(why.message.clone()) } else if e is .Answered { .. } { out.push("found") }
+        }
+    }
+    out
+}
+
+test "time runs out for a server that never says hello, and for one that never answers" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "git init -q .; printf 'a\n' > a.go; printf 'a\n' > b.ts")?
+        let s = snapshot(Target { dir: tmp.path().clone() })?
+        let n = nav_with(NavOptions { trust_dir: tmp.join("state")? }, NavLimits { start_ns: 300_000_000, lookup_ns: 900_000_000, leave_ns: 100_000_000 })
+        n.settings = default_settings("/none")
+        n.settings.lsp.rows = [scripted("go", "mute", "exec sleep 100"), scripted("typescript", "blank", HELLO)]
+        n.review(s)
+        let started = std.perf.now_ns()
+        let said = answered(mut n, ["a.go", "b.ts"]) catch { std.NotFound { .. } => ["nothing"].to_vec() }
+        let took = std.perf.now_ns() - started
+        let pids: Vec<u32> = []
+        for i in 0..n.servers.len() { pids.push(n.servers[i].child.pid()) }
+        Nav.close(move n)
+        assert said.len() == 2 && said[0].contains("did not answer within") && said[1].contains("took too long")
+        assert took < 5_000_000_000 && pids.len() == 1
+        for p in pids { assert sh(tmp.path(), "kill -0 $p 2>/dev/null && echo there || echo gone")? == "gone\n" }
+    }
+}
+
+test "a server over its memory is stopped and left alone, and one that nobody asks is stopped" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "git init -q .; printf 'a\n' > a.go; printf 'a\n' > b.ts")?
+        let s = snapshot(Target { dir: tmp.path().clone() })?
+        let n = nav_with(NavOptions { trust_dir: tmp.join("state")?, prewarm: true }, NavLimits { leave_ns: 100_000_000, measure_ns: 1 })
+        n.settings = default_settings("/none")
+        n.settings.lsp.memory = .Some(1)
+        n.settings.lsp.rows = [scripted("go", "big", HELLO)]
+        n.review(s)
+        let said = answered(mut n, ["a.go"]) catch { std.NotFound { .. } => ["nothing"].to_vec() }
+        let state = n.status().servers[0].state
+        n.settings.lsp.memory = .Some(0)
+        n.settings.lsp.idle_ms = 200
+        n.settings.lsp.rows = [scripted("typescript", "idle", HELLO)]
+        n.review(s)
+        let until = std.perf.now_ns() + 5_000_000_000
+        let ran = false
+        while std.perf.now_ns() < until && !(ran && n.servers.len() == 0) {
+            let _ = n.step()
+            for i in 0..n.servers.len() { if n.servers[i].phase is .Ready { ran = true } }
+        }
+        let left = n.servers.len()
+        Nav.close(move n)
+        assert said[0].contains("more than the") && state is .Failed
+        assert ran && left == 0
+    }
+}

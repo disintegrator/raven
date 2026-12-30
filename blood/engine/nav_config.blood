@@ -1,0 +1,428 @@
+namespace raven.engine
+
+/// A row of the server table: which files it serves, how their project is found, and what to run.
+pub struct ServerRow {
+    pub name: str
+    pub languages: Vec<str>
+    /// For each in order, the nearest folder that has it is the project. It may hold a star.
+    pub roots: Vec<str>
+    /// The first that is installed and starts is used.
+    pub commands: Vec<Vec<str>>
+    /// JSON: `initializationOptions`, and what the server gets when it asks for its settings.
+    pub options: str = "null"
+    pub settings: str = "{}"
+    /// `KEY=VALUE`.
+    pub env: Vec<str> = []
+    pub origin: RowOrigin = .BuiltIn
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum RowOrigin { BuiltIn, Changed, Own }
+
+/// Whether a server gets a project's environment from mise.
+@derive(std.Eq, std.Show, Copy)
+pub enum MiseUse { Auto, Mise, Never }
+
+@derive(std.Eq, std.Show, Copy)
+pub enum ViewName { Focus, Diff, File }
+
+pub struct LspSettings {
+    pub enabled: bool = true
+    /// For all servers together. 0 for no limit. `.None` for half the machine's, and at most 16 GiB.
+    pub memory: Option<u64> = .None
+    /// 0 to keep a server that nobody asks.
+    pub idle_ms: u64 = 900_000
+    pub environment: MiseUse = .Auto
+    /// Full paths. A repository in or under one may run its own tools.
+    pub trust: Vec<str> = []
+    pub rows: Vec<ServerRow>
+}
+
+@derive(Copy)
+pub struct WebSettings { pub tailscale: bool = false, pub port: u16 = 7283, pub idle_ms: u64 = 1_800_000 }
+
+/// What the person set. It comes from their own file, never from a checkout.
+pub struct Settings {
+    pub file: str
+    pub exists: bool = false
+    /// Mistakes in the file. Each leaves that one setting as built in.
+    pub problems: Vec<str> = []
+    /// A file ending (`.zig`), or a whole name (`BUILD`), to its language.
+    pub languages: Map<str, str> = Map.new()
+    pub lsp: LspSettings
+    pub web: WebSettings = WebSettings {}
+    pub view: ViewName = .Focus
+}
+
+priv const GIB: u64 = 1_073_741_824
+priv const MAX_SETTINGS_BYTES: u64 = 1_048_576
+
+/// The servers that need no settings, once their program is installed.
+priv fn built_in_rows() -> Vec<ServerRow> {
+    [
+        ServerRow { name: "go", languages: ["go"], roots: ["go.work", "go.mod"], commands: [["gopls"]] },
+        ServerRow {
+            name: "typescript", languages: ["typescript", "tsx", "javascript", "jsx"],
+            // A lockfile marks the root of a workspace of packages, so one server has them all.
+            roots: ["pnpm-workspace.yaml", "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", "deno.json", "tsconfig.json", "jsconfig.json", "package.json"],
+            // TypeScript 7 and later is a server itself.
+            commands: [["tsc", "--lsp", "--stdio"], ["typescript-language-server", "--stdio"]],
+            // It would fetch type packages for a project without them.
+            settings: r#"{"js/ts":{"tsserver":{"automaticTypeAcquisition":{"enabled":false}}},"typescript":{"disableAutomaticTypeAcquisition":true},"javascript":{"disableAutomaticTypeAcquisition":true}}"#,
+        },
+        ServerRow { name: "rust", languages: ["rust"], roots: ["Cargo.lock", "Cargo.toml"], commands: [["rust-analyzer"]] },
+        ServerRow {
+            name: "python", languages: ["python"], roots: ["uv.lock", "poetry.lock", "pyproject.toml", "setup.py", "requirements.txt"],
+            commands: [["pyright-langserver", "--stdio"], ["basedpyright-langserver", "--stdio"], ["pylsp"]],
+        },
+    ]
+}
+
+priv fn default_settings(file: str) -> Settings {
+    Settings { file: file.clone(), lsp: LspSettings { rows: built_in_rows() } }
+}
+
+/// The settings file: `$RAVEN_CONFIG`, or `raven/config.toml` in `$XDG_CONFIG_HOME` or `~/.config`.
+pub fn settings_file() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("RAVEN_CONFIG") is .Some(f) { return if f.starts_with("/") { f } else { std.sys.Fs.resolve(f) ?? f } }
+    // The XDG specification has a relative path passed over.
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(d) && d.starts_with("/") { return std.path.join(d, "raven/config.toml") }
+    std.path.join(home_folder(), ".config/raven/config.toml")
+}
+
+priv fn home_folder() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") ?? "/" }
+
+/// Reads the settings. No file is no mistake, and a broken one is one problem and the built-in settings.
+pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let file = settings_file()
+    let home = home_folder()
+    let out = match try std.sys.Fs.read_regular_bounded(file, MAX_SETTINGS_BYTES) {
+        .Ok(bytes) => match try bytes.to_str() {
+            .Ok(text) => read_settings(text, file, home),
+            .Err(_) => broken_settings(file, "it is not UTF-8"),
+        },
+        .Err(e) => if e.kind is .NotFound || e.kind is .NotDir { default_settings(file) } else { broken_settings(file, e.kind.message()) },
+    }
+    if std.sys.Env.var_non_empty("RAVEN_LSP") is .Some(v) && is_off(v) { out.lsp.enabled = false }
+    out
+}
+
+priv fn is_off(v: str) -> bool {
+    let low = std.text.ascii_lower_str(v)
+    low == "off" || low == "0" || low == "false" || low == "no"
+}
+
+/// What all servers may hold together where the settings don't say.
+priv fn usual_memory() -> u64 needs { std.sys.Process, std.sys.Fs } {
+    if machine_memory() is .Some(all) { std.num.min(16 * GIB, all / 2) } else { 16 * GIB }
+}
+
+priv fn machine_memory() -> Option<u64> needs { std.sys.Process, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let cmd = std.sys.command("/usr/sbin/sysctl")
+        cmd.args = ["-n", "hw.memsize"]
+        cmd.cwd = "/"
+        cmd.timeout_ns = 2_000_000_000
+        let said = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .None }
+        return (try std.num.parse_u64(said.stdout.trim())).ok()
+    }
+    let text = std.sys.Fs.read_text("/proc/meminfo") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    for l in text.lines() {
+        if l.starts_with("MemTotal:") && (try std.num.parse_u64(l.replace("MemTotal:", "").replace("kB", "").trim())).ok() is .Some(kib) { return .Some(kib * 1024) }
+    }
+    .None
+}
+
+priv fn broken_settings(file: str, why: str) -> Settings {
+    let out = default_settings(file)
+    out.exists = true
+    out.problems.push("The file could not be read, so built-in settings are in use: $why")
+    out
+}
+
+/// Reads settings out of `text`, the file at `file`, for the person whose home folder is `home`.
+pub fn read_settings(text: str, file: str, home: str) -> Settings {
+    let doc = toml.parse(text) catch { e => return broken_settings(file, "${e.msg} (line ${e.line}, column ${e.col})") }
+    let out = default_settings(file)
+    out.exists = true
+    let p: Vec<str> = []
+    known(doc, "", ["languages", "lsp", "web", "review"], mut p)
+    if table_at(doc, "review", "review", mut p) is .Some(t) {
+        known(t, "review", ["view"], mut p)
+        if t.get("view") is .Some(v) {
+            match v {
+                .Str("focus") => { out.view = .Focus },
+                .Str("diff") => { out.view = .Diff },
+                .Str("file") => { out.view = .File },
+                _ => p.push("review.view must be \"focus\", \"diff\" or \"file\""),
+            }
+        }
+    }
+    if table_at(doc, "web", "web", mut p) is .Some(t) {
+        known(t, "web", ["tailscale", "port", "idle"], mut p)
+        if t.get("tailscale") is .Some(v) { if v is .Bool(b) { out.web.tailscale = b } else { p.push("web.tailscale must be true or false") } }
+        if t.get("port") is .Some(v) {
+            if v is .Int(n) && n >= 1024 && n <= 65535 { out.web.port = n.to_u16() } else { p.push("web.port must be a port number from 1024 to 65535") }
+        }
+        if t.get("idle") is .Some(v) {
+            if duration(v) is .Some(ms) && ms > 0 { out.web.idle_ms = ms } else { p.push("web.idle must be a time like \"30m\" or \"2h\"") }
+        }
+    }
+    if table_at(doc, "languages", "languages", mut p) is .Some(t) && t is .Table(entries) {
+        for e in entries {
+            let .Some(endings) = strings(e.value) else {
+                p.push("languages.${e.key} must be a list of file endings like \".zig\", or whole file names like \"BUILD\"")
+                continue
+            }
+            for ending in endings { out.languages.insert(if ending.starts_with(".") { std.text.ascii_lower_str(ending) } else { ending.clone() }, e.key.clone()) }
+        }
+    }
+    if table_at(doc, "lsp", "lsp", mut p) is .Some(t) { read_lsp(t, home, mut out.lsp, mut p) }
+    out.problems = p
+    out
+}
+
+priv fn read_lsp(t: toml.Value, home: str, mut lsp: LspSettings, mut p: Vec<str>) {
+    known(t, "lsp", ["enabled", "memory", "idle", "environment", "trust", "servers"], mut p)
+    if t.get("enabled") is .Some(v) { if v is .Bool(b) { lsp.enabled = b } else { p.push("lsp.enabled must be true or false") } }
+    if t.get("memory") is .Some(v) {
+        if byte_size(v) is .Some(n) { lsp.memory = .Some(n) } else { p.push("lsp.memory must be a size like \"12GiB\" or \"512MiB\"; 0 for no limit") }
+    }
+    if t.get("idle") is .Some(v) {
+        if duration(v) is .Some(ms) { lsp.idle_ms = ms } else { p.push("lsp.idle must be a time like \"15m\" or \"1h\"; 0 to never stop an idle server") }
+    }
+    if t.get("environment") is .Some(v) {
+        match v {
+            .Str("auto") => { lsp.environment = .Auto },
+            .Str("mise") => { lsp.environment = .Mise },
+            .Str("none") => { lsp.environment = .Never },
+            _ => p.push("lsp.environment must be \"auto\", \"mise\" or \"none\""),
+        }
+    }
+    if t.get("trust") is .Some(v) {
+        if strings(v) is .Some(folders) {
+            for f in folders {
+                let full = expand_home(f, home)
+                if full.starts_with("/") { lsp.trust.push(std.path.normalize(full)) } else { p.push("lsp.trust has \"$f\", which must be a full path or start with ~/") }
+            }
+        } else { p.push("lsp.trust must be a list of folders") }
+    }
+    if table_at(t, "servers", "lsp.servers", mut p) is .Some(rows) { lsp.rows = merge_rows(rows, home, mut p) }
+}
+
+/// The person's rows first, each laid over the built-in one of its name, then the other built-in ones.
+priv fn merge_rows(rows: toml.Value, home: str, mut p: Vec<str>) -> Vec<ServerRow> {
+    let .Table(entries) = rows else { return built_in_rows() }
+    let out: Vec<ServerRow> = []
+    let named: Set<str> = Set.new()
+    for e in entries {
+        let at = "lsp.servers.${e.key}"
+        let t = e.value
+        if !(t is .Table(_)) {
+            p.push("$at must be a table")
+            continue
+        }
+        known(t, at, ["enabled", "languages", "roots", "command", "commands", "options", "settings", "env"], mut p)
+        if t.get("enabled") is .Some(v) {
+            if v is .Bool(b) {
+                if !b {
+                    named.insert(e.key.clone())
+                    continue
+                }
+            } else { p.push("$at.enabled must be true or false") }
+        }
+        let row = ServerRow { name: e.key.clone(), languages: [], roots: [], commands: [], origin: .Own }
+        for b in built_in_rows() {
+            if b.name == e.key {
+                row = b.clone()
+                row.origin = .Changed
+            }
+        }
+        if t.get("languages") is .Some(v) {
+            if strings(v) is .Some(l) { row.languages = l } else { p.push("$at.languages must be a list of language names, like [\"go\"]") }
+        }
+        if t.get("roots") is .Some(v) {
+            let l = strings(v)
+            if l is .Some(names) && !names.any({ n => n.is_empty() || n.contains("/") }) { row.roots = names }
+            else { p.push("$at.roots must be a list of file names that mark a project folder, like [\"go.work\", \"go.mod\"]") }
+        }
+        let usable: Vec<Vec<str>> = []
+        if t.get("commands") is .Some(v) {
+            if t.get("command") is .Some(_) { p.push("$at.command and commands are both set; commands is used") }
+            if v is .Array(items) { for c in items { take_command(c, "$at.commands", home, mut usable, mut p) } }
+            else { p.push("$at.commands must be a list of commands, each a list like [\"gopls\"]") }
+        } else if t.get("command") is .Some(v) { take_command(v, "$at.command", home, mut usable, mut p) }
+        if !usable.is_empty() { row.commands = usable }
+        if t.get("options") is .Some(v) { if v is .Table(_) { row.options = toml.encode_json(v, false) } else { p.push("$at.options must be a table") } }
+        if t.get("settings") is .Some(v) { if v is .Table(_) { row.settings = toml.encode_json(v, false) } else { p.push("$at.settings must be a table") } }
+        if t.get("env") is .Some(v) {
+            if v is .Table(vars) && !vars.any({ x => !(x.value is .Str(_)) || x.key.is_empty() || x.key.contains("=") }) {
+                row.env = []
+                for x in vars { if x.value is .Str(s) { row.env.push("${x.key}=$s") } }
+            } else { p.push("$at.env must be a table of text values") }
+        }
+        if row.languages.is_empty() {
+            p.push("$at serves no language: give it languages, like languages = [\"zig\"]")
+            continue
+        }
+        if row.commands.is_empty() {
+            p.push("$at has no command to run: give it command, like command = [\"zls\"]")
+            continue
+        }
+        named.insert(e.key.clone())
+        out.push(row)
+    }
+    for b in built_in_rows() { if !named.contains(b.name) { out.push(b.clone()) } }
+    out
+}
+
+/// A program's name, to be found on the PATH, or its full path. A path relative to a folder is refused: a
+/// server starts in the project, which would then say what runs.
+priv fn take_command(v: toml.Value, at: str, home: str, mut usable: Vec<Vec<str>>, mut p: Vec<str>) {
+    let .Some(words) = strings(v) else {
+        p.push("$at must be a program and its arguments as a list, like [\"gopls\"] (a single string is not split into words)")
+        return
+    }
+    if words.is_empty() || words[0].is_empty() {
+        p.push("$at names no program")
+        return
+    }
+    let program = expand_home(words[0], home)
+    if program.contains("/") && !program.starts_with("/") {
+        p.push("$at cannot be used: \"${words[0]}\" must be a program name or a full path, not a path relative to a folder")
+        return
+    }
+    let command = words.clone()
+    command[0] = program
+    usable.push(command)
+}
+
+priv fn known(t: toml.Value, at: str, keys: Vec<str>, mut p: Vec<str>) {
+    let .Table(entries) = t else { return }
+    for e in entries {
+        if keys.contains(e.key) { continue }
+        let name = if at.is_empty() { e.key.clone() } else { "$at.${e.key}" }
+        p.push("$name is not a setting this version knows (known: ${std.text.join(keys, ", ")})")
+    }
+}
+
+priv fn table_at(t: toml.Value, key: str, name: str, mut p: Vec<str>) -> Option<toml.Value> {
+    let .Some(v) = t.get(key) else { return .None }
+    if v is .Table(_) { return .Some(v) }
+    p.push("$name must be a table")
+    .None
+}
+
+priv fn strings(v: toml.Value) -> Option<Vec<str>> {
+    let .Array(items) = v else { return .None }
+    let out: Vec<str> = []
+    for i in items {
+        let .Str(s) = i else { return .None }
+        if s.contains("\0") { return .None }
+        out.push(s.clone())
+    }
+    .Some(out)
+}
+
+priv fn expand_home(path: str, home: str) -> str {
+    if path == "~" { return home.clone() }
+    if path.starts_with("~/") { std.path.join(home, path[2..path.len()].clone()) } else { path.clone() }
+}
+
+priv fn tilde(path: str, home: str) -> str {
+    if home.len() > 1 && path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+/// `12GiB`, `512 MiB`, `8GB`, or a number of bytes.
+priv fn byte_size(v: toml.Value) -> Option<u64> {
+    if v is .Int(n) { return if n >= 0 { .Some(n.to_u64()) } else { .None } }
+    let .Str(s) = v else { return .None }
+    let (n, unit) = amount(s)?
+    let scale: u64 = match std.text.ascii_lower_str(unit) {
+        "" | "b" => 1,
+        "k" | "kib" => 1024,
+        "kb" => 1000,
+        "m" | "mib" => 1_048_576,
+        "mb" => 1_000_000,
+        "g" | "gib" => GIB,
+        "gb" => 1_000_000_000,
+        "t" | "tib" => 1024 * GIB,
+        "tb" => 1_000_000_000_000,
+        _ => return .None,
+    }
+    .Some((n * scale.to_f64()).to_u64())
+}
+
+/// `15m`, `90s`, `1h30m`, or a number of seconds. In milliseconds.
+priv fn duration(v: toml.Value) -> Option<u64> {
+    if v is .Int(n) { return if n >= 0 && n < 1_000_000_000 { .Some(n.to_u64() * 1000) } else { .None } }
+    let .Str(s) = v else { return .None }
+    let rest = s.trim()
+    if rest.is_empty() { return .None }
+    let total: u64 = 0
+    while !rest.is_empty() {
+        let end: u64 = 0
+        while end < rest.len() && (digit(rest.byte(end)) || rest.byte(end) == '.' || rest.byte(end) == ' ') { end += 1 }
+        while end < rest.len() && !digit(rest.byte(end)) { end += 1 }
+        let (n, unit) = amount(rest[0..end])?
+        let ms: f64 = match std.text.ascii_lower_str(unit) {
+            "ms" => 1.0,
+            "s" => 1000.0,
+            "m" => 60_000.0,
+            "h" => 3_600_000.0,
+            "d" => 86_400_000.0,
+            _ => return .None,
+        }
+        if n > 1_000_000_000.0 { return .None }
+        total += (n * ms).to_u64()
+        rest = rest[end..rest.len()].trim()
+    }
+    .Some(total)
+}
+
+/// A number, and the word after it.
+priv fn amount(s: str) -> Option<(f64, str)> {
+    let t = s.trim()
+    let end: u64 = 0
+    while end < t.len() && (digit(t.byte(end)) || t.byte(end) == '.') { end += 1 }
+    if end == 0 || !digit(t.byte(0)) || end > 18 { return .None }
+    let .Some(n) = (try std.num.parse_f64(t[0..end])).ok() else { return .None }
+    .Some((n, t[end..t.len()].trim()))
+}
+
+/// The language of a file: by the person's own table, then the built-in one.
+priv fn language_in(settings: Settings, path: str) -> Option<str> {
+    let base = std.path.file_name(path) ?? path
+    if settings.languages.lookup(base) is .Some(l) { return .Some(l) }
+    let dot = base.len()
+    while dot > 0 && base.byte(dot - 1) != '.' { dot -= 1 }
+    if dot > 1 && settings.languages.lookup(std.text.ascii_lower_str(base[dot - 1..base.len()].clone())) is .Some(l) { return .Some(l) }
+    language_name(path)
+}
+
+priv fn row_for(settings: Settings, language: str) -> Option<ServerRow> {
+    for r in settings.lsp.rows { if r.languages.contains(language) { return .Some(r.clone()) } }
+    .None
+}
+
+/// What `raven config` prints: the file, what is wrong in it, and what is in effect.
+pub fn config_report(s: Settings) -> str needs { std.sys.Env } {
+    let home = home_folder()
+    let out = "${tilde(s.file, home)}${if s.exists { "" } else { " (no such file: the built-in settings are in use)" }}\n"
+    for p in s.problems { out.push("  problem: $p\n") }
+    let idle = if s.lsp.idle_ms == 0 { "never stopped for being idle" } else { "stopped after ${s.lsp.idle_ms / 1000} s idle" }
+    let memory = match s.lsp.memory {
+        .None => "together at most half this machine's memory, and never more than 16 GiB",
+        .Some(0) => "no memory limit",
+        .Some(n) => "together at most ${size(n)}",
+    }
+    out.push("\nLanguage servers: ${if s.lsp.enabled { "on" } else { "off" }}, $memory, $idle\n")
+    for r in s.lsp.rows {
+        let origin = match r.origin { .BuiltIn => "built in", .Changed => "built in, changed in the file", .Own => "from the file" }
+        out.push("  ${r.name}: ${std.text.join(r.languages, ", ")} ($origin)\n")
+        for c in r.commands { out.push("    ${std.text.join(c, " ")}\n") }
+    }
+    for t in s.lsp.trust { out.push("  repositories under ${tilde(t, home)} may run their own tools\n") }
+    out.push("\nBrowser page: port ${s.web.port}${if s.web.tailscale { ", published over the tailnet" } else { "" }}\n")
+    out
+}

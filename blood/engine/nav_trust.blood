@@ -1,0 +1,151 @@
+namespace raven.engine
+
+/// A repository, for the question whether what is installed in it may run.
+priv struct Repo {
+    /// The worktree's root.
+    root: str
+    /// Its Git directory, which all its worktrees share. The answer is kept under this.
+    id: str
+    /// The worktree the repository was cloned to, unless it has none.
+    main: str
+    /// Every worktree the repository says it has.
+    worktrees: Vec<str>
+}
+
+/// `trusted.json`: the repositories the reviewer allowed to run their own tools.
+@derive(std.Json)
+priv struct TrustFile { version: u64 = 1, repositories: Vec<AllowedRepo> = [] }
+
+@derive(std.Json)
+pub struct AllowedRepo {
+    /// The Git directory.
+    pub id: str
+    /// Where it was allowed, to show.
+    pub root: str
+    pub at_ms: u64
+}
+
+pub enum TrustFault {
+    /// The file is there and can't be used. It allows nothing, and is not written over.
+    Unreadable { file: str }
+    Unwritable { file: str }
+    /// Allowed by a folder in the settings, so it can only be taken back there.
+    BySettings { file: str }
+    NotARepository { dir: str }
+}
+
+pub fn TrustFault.message(f: TrustFault) -> str {
+    match f {
+        .Unreadable { file } => "$file is damaged, so no repository is allowed. Move it away to start afresh.",
+        .Unwritable { file } => "Could not write $file.",
+        .BySettings { file } => "This repository is under a folder that lsp.trust in $file allows. Take it out there.",
+        .NotARepository { dir } => "$dir is not inside a Git checkout.",
+    }
+}
+
+priv const MAX_TRUST_BYTES: u64 = 4_194_304
+
+/// `$XDG_STATE_HOME/raven-blood`, or the same under `~/.local/state`, where reviews are kept too.
+pub fn trust_folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) && d.starts_with("/") { return std.path.join(d, "raven-blood") }
+    std.path.join(home_folder(), ".local/state/raven-blood")
+}
+
+priv fn trust_file(folder: str) -> str { std.path.join(folder, "trusted.json") }
+
+priv fn repo_at(dir: str) -> Repo needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let place = Place { dir: dir.clone(), env: clean_env(), index: "", objects: "" }
+    let found = git(place, "find the repository", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], READ_NS, 65_536)?
+    let paths = text(found).lines()
+    if paths.len() != 2 { fail .Unreadable { what: "answer about the repository" } }
+    let repo = Repo { root: paths[0].clone(), id: std.path.normalize(paths[1]), main: "", worktrees: [] }
+    for entry in text(git(place, "list the worktrees", ["worktree", "list", "--porcelain", "-z"], READ_NS, MAX_LISTING_BYTES)?).split("\0") {
+        if !entry.starts_with("worktree ") { continue }
+        repo.worktrees.push(entry["worktree ".len()..entry.len()].clone())
+    }
+    // The first is the main one. For a submodule or a bare repository that is no working folder.
+    if repo.worktrees.len() > 0 && repo.worktrees[0] != repo.id { repo.main = repo.worktrees[0].clone() }
+    repo
+}
+
+/// Whether the reviewer allowed what is installed in the repository to run.
+///
+/// A folder says itself which Git directory it belongs to, so an unpacked archive could name one that was
+/// allowed. That is why the repository has to know the folder too.
+priv fn is_allowed(settings: Settings, folder: str, repo: Repo) -> raven.contract.OwnTools needs { std.sys.Fs } {
+    if by_settings(settings, repo) { return .AllowedBySettings }
+    // A file that can't be read allows nothing.
+    let list = (try read_trust(trust_file(folder))).ok() ?? TrustFile {}
+    for a in list.repositories {
+        if a.id == repo.id && (a.root == repo.root || repo.worktrees.contains(repo.root)) { return .Allowed }
+    }
+    .NotAllowed
+}
+
+/// By `lsp.trust`. A worktree elsewhere counts by its main checkout, if that knows it.
+priv fn by_settings(settings: Settings, repo: Repo) -> bool {
+    for t in settings.lsp.trust {
+        if under(repo.root, t) { return true }
+        if !repo.main.is_empty() && under(repo.main, t) && repo.worktrees.contains(repo.root) { return true }
+    }
+    false
+}
+
+/// Whether `path` is `folder` or in it. Both are full and normal.
+priv fn under(path: str, folder: str) -> bool {
+    path == folder || folder == "/" || (path.len() > folder.len() && path.starts_with(folder) && path.byte(folder.len()) == '/')
+}
+
+priv fn read_trust(file: str) -> TrustFile needs { std.sys.Fs } fails { TrustFault } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, MAX_TRUST_BYTES) catch {
+        e => if e.kind is .NotFound || e.kind is .NotDir { return TrustFile {} } else { fail TrustFault.Unreadable { file: file.clone() } },
+    }
+    let list = try { std.json.decode<TrustFile>(bytes.to_str()?)? } catch {
+        std.Malformed { .. } => fail TrustFault.Unreadable { file: file.clone() },
+        std.json.Bad { .. } => fail TrustFault.Unreadable { file: file.clone() },
+    }
+    if list.version != 1 { fail .Unreadable { file: file.clone() } }
+    list
+}
+
+/// Allows the repository, or takes that back. The reviewer's own doing only: never call it for an agent.
+priv fn set_allowed(settings: Settings, folder: str, repo: Repo, allow: bool) needs { std.sys.Fs, std.sys.Clock } fails { TrustFault } {
+    let file = trust_file(folder)
+    if !allow && by_settings(settings, repo) { fail .BySettings { file: settings.file.clone() } }
+    let unwritable = TrustFault.Unwritable { file: file.clone() }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(folder) ?? "/")?
+        // 0700: what a person works on is theirs to know.
+        if (try std.sys.Fs.create_dir_mode(folder, 448)) is .Err(e) && !(e.kind is .Exists) { fail e }
+    } catch { std.sys.IoError { .. } => fail unwritable }
+    let lock = std.sys.Fs.lock_path_within(file, std.time.millis(5000)) catch { _ => fail unwritable }
+    defer std.sys.Fs.Lock.release(move lock)
+    let list = read_trust(file)?
+    let was = list.repositories.len()
+    list.repositories.retain { a => a.id != repo.id }
+    if allow { list.repositories.push(AllowedRepo { id: repo.id.clone(), root: repo.root.clone(), at_ms: (std.sys.Clock.wall().ns / 1_000_000).to_u64() }) }
+    if !allow && was == list.repositories.len() { return }
+    write_private(file, std.json.encode(list)) catch { _ => fail unwritable }
+}
+
+/// 0600, whole or not at all.
+priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, 384)?
+    if (try f.write_all(std.bytes.of_str(text))) is .Err(e) {
+        std.sys.AtomicFile.abort(move f)
+        fail e
+    }
+    std.sys.AtomicFile.commit_durable(move f, .Stable)?
+}
+
+/// `raven trust`: allows the repository `dir` is in, or takes it back. Gives its main checkout.
+pub fn trust_repository(dir: str, allow: bool) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { TrustFault } {
+    let repo = repo_at(dir) catch { _ => fail TrustFault.NotARepository { dir: dir.clone() } }
+    set_allowed(load_settings(), trust_folder(), repo, allow)?
+    if repo.main.is_empty() { repo.root.clone() } else { repo.main.clone() }
+}
+
+/// `raven trust --list`.
+pub fn trusted_repositories() -> Vec<AllowedRepo> needs { std.sys.Env, std.sys.Fs } fails { TrustFault } {
+    read_trust(trust_file(trust_folder()))?.repositories.clone()
+}

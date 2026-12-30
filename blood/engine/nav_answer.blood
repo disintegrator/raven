@@ -1,0 +1,359 @@
+namespace raven.engine
+
+priv const MAX_REFERENCES: u64 = 400
+priv const MAX_DEFINITIONS: u64 = 50
+priv const MAX_IMPLEMENTATIONS: u64 = 200
+/// A file outside the change that is larger is named and not read. All of them together may hold more.
+priv const MAX_NAV_FILE_BYTES: u64 = 2_097_152
+priv const MAX_NAV_READ_BYTES: u64 = 67_108_864
+/// Of a definition outside the checkout, this many lines are shown.
+priv const OUTSIDE_LINES: u64 = 60
+priv const MAX_OUTSIDE_BYTES: u64 = 16_384
+
+/// What a server said about one name, before anything is made of it.
+priv struct Heard {
+    definitions: Vec<Spotted> = []
+    references: Vec<Spotted> = []
+    implementations: Vec<Spotted> = []
+    hover: Option<raven.contract.Hover> = .None
+    gaps: Vec<str> = []
+}
+
+/// Where a lookup was made, and in what.
+priv struct Asker { name: str, path: str, server: str, units: Units }
+
+/// The files under review as an answer needs them.
+priv struct Shown {
+    root: str
+    /// The root with no link on the way, which some servers answer with.
+    real: str
+    /// The text at head of every changed file that has one. `.None` for one that has not.
+    changed: Map<str, Option<str>>
+    /// `path`, a colon and the number, for every added line.
+    added: Set<str>
+}
+
+priv fn shown_of(snapshot: raven.contract.Snapshot) -> Shown needs { std.sys.Fs } {
+    let root = snapshot.change.root.clone()
+    let changed: Map<str, Option<str>> = Map.new()
+    let added: Set<str> = Set.new()
+    for f in snapshot.change.files { changed.insert(f.path.clone(), .None) }
+    for c in snapshot.contents {
+        changed.insert(c.path.clone(), c.head.clone())
+        for h in c.hunks {
+            for r in h.rows { if r.kind is .Add && r.head is .Some(n) { added.insert("${c.path}:$n") } }
+        }
+    }
+    Shown { real: std.sys.Fs.resolve(root) ?? root.clone(), root, changed, added }
+}
+
+/// The path within the checkout that a URI names. `.None` for anything outside it.
+priv fn path_within(shown: Shown, uri: str) -> Option<str> {
+    let path = uri_path(uri)?
+    for root in [shown.root.clone(), shown.real.clone()] {
+        if path != root && under(path, root) {
+            let from = if root == "/" { 1 } else { root.len() + 1 }
+            return .Some(path[from..path.len()].clone())
+        }
+    }
+    .None
+}
+
+/// A file's lines, for as many files as one answer may read.
+priv struct Pages { texts: Map<str, str> = Map.new(), bytes: u64 = 0 }
+
+/// The text of a file in the checkout as it is under review. Empty when there is none to read, or when it
+/// is really somewhere else.
+priv fn page_of(mut pages: Pages, shown: Shown, path: str) -> str needs { std.sys.Fs } {
+    if pages.texts.lookup(path) is .Some(t) { return t }
+    let text = ""
+    if shown.changed.lookup(path) is .Some(head) {
+        text = head ?? ""
+    } else if pages.bytes < MAX_NAV_READ_BYTES {
+        let full = std.path.join(shown.root, path)
+        // A folder that is a link may lead out of the checkout.
+        if (try std.sys.Fs.resolve(full)).ok() is .Some(real) && under(real, shown.real) {
+            text = text_at(real)
+            pages.bytes += text.len()
+        }
+    }
+    pages.texts.insert(path.clone(), text.clone())
+    text
+}
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_NAV_FILE_BYTES) catch { std.sys.IoError { .. } => return "" }
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { return "" }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// Line `line`, from 0, without its ending.
+priv fn nav_line(text: str, line: u64) -> Option<str> {
+    let at: u64 = 0
+    for _ in 0..line {
+        at = std.bytes.find_byte(text, at, text.len(), '\n') + 1
+        if at > text.len() { return .None }
+    }
+    let end = std.bytes.find_byte(text, at, text.len(), '\n')
+    if end > at && text.byte(end - 1) == '\r' { end -= 1 }
+    .Some(text[at..end].clone())
+}
+
+priv fn nav_place(mut pages: Pages, shown: Shown, path: str, s: Spotted, units: Units) -> raven.contract.NavPlace needs { std.sys.Fs } {
+    let text = nav_line(page_of(mut pages, shown, path), s.line) ?? ""
+    raven.contract.NavPlace {
+        place: raven.contract.Place { path: path.clone(), side: .Head, line: s.line + 1, column: bytes_before(text, s.character, units) },
+        text: text[0..text.floor_char_boundary(std.num.min(text.len(), MAX_LINE_BYTES))].clone(),
+        in_change: shown.changed.contains(path),
+        changed: shown.added.contains("$path:${s.line + 1}"),
+    }
+}
+
+/// A place in the checkout, with how near it is to where the lookup was made.
+priv struct Near { rank: u64, path: str, spot: Spotted }
+
+/// Those in the checkout, nearest first: the same file, its folder, the change, the rest.
+priv fn nearest(shown: Shown, from: str, spots: Vec<Spotted>, ignored: Set<str>) -> Vec<Near> {
+    let folder = folder_of(from)
+    let out: Vec<Near> = []
+    for s in spots {
+        let .Some(path) = path_within(shown, s.uri) else { continue }
+        if ignored.contains(path) { continue }
+        let rank: u64 = if path == from { 0 } else if folder_of(path) == folder { 1 } else if shown.changed.contains(path) { 2 } else { 3 }
+        out.push(Near { rank, path, spot: s.clone() })
+    }
+    out.sort_by { a, b => match a.rank.cmp(b.rank) {
+        .Equal => match a.path.cmp(b.path) { .Equal => a.spot.line.cmp(b.spot.line), o => o },
+        o => o,
+    } }
+    out
+}
+
+/// Which of the files named are not of the repository, such as what is installed in it.
+priv fn ignored_among(shown: Shown, heard: Heard) -> Set<str> needs { std.sys.Process, std.sys.Env } {
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for list in [heard.definitions.clone(), heard.references.clone(), heard.implementations.clone()] {
+        for s in list {
+            if path_within(shown, s.uri) is .Some(p) && !shown.changed.contains(p) && seen.insert(p.clone()) { paths.push(p) }
+        }
+    }
+    let out: Set<str> = Set.new()
+    let place = Place { dir: shown.root.clone(), env: clean_env(), index: "", objects: "" }
+    let at: u64 = 0
+    while at < paths.len() {
+        let end = std.num.min(at + BATCH, paths.len())
+        let args: Vec<str> = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"]
+        for i in at..end { args.push(":(top,literal)${paths[i]}") }
+        // Not knowing, they are listed: a server named them.
+        if (try git(place, "list files", args, READ_NS, MAX_LISTING_BYTES)) is .Ok(found) {
+            let there: Set<str> = Set.new()
+            for p in text(found).split("\0") { there.insert(p.clone()) }
+            for i in at..end { if !there.contains(paths[i]) { out.insert(paths[i].clone()) } }
+        }
+        at = end
+    }
+    out
+}
+
+/// What the reviewer gets. `.None` when the server knew nothing about the name.
+priv fn precise_answer(shown: Shown, a: Asker, heard: Heard) -> Option<raven.contract.NavResult> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if heard.definitions.is_empty() && heard.references.is_empty() && heard.implementations.is_empty() && heard.hover is .None { return .None }
+    let ignored = ignored_among(shown, heard)
+    let pages = Pages {}
+    let at: Set<str> = Set.new()
+    let truncated = false
+    let lists: Vec<Vec<raven.contract.NavPlace>> = []
+    // A place in an earlier list is not told again in a later one.
+    for (spots, limit) in [(heard.definitions.clone(), MAX_DEFINITIONS), (heard.implementations.clone(), MAX_IMPLEMENTATIONS), (heard.references.clone(), MAX_REFERENCES)] {
+        let list: Vec<raven.contract.NavPlace> = []
+        for n in nearest(shown, a.path, spots, ignored) {
+            if !at.insert("${n.path}:${n.spot.line}") { continue }
+            if list.len() == limit {
+                truncated = true
+                break
+            }
+            list.push(nav_place(mut pages, shown, n.path, n.spot, a.units))
+        }
+        lists.push(list)
+    }
+    let definitions = lists[0].clone()
+    if a.path.ends_with(".go") {
+        let queries = written_queries(shown, a.name, mut pages, [lists[0].clone(), lists[1].clone()])
+        if !queries.is_empty() {
+            queries.append_move(definitions)
+            definitions = queries
+        }
+    }
+    let outside: Option<raven.contract.Outside> = .None
+    if definitions.is_empty() {
+        for s in heard.definitions {
+            if path_within(shown, s.uri) is .Some(p) && !ignored.contains(p) { continue }
+            outside = .Some(outside_of(s, a.name))
+            break
+        }
+    }
+    .Some(raven.contract.NavResult {
+        name: a.name.clone(), server: a.server.clone(), definitions, implementations: lists[1].clone(), references: lists[2].clone(),
+        truncated, hover: heard.hover.clone(), outside, gaps: heard.gaps.clone(),
+    })
+}
+
+/// The SQL that a method sqlc generated came from, `-- name: X :one`. It is what to read, and no server
+/// follows that last step. The query beside the generated code goes first.
+priv fn written_queries(shown: Shown, name: str, mut pages: Pages, found: Vec<Vec<raven.contract.NavPlace>>) -> Vec<raven.contract.NavPlace> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let folders: Vec<str> = []
+    for list in found { for p in list { if p.place.path.ends_with(".sql.go") { folders.push(folder_of(p.place.path)) } } }
+    if folders.is_empty() || !is_name(name) { return [] }
+    let place = Place { dir: shown.root.clone(), env: clean_env(), index: "", objects: "" }
+    // It ends with 1 when nothing has it.
+    let out = (try git(place, "find a query", ["grep", "-z", "-n", "-I", "--no-color", "--untracked", "-F", "-e", "-- name: $name ", "--", ":(top,glob)**/*.sql"], READ_NS, 1_048_576)).ok() ?? []
+    let near: Vec<raven.contract.NavPlace> = []
+    let far: Vec<raven.contract.NavPlace> = []
+    for l in text(out).lines() {
+        let parts = l.split("\0")
+        if parts.len() < 2 { continue }
+        let number = std.num.parse_u64(parts[1]) ?? 0
+        if number == 0 || near.len() + far.len() >= MAX_DEFINITIONS { continue }
+        let line = nav_line(page_of(mut pages, shown, parts[0]), number - 1) ?? ""
+        let head = "-- name: "
+        if !line.starts_with("$head$name ") { continue }
+        let p = nav_place(mut pages, shown, parts[0], Spotted { uri: "", line: number - 1, character: head.len() }, .Utf8)
+        let folder = folder_of(parts[0])
+        if folders.any({ f => under(f, folder) || under(folder, f) }) { near.push(p) } else { far.push(p) }
+    }
+    near.append_move(far)
+    near
+}
+
+/// A definition that is not in the checkout, named by what its path says it is part of.
+priv fn outside_of(s: Spotted, name: str) -> raven.contract.Outside needs { std.sys.Fs } {
+    let (module, standard, label, docs) = outside_module(s.uri, name)
+    let out = raven.contract.Outside { module, standard, label, docs, line: s.line + 1, start: 1, source: "" }
+    let .Some(path) = uri_path(s.uri) else { return out }
+    // A checkout can lead a server to any file, so only code is shown.
+    if !(language_name(path) is .Some("go" | "typescript" | "tsx" | "javascript" | "jsx" | "rust" | "python" | "c" | "cpp" | "java" | "kotlin" | "ruby" | "swift" | "csharp" | "zig")) { return out }
+    let .Some(real) = (try std.sys.Fs.resolve(path)).ok() else { return out }
+    let lines = text_at(real).split("\n")
+    if s.line >= lines.len() { return out }
+    let start = s.line
+    // What is written above it says what it is.
+    while start > 0 && s.line - start < 20 {
+        let above = lines[start - 1].trim()
+        if !(above.starts_with("//") || above.starts_with("*") || above.starts_with("/*") || above.starts_with("#") || above.starts_with("@")) { break }
+        start -= 1
+    }
+    let depth = indent(lines[s.line])
+    let source: Vec<str> = []
+    let bytes: u64 = 0
+    for i in start..lines.len() {
+        if source.len() >= OUTSIDE_LINES || bytes + lines[i].len() > MAX_OUTSIDE_BYTES { break }
+        // The next thing at the same depth is another one.
+        if i > s.line && !lines[i].trim().is_empty() && indent(lines[i]) <= depth && !closes(lines[i]) { break }
+        bytes += lines[i].len() + 1
+        source.push(lines[i].replace("\r", ""))
+        if i > s.line && indent(lines[i]) <= depth && closes(lines[i]) { break }
+    }
+    while source.len() > 1 && source[source.len() - 1].trim().is_empty() { let _ = (try source.pop()).ok() }
+    out.start = start + 1
+    out.source = std.text.join(source, "\n")
+    out
+}
+
+priv fn indent(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && (line.byte(n) == ' ' || line.byte(n) == '\t') { n += 1 }
+    n
+}
+
+priv fn closes(line: str) -> bool {
+    let t = line.trim()
+    t.starts_with("}") || t.starts_with(")") || t.starts_with("]") || t.starts_with("{")
+}
+
+/// The module, whether it is the language's own, a short way to write where it is, and its documentation.
+priv fn outside_module(uri: str, name: str) -> (str, bool, str, Option<str>) {
+    let anchor = if is_name(name) { "#$name" } else { "" }
+    let .Some(path) = uri_path(uri) else {
+        // TypeScript 7 has its library in itself: `bundled:///libs/lib.es5.d.ts`.
+        let file = std.path.file_name(uri) ?? uri.clone()
+        if file.starts_with("lib.") && file.ends_with(".d.ts") { return ("TypeScript's built-in library", true, file, .None) }
+        return (cut_text(uri, 200), false, cut_text(uri, 200), .None)
+    }
+    let file = std.path.file_name(path) ?? path.clone()
+    if path.ends_with(".go") {
+        if after_last(path, "/pkg/mod/") is .Some(raw) {
+            // Capitals are written there as `!` and the small letter.
+            let rest = go_capitals(raw)
+            if (try rest.find("@")).ok() is .Some(at) {
+                let module = rest[0..at].clone()
+                let slash = (try rest.find_from("/", at)).ok() ?? rest.len() - 1
+                let inside = rest[slash + 1..rest.len()].clone()
+                if module == "golang.org/toolchain" && inside.starts_with("src/") { return go_standard(inside[4..inside.len()].clone(), anchor) }
+                let folder = folder_of(inside)
+                let package = if folder.is_empty() { module } else { "$module/$folder" }
+                return (package.clone(), false, "$package/$file", .Some("https://pkg.go.dev/$package$anchor"))
+            }
+        }
+        // A path in the standard library has no dot in its first part. One in GOPATH has.
+        if after_last(path, "/src/") is .Some(rest) && rest.contains("/") && !rest.split("/")[0].contains(".") { return go_standard(rest, anchor) }
+    }
+    if after_last(path, "/node_modules/") is .Some(rest) {
+        let parts = rest.split("/")
+        let package = if rest.starts_with("@") && parts.len() > 1 { "${parts[0]}/${parts[1]}" } else { parts[0].clone() }
+        if (package == "typescript" || package.starts_with("@typescript/")) && file.starts_with("lib.") { return ("TypeScript's built-in library", true, file, .None) }
+        if package == "@types/node" { return ("node", true, rest, .Some("https://nodejs.org/api/")) }
+        return (package.clone(), false, rest, .Some("https://www.npmjs.com/package/$package"))
+    }
+    if after_last(path, "/rustlib/src/rust/library/") is .Some(rest) {
+        let module = rest.split("/")[0].clone()
+        return (module.clone(), true, rest, .Some("https://doc.rust-lang.org/$module/"))
+    }
+    if path.contains("/registry/src/") && after_last(path, "/registry/src/") is .Some(rest) {
+        let parts = rest.split("/")
+        if parts.len() > 2 {
+            // `name-1.2.3`.
+            let folder = parts[1].clone()
+            let cut = folder.len()
+            for i in 1..folder.len() { if folder.byte(i - 1) == '-' && digit(folder.byte(i)) && cut == folder.len() { cut = i } }
+            if cut < folder.len() {
+                let module = folder[0..cut - 1].clone()
+                let within = std.text.join(parts.slice(2, parts.len()), "/")
+                return (module.clone(), false, "$module/$within", .Some("https://docs.rs/$module/${folder[cut..folder.len()]}"))
+            }
+        }
+    }
+    for mark in ["/site-packages/", "/dist-packages/"] {
+        if after_last(path, mark) is .Some(rest) { return (rest.split("/")[0].replace(".pyi", "").replace(".py", ""), false, rest, .None) }
+    }
+    if after_last(path, "/lib/python3") is .Some(rest) && (try rest.find("/")).ok() is .Some(at) {
+        let within = rest[at + 1..rest.len()].clone()
+        return (within.split("/")[0].replace(".pyi", "").replace(".py", ""), true, within, .None)
+    }
+    (std.path.parent(path) ?? "/", false, path, .None)
+}
+
+priv fn go_standard(rest: str, anchor: str) -> (str, bool, str, Option<str>) {
+    let package = folder_of(rest)
+    (package.clone(), true, rest.clone(), .Some("https://pkg.go.dev/$package$anchor"))
+}
+
+priv fn after_last(s: str, mark: str) -> Option<str> {
+    let at = s.rfind(mark) ?? return .None
+    .Some(s[at + mark.len()..s.len()].clone())
+}
+
+priv fn go_capitals(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '!' && i + 1 < s.len() && s.byte(i + 1) >= 'a' && s.byte(i + 1) <= 'z' {
+            out.push_byte(s.byte(i + 1) - 32)
+            i += 2
+            continue
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
