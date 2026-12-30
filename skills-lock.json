@@ -1,6 +1,14 @@
 {
   "version": 2,
   "skills": {
+    "blood": {
+      "source": "anomalyco/blood",
+      "ref": "dev",
+      "commit": "0f8903812131779aba979fb3254082353ca142ae",
+      "sourceType": "github",
+      "skillPath": "skills/blood/SKILL.md",
+      "computedHash": "f559165e6a4eeda5373657cb81f028f180641317c02b9e84cfcc0f67ee1ac77d"
+    },
     "ui-sdk": {
       "source": "vercel-labs/ui",
       "commit": "76b19dd35953abab3acb70048b510a369c301ec0",
