@@ -1,0 +1,47 @@
+namespace raven
+
+/// What the page may do in its frame. Not `allow-same-origin`: it has no origin, and reaches nothing.
+priv const SANDBOX: str = "allow-scripts allow-downloads allow-modals"
+
+/// The page that holds the review's page, and carries lines between it and its socket.
+priv fn outer_page(nonce: str, title: str) -> str {
+    """
+    <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · Raven</title><link rel="icon" href="data:,">
+    <style nonce="$nonce">html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block;overflow:hidden;background:#181b1a}</style></head>
+    <body><iframe title="Raven" sandbox="$SANDBOX" src="page"></iframe>
+    <script nonce="$nonce">const TITLE = ${script_json(std.json.encode(title))}
+    ${bridge()}</script></body></html>
+    """
+}
+
+/// The page asks for its port once it is ready. What it says before the socket is open waits.
+priv fn bridge() -> str {
+    r#"const frame = document.querySelector('iframe')
+const theme = new URLSearchParams(location.search).get('theme')
+let begun = false
+addEventListener('message', (event) => {
+  if (begun || event.source !== frame.contentWindow || !event.data?.ready) return
+  begun = true
+  const { port1, port2 } = new MessageChannel()
+  const socket = new WebSocket(location.origin.replace(/^http/, 'ws') + location.pathname + 'ws')
+  const early = []
+  port1.onmessage = ({ data }) => {
+    if (data?.again === true) location.reload()
+    if (typeof data !== 'string') return
+    if (socket.readyState === 0) early.push(data)
+    else if (socket.readyState === 1) socket.send(data)
+  }
+  socket.onopen = () => { for (const line of early) socket.send(line) }
+  socket.onmessage = ({ data }) => port1.postMessage(data)
+  socket.onclose = ({ reason }) => port1.postMessage({ closed: reason || 'Raven stopped. Ask for the review again for a new link; copy what you were writing first.' })
+  const look = theme === 'light' || theme === 'dark' ? { look: { dark: theme === 'dark' } } : {}
+  frame.contentWindow.postMessage({ raven: 1, live: true, queue: true, downloads: true, modals: true, title: TITLE, ...look }, '*', [port2])
+  frame.focus()
+})
+"#
+}
+
+/// The built page, with its script allowed by `nonce`. What it finds in `raven-data` tells it who holds it.
+priv fn inner_page(html: str, nonce: str) -> str {
+    html.replace("<script>", "<script nonce=\"$nonce\">").replace("<!--raven:data-->", "<script type=\"application/json\" id=\"raven-data\">{\"live\":true}</script>")
+}

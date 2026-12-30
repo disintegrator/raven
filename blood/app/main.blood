@@ -1,66 +1,99 @@
 namespace raven
 
-@derive(cli.Command)
-priv struct Args {
-    @cli.Command(positional: true, help: "snapshot: print the change as JSON. host: one review over standard input and output") verb: str
-    @cli.Command(value_name: "DIR", default: ".", help: "a folder in the checkout") repo: str
-    @cli.Command(value_name: "REV", help: "the commit to compare against (default: HEAD)") base: Option<str>
-    @cli.Command(value_name: "REV", help: "the commit to compare (default: the working tree)") head: Option<str>
-    @cli.Command(help: "snapshot: leave out the text of the files") overview: bool
-    @cli.Command(value_name: "DIR", help: "host: keep reviews here (default: raven-blood in XDG_STATE_HOME or ~/.local/state)") state: Option<str>
-    @cli.Command(help: "host: speak for an agent, which can look, show and reply, and nothing else") agent: bool
-}
+priv const HELP: str = """
+Raven: guided review of large changes.
+
+Usage: raven COMMAND [options]. raven COMMAND --help says what each takes.
+
+For you
+  review [DIRECTORY]     Open the review in a browser, wait for the answer, and print it
+  serve [DIRECTORY]      Open it with nobody waiting, until Ctrl+C
+  background [stop]      What serves the pages between commands: how it stands, or end it
+  summary [DIRECTORY]    What there is to review, and what is left out and why
+  rules [add|remove]     Which files are left out: PATTERN show|skip, or the LINE of a rule
+  share [DIRECTORY]      Save the review as one file that opens in any browser
+  import FILE [DIRECTORY]  Take in the comments that a reader wrote in such a file
+  trust [DIRECTORY]      Let a repository's own language servers run; --revoke, --list
+  servers [DIRECTORY]    The language servers this change needs, and how each stands
+  config                 The settings file, and what is wrong in it
+
+For agents and programs
+  mcp                    The tools of an agent, over the Model Context Protocol
+  reply QUESTION [TEXT]  Answer a question that raven review printed
+  nav PATH:LINE NAME     Where a name is defined and used
+  snapshot               The change as JSON
+  host                   One review over standard input and output
+
+  --version, --help
+
+"""
 
 pub fn main() -> u8 {
     provide { std.sys.Host, raven.engine.Source.Git, raven.engine.Code.Live } {
         try {
-            let args = cli.parse<Args>(std.os.args())?
-            match args.verb {
-                "snapshot" => snapshot(args)?,
-                "host" => host(args)?,
-                _ => {
-                    std.sys.Stdio.eprintln("raven: no such command: ${args.verb}")
-                    2
-                },
+            let args = std.os.args()
+            let rest = if args.len() > 1 { args.slice(1, args.len()) } else { [] }
+            match if args.is_empty() { "--help" } else { args[0] } {
+                "--help" | "-h" | "help" => { put_line(HELP)?; 0 },
+                "--version" | "-v" | "version" => { put_line("raven ${built_version()}")?; 0 },
+                "review" => review_command(rest)?,
+                "serve" => serve_command(rest)?,
+                "background" => background_command(rest)?,
+                "reply" => reply_command(rest)?,
+                "share" => share_command(rest),
+                "import" => import_command(rest),
+                "mcp" => agent_mcp(rest),
+                "summary" => summary_command(rest)?,
+                "rules" => rules_command(rest)?,
+                "nav" => nav_command(rest)?,
+                "servers" => servers_command(rest)?,
+                "config" => config_command(rest)?,
+                "trust" => trust_command(rest)?,
+                "snapshot" => snapshot_command(rest)?,
+                "host" => host_command(rest)?,
+                other => misused("there is no command $other; raven --help lists them"),
             }
         } catch {
-            std.sys.IoError { path, .. } => {
-                std.sys.Stdio.eprintln("raven: could not use $path")
-                1
-            },
+            std.sys.IoError { path, kind } => refused(if path.is_empty() { kind.message() } else { "$path: ${kind.message()}" }),
             u => cli.report(u),
         }
     }
 }
 
-priv fn snapshot(args: Args) -> u8 needs { raven.engine.Source, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.state is .Some(_) || args.agent { return misused("--state and --agent are for host") }
-    let target = raven.engine.Target { dir: args.repo.clone(), base: args.base.clone(), head: args.head.clone() }
-    let found = match try raven.engine.snapshot(target) {
-        .Ok(s) => s,
-        .Err(fault) => {
-            std.sys.Stdio.eprintln("raven: ${fault.message()}")
-            return 1
-        },
-    }
-    std.sys.Stdio.write_out(if args.overview { std.json.encode(found.change) } else { std.json.encode(found) })?
-    std.sys.Stdio.write_out("\n")?
-    0
+@derive(cli.Command)
+priv struct SnapshotArgs {
+    @cli.Command(value_name: "DIR", default: ".", help: "a folder in the checkout") repo: str
+    @cli.Command(value_name: "REV", help: "compare against this (default: what the branch builds on)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "compare this (default: the working files)") head: Option<str>
+    @cli.Command(help: "leave out the text of the files") overview: bool
 }
 
-priv fn host(args: Args) -> u8
-    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
-    if args.overview { return misused("--overview is for snapshot") }
-    let shelf = if args.state is .Some(dir) {
-        if dir.is_empty() { return misused("--state needs a folder") }
-        raven.host.Shelf { dir: std.sys.Fs.resolve(dir)? }
-    } else {
-        raven.host.Shelf.at_home() catch { raven.host.Refused { message, .. } => {
-            std.sys.Stdio.eprintln("raven: $message")
-            return 1
-        } }
+priv fn snapshot_command(args: Vec<str>) -> u8 needs { raven.engine.Source, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<SnapshotArgs>("raven snapshot", built_version(), args)?
+    match try raven.engine.snapshot(raven.engine.Target { dir: a.repo.clone(), base: a.base.clone(), head: a.head.clone() }) {
+        .Ok(s) => {
+            put_line(if a.overview { std.json.encode(s.change) } else { std.json.encode(s) })?
+            0
+        },
+        .Err(fault) => refused(fault.message()),
     }
-    raven.host.serve(raven.host.Options { repo: args.repo.clone(), base: args.base.clone(), head: args.head.clone(), shelf, agent: args.agent })?
+}
+
+@derive(cli.Command)
+priv struct HostArgs {
+    @cli.Command(value_name: "DIR", default: ".", help: "a folder in the checkout") repo: str
+    @cli.Command(value_name: "REV", help: "compare against this (default: what the branch builds on)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "compare this (default: the working files)") head: Option<str>
+    @cli.Command(value_name: "DIR", help: "keep reviews here (default: raven-blood in XDG_STATE_HOME or ~/.local/state)") state: Option<str>
+    @cli.Command(help: "speak for an agent, which can look, show, explain and reply, and nothing else") agent: bool
+}
+
+priv fn host_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<HostArgs>("raven host", built_version(), args)?
+    let shelf = shelf_at(a.state) catch { Trouble { message } => return refused(message) }
+    // Only a program that shows the page in a window of its own asks for it, and is told if there is none.
+    raven.host.serve(raven.host.Options { repo: a.repo.clone(), base: a.base.clone(), head: a.head.clone(), shelf, agent: a.agent, view: raven.host.view_of(raven.engine.load_settings()) }, page_html() ?? "")?
     0
 }
 

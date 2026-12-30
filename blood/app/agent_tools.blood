@@ -1,0 +1,630 @@
+namespace raven
+
+/// The tools of `raven mcp` as a host lists them. `on_tasks` is added to the description where the server
+/// answers with tasks.
+pub const TOOLS_JSON: str = r#"[
+  {
+    "name": "open_review",
+    "title": "Open a review",
+    "description": "Opens the review of a checkout for the user and returns the link to its page. The page shows the change against its base (uncommitted work included), with code navigation; the user marks what they have read and comments on lines. Write the link in your reply to the user (they see your reply, not tool results), then call wait_for_review with the review_id to wait for their answer. Do not open the link or answer the review yourself. Asking again for the same checkout returns the same page, with the user's marks and comments as they left them.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "description": "The repository or worktree to review, as an absolute path. Default: the folder this server was started in.",
+          "type": "string"
+        },
+        "base": {"description": "Review against where the change left this branch or commit. Default: the default branch.", "type": "string"},
+        "head": {"description": "Review this commit instead of the working tree. Default: the working tree, uncommitted work included.", "type": "string"},
+        "title": {"description": "A name for the review, shown on its page. Default: the branch.", "type": "string"}
+      }
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "Names this review. Give it to wait_for_review."},
+        "link": {
+          "type": "string",
+          "description": "The page to give the user: on their tailnet when it is published there, else on the machine raven runs on."
+        },
+        "local_url": {"type": "string", "description": "The page on the machine raven runs on."},
+        "tailnet_url": {"description": "The same page on the user's tailnet, when it is published there.", "type": "string"},
+        "title": {"type": "string"},
+        "base": {"description": "What the change is reviewed against.", "type": "string"},
+        "head": {"description": "What is reviewed: \"the working tree\", or a commit.", "type": "string"},
+        "files": {"type": "integer"},
+        "additions": {"type": "integer"},
+        "deletions": {"type": "integer"},
+        "already_open": {"type": "boolean", "description": "True when the review was open before this call: this is the same page as before."},
+        "browser_opened": {"type": "boolean", "description": "True when the page was also opened in a browser on the machine raven runs on."},
+        "notes": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Things worth telling the user: about the base that was taken, and how the page is served."
+        },
+        "next": {"type": "string", "description": "What to do now, before anything else."}
+      },
+      "required": ["review_id", "link", "local_url", "title", "already_open", "browser_opened", "notes", "next"]
+    }
+  },
+  {
+    "name": "wait_for_review",
+    "title": "Wait for the review's answer",
+    "description": "Waits for the user's answer to a review that open_review opened, and returns it: their comments as Markdown (each with its file, line and the code it is about), or approval with no comments. It waits up to timeout_seconds. When nobody has answered by then, decision is \"none\": the page stays open and nothing is lost, so call it again to keep waiting. An answer given while nobody waits is kept for the next call. Comments returned here count as sent: address each one, and say what you did about it. It also returns follow-ups: questions the user writes on lines of the change, under notes (yours, or their own) and under a line of inquiry's summary, each with what it is about and what was said under it before. They come with an answer, or alone (decision \"asked\"). Reply to each with reply_to_followups, then call this again.",
+    "on_tasks": "On a host that runs tools as tasks, the call comes back at once with a task, and the host brings you the answer when the user gives it: do not call again, and go on only with work that does not depend on the review.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "timeout_seconds": {
+          "description": "How long to wait for an answer, in seconds. Default: 50 for a call that waits, or what the server was started with; no limit for a wait that runs as a task. A person may take long: where the host lets a tool call run that long, wait minutes or hours in one call.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 43200
+        }
+      },
+      "required": ["review_id"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string",
+          "enum": ["commented", "approved", "asked", "none"],
+          "description": "commented: the user sent comments. approved: they approved with none. asked: they asked follow-ups under notes, and nothing more yet. none: nobody has answered yet."
+        },
+        "message": {
+          "type": "string",
+          "description": "The comments as Markdown, grouped by file, each with its line and the code it is about; or one sentence saying what happened. Then the follow-ups, when there are any."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string"},
+              "line": {"type": "integer", "description": "0 for a file with no text."},
+              "end_line": {"type": "integer"},
+              "side": {"type": "string", "enum": ["old", "new"], "description": "new: the code as changed. old: code the change removed."},
+              "body": {"type": "string"},
+              "quote": {"type": "string", "description": "The code the comment is about."},
+              "author": {"description": "Who wrote it, when it was not the reviewer: somebody the review was shared with.", "type": "string"}
+            },
+            "required": ["path", "line", "side", "body", "quote"]
+          }
+        },
+        "followups": {
+          "description": "Questions the user wrote on the code, under notes, or under a line of inquiry's summary, each with what it is about and what was said under it before. Reply to each with reply_to_followups.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "followup_id": {"type": "string", "description": "Give it to reply_to_followups, with your reply."},
+              "asks": {"type": "string", "description": "What the user asks or says, in plain text."},
+              "inquiry": {"type": "string", "description": "The title of the line of inquiry it is asked in. Absent for a question on the code itself."},
+              "path": {
+                "description": "The file of the note, or of the lines, it is about. Absent for a follow-up on the summary a line of inquiry opens with.",
+                "type": "string"
+              },
+              "line": {"type": "integer"},
+              "end_line": {"type": "integer"},
+              "note": {"description": "The note it is under.", "type": "string"},
+              "note_author": {"description": "Who wrote the note, or the line of inquiry: an agent, or the user.", "type": "string"},
+              "code": {"description": "The lines it is about, as they read.", "type": "string"},
+              "summary": {"description": "The summary the line of inquiry opens with, for a follow-up on it.", "type": "string"},
+              "gone": {
+                "description": "True when the note, or its line of inquiry, has since been taken out of the review or written anew: it is given as it read.",
+                "type": "boolean"
+              },
+              "earlier": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"asked": {"type": "string"}, "reply": {"type": "string"}}, "required": ["asked"]},
+                "description": "What was asked under the same note before, and replied, oldest first."
+              },
+              "side": {
+                "type": "string",
+                "enum": ["old", "new"],
+                "description": "For a question on the code itself. old: the lines are ones the change removed."
+              }
+            },
+            "required": ["followup_id", "asks", "earlier"]
+          }
+        },
+        "link": {"description": "Where the review is, for as long as it is open.", "type": "string"},
+        "next": {"description": "What to do now, when there are follow-ups.", "type": "string"}
+      },
+      "required": ["decision", "message", "comments"]
+    }
+  },
+  {
+    "name": "reply_to_followups",
+    "title": "Reply to follow-ups",
+    "description": "Replies to follow-ups that wait_for_review gave: questions or remarks the user wrote under notes in a review, or under a line of inquiry's summary. Each reply, in Markdown, shows under its follow-up, and the user may ask again under it. Reply to every follow-up you were given, in one call when you can. Answer what is asked. Change code only when a follow-up asks for a change, and then say in the reply what you changed and where. A follow-up the user has taken away, one never asked, or one with a reply already refuses the whole call, by id, and nothing is written; so does a reply with a mermaid diagram that cannot be drawn (check_diagram checks first). The result carries the follow-ups the user asked while you worked: reply to those too. Then call wait_for_review again.",
+    "on_tasks": "On a host that runs tools as tasks, with nothing more to reply to, the call is that wait: it comes back at once as a task, which ends with what the user does next. Do not call wait_for_review besides.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "replies": {
+          "minItems": 1,
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "followup_id": {"type": "string", "description": "The followup_id wait_for_review, or this tool, gave."},
+              "reply": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 12000,
+                "description": "Your reply, in Markdown, shown under the follow-up. Headings, lists, `code`, code blocks and tables show as such; a code block marked mermaid is drawn as a diagram; raw HTML shows as text. When the follow-up asked for a change and you made it, say what you changed, and where."
+              }
+            },
+            "required": ["followup_id", "reply"]
+          },
+          "description": "One reply for each follow-up you were given."
+        }
+      },
+      "required": ["review_id", "replies"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "replied": {"type": "integer", "description": "How many replies were written."},
+        "followups": {
+          "description": "Follow-ups the user asked while you worked: yours now, to reply to as well.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "followup_id": {"type": "string", "description": "Give it to reply_to_followups, with your reply."},
+              "asks": {"type": "string", "description": "What the user asks or says, in plain text."},
+              "inquiry": {"type": "string", "description": "The title of the line of inquiry it is asked in. Absent for a question on the code itself."},
+              "path": {
+                "description": "The file of the note, or of the lines, it is about. Absent for a follow-up on the summary a line of inquiry opens with.",
+                "type": "string"
+              },
+              "line": {"type": "integer"},
+              "end_line": {"type": "integer"},
+              "note": {"description": "The note it is under.", "type": "string"},
+              "note_author": {"description": "Who wrote the note, or the line of inquiry: an agent, or the user.", "type": "string"},
+              "code": {"description": "The lines it is about, as they read.", "type": "string"},
+              "summary": {"description": "The summary the line of inquiry opens with, for a follow-up on it.", "type": "string"},
+              "gone": {
+                "description": "True when the note, or its line of inquiry, has since been taken out of the review or written anew: it is given as it read.",
+                "type": "boolean"
+              },
+              "earlier": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"asked": {"type": "string"}, "reply": {"type": "string"}}, "required": ["asked"]},
+                "description": "What was asked under the same note before, and replied, oldest first."
+              },
+              "side": {
+                "type": "string",
+                "enum": ["old", "new"],
+                "description": "For a question on the code itself. old: the lines are ones the change removed."
+              }
+            },
+            "required": ["followup_id", "asks", "earlier"]
+          }
+        },
+        "link": {"type": "string"},
+        "message": {"type": "string"},
+        "next": {"type": "string", "description": "What to do now."},
+        "decision": {
+          "type": "string",
+          "enum": ["commented", "approved", "asked", "none"],
+          "description": "commented: the user sent comments. approved: they approved with none. asked: they asked follow-ups under notes, and nothing more yet. none: nobody has answered yet."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string"},
+              "line": {"type": "integer", "description": "0 for a file with no text."},
+              "end_line": {"type": "integer"},
+              "side": {"type": "string", "enum": ["old", "new"], "description": "new: the code as changed. old: code the change removed."},
+              "body": {"type": "string"},
+              "quote": {"type": "string", "description": "The code the comment is about."},
+              "author": {"description": "Who wrote it, when it was not the reviewer: somebody the review was shared with.", "type": "string"}
+            },
+            "required": ["path", "line", "side", "body", "quote"]
+          }
+        }
+      },
+      "required": ["replied", "followups", "link", "message", "next"]
+    }
+  },
+  {
+    "name": "describe_review",
+    "title": "What a review holds",
+    "description": "Says what a review that open_review opened holds: what it compares, its files, and for each file the changed declarations with their lines in the file as it stands. Call it before add_inquiry, to write about the change the user sees and to point at lines that are there. It reads the checkout again each time, so call it again after you change code.",
+    "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {"review_id": {"type": "string", "description": "The review_id that open_review returned."}},
+      "required": ["review_id"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "title": {"type": "string"},
+        "base": {"type": "string", "description": "What the change is reviewed against."},
+        "head": {"type": "string", "description": "What is reviewed: \"the working tree\", or a commit."},
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string"},
+              "status": {"type": "string"},
+              "additions": {"type": "integer"},
+              "deletions": {"type": "integer"},
+              "skipped": {
+                "description": "True when the review has no text of the file: a rule leaves it out (generated code, a lockfile), or it is binary or too large.",
+                "type": "boolean"
+              },
+              "units": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {"type": "string"},
+                    "kind": {"type": "string"},
+                    "lines": {
+                      "description": "First and last line in the file as it stands; absent for a declaration the change removed.",
+                      "type": "array",
+                      "prefixItems": [{"type": "integer"}, {"type": "integer"}],
+                      "items": false,
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "required": ["name", "kind"]
+                },
+                "description": "The changed declarations: what the review shows the user, one at a time."
+              },
+              "added": {
+                "description": "The runs of lines the change adds, first and last, in the file as it stands: what a fold on the new side can take.",
+                "type": "array",
+                "items": {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "integer"}], "items": false, "minItems": 2, "maxItems": 2}
+              },
+              "removed": {
+                "description": "The runs of lines the change removes, first and last, in the file as it was: what a fold on the old side can take.",
+                "type": "array",
+                "items": {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "integer"}], "items": false, "minItems": 2, "maxItems": 2}
+              }
+            },
+            "required": ["path", "status", "additions", "deletions", "units"]
+          }
+        },
+        "more_files": {"description": "How many more files the change has than are listed here.", "type": "integer"},
+        "inquiries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "author": {"type": "string"}, "stops": {"type": "integer"}},
+            "required": ["id", "title", "author", "stops"]
+          },
+          "description": "The lines of inquiry already written into this review, in the order the outline lists them. remove_inquiry and order_inquiries take their ids."
+        },
+        "focus": {
+          "type": "object",
+          "properties": {
+            "folds": {"type": "integer"},
+            "view": {"type": "string", "enum": ["focus", "diff", "file"]},
+            "by": {"type": "string", "enum": ["agent", "settings"]}
+          },
+          "required": ["folds", "view", "by"],
+          "description": "How many runs are folded away, and the view the review opens in: one an agent asked for, or the user's settings."
+        },
+        "link": {"type": "string"}
+      },
+      "required": ["title", "base", "head", "files", "inquiries", "focus", "link"]
+    }
+  },
+  {
+    "name": "add_inquiry",
+    "title": "Explain the change as a line of inquiry",
+    "description": "Writes an explanation into a review that open_review opened, for the user to walk there: a question, its answer in a summary written in Markdown, and the places in the code that show it, each with a note. The summary opens the walk, in a panel of its own beside the code: put there what no one place in the code shows (the shape of the whole, how the pieces fit, what to look out for). Use it when the user asks how something works in a change, or to guide them through your own work before they review it. Read the code first, and give real paths and line numbers of the checkout as it stands: a stop whose file or lines are not there is refused, and the result says which. So is a summary with a mermaid diagram that cannot be drawn: check_diagram checks diagrams first, for less than a refused call costs. A stop with no line is a note about that file as a whole. Stops are read in the order given; set numbered when they are steps that build on each other, so each note shows its number. Writing one of the same title again replaces it. This explains; it is not a review comment and asks nothing of the user. Do not wait for an answer to it. The user may ask follow-ups under its notes and its summary: they come through wait_for_review.",
+    "on_tasks": "On a host that runs tools as tasks, the call is that wait: it comes back at once as a task, which ends with the follow-ups the user asks or the review's answer. Tell the user the line of inquiry is there to walk, under \"Lines of inquiry\" in the review's outline, and do not call wait_for_review besides.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The question this answers, as the user would ask it: \"How a certificate is renewed\". Writing one of the same title again replaces it."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12000,
+          "description": "The answer to the question, in Markdown: what the stops add up to. It opens the line of inquiry, in a panel of its own beside the code, before the first stop. Headings, lists, `code`, code blocks and tables show as such; a code block marked mermaid is drawn as a diagram; raw HTML shows as text."
+        },
+        "numbered": {
+          "description": "True when the stops are steps to follow in order, as a flow through the code nearly always is: each note then shows its number (\"2 / 5\") in large type, so the user keeps their place as they walk it. Leave it out only when the stops are separate places that can be read in any order.",
+          "type": "boolean"
+        },
+        "stops": {
+          "minItems": 1,
+          "maxItems": 40,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string", "description": "A file, from the repository's root. Any file as it stands in the checkout, changed or not."},
+              "line": {"description": "The first line the note is about. Leave it out for a note about the file as a whole.", "type": "integer", "minimum": 1},
+              "end_line": {"description": "The last line, when the note is about more than one.", "type": "integer", "minimum": 1},
+              "note": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000,
+                "description": "What to see here and why it matters to the question. Plain text; put names from the code in backticks."
+              }
+            },
+            "required": ["path", "note"]
+          },
+          "description": "The places that show it, in the order to read them: where it starts, then what that calls or changes."
+        }
+      },
+      "required": ["review_id", "title", "summary", "stops"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "inquiry_id": {"type": "string"},
+        "title": {"type": "string"},
+        "stops": {"type": "integer"},
+        "link": {"type": "string", "description": "The review's page, where the user walks it."},
+        "message": {"type": "string"},
+        "decision": {
+          "type": "string",
+          "enum": ["commented", "approved", "asked", "none"],
+          "description": "commented: the user sent comments. approved: they approved with none. asked: they asked follow-ups under notes, and nothing more yet. none: nobody has answered yet."
+        },
+        "comments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string"},
+              "line": {"type": "integer", "description": "0 for a file with no text."},
+              "end_line": {"type": "integer"},
+              "side": {"type": "string", "enum": ["old", "new"], "description": "new: the code as changed. old: code the change removed."},
+              "body": {"type": "string"},
+              "quote": {"type": "string", "description": "The code the comment is about."},
+              "author": {"description": "Who wrote it, when it was not the reviewer: somebody the review was shared with.", "type": "string"}
+            },
+            "required": ["path", "line", "side", "body", "quote"]
+          }
+        },
+        "followups": {
+          "description": "Questions the user wrote on the code, under notes, or under a line of inquiry's summary, each with what it is about and what was said under it before. Reply to each with reply_to_followups.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "followup_id": {"type": "string", "description": "Give it to reply_to_followups, with your reply."},
+              "asks": {"type": "string", "description": "What the user asks or says, in plain text."},
+              "inquiry": {"type": "string", "description": "The title of the line of inquiry it is asked in. Absent for a question on the code itself."},
+              "path": {
+                "description": "The file of the note, or of the lines, it is about. Absent for a follow-up on the summary a line of inquiry opens with.",
+                "type": "string"
+              },
+              "line": {"type": "integer"},
+              "end_line": {"type": "integer"},
+              "note": {"description": "The note it is under.", "type": "string"},
+              "note_author": {"description": "Who wrote the note, or the line of inquiry: an agent, or the user.", "type": "string"},
+              "code": {"description": "The lines it is about, as they read.", "type": "string"},
+              "summary": {"description": "The summary the line of inquiry opens with, for a follow-up on it.", "type": "string"},
+              "gone": {
+                "description": "True when the note, or its line of inquiry, has since been taken out of the review or written anew: it is given as it read.",
+                "type": "boolean"
+              },
+              "earlier": {
+                "type": "array",
+                "items": {"type": "object", "properties": {"asked": {"type": "string"}, "reply": {"type": "string"}}, "required": ["asked"]},
+                "description": "What was asked under the same note before, and replied, oldest first."
+              },
+              "side": {
+                "type": "string",
+                "enum": ["old", "new"],
+                "description": "For a question on the code itself. old: the lines are ones the change removed."
+              }
+            },
+            "required": ["followup_id", "asks", "earlier"]
+          }
+        },
+        "next": {"description": "What to do now, when there are follow-ups.", "type": "string"}
+      },
+      "required": ["inquiry_id", "title", "stops", "link", "message"]
+    }
+  },
+  {
+    "name": "remove_inquiry",
+    "title": "Take lines of inquiry out of a review",
+    "description": "Takes lines of inquiry out of a review that open_review opened, by their ids (add_inquiry returns one; describe_review lists them all), with every note in them. Use it for one that no longer holds, or that the user asks to be rid of. An id the review does not have refuses the whole call, naming it and the ids there are, and nothing is taken out. To change a line of inquiry, write it again with add_inquiry under the same title instead: it keeps its place.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "inquiry_ids": {
+          "minItems": 1,
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Ids of lines of inquiry, as add_inquiry and describe_review give them."
+        }
+      },
+      "required": ["review_id", "inquiry_ids"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "inquiries": {
+          "type": "array",
+          "items": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}}, "required": ["id", "title"]},
+          "description": "The lines of inquiry the review has now, in the order the outline lists them."
+        },
+        "link": {"type": "string"},
+        "message": {"type": "string"}
+      },
+      "required": ["inquiries", "link", "message"]
+    }
+  },
+  {
+    "name": "order_inquiries",
+    "title": "Put lines of inquiry in order",
+    "description": "Sets the order in which a review that open_review opened lists its lines of inquiry in its outline, by their ids (describe_review lists them, in the order they are in now). Those named come first, in the order given; any not named follow, as they were. A new line of inquiry goes last, and one written again keeps its place. An id the review does not have, or one named twice, refuses the whole call, and nothing moves.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "inquiry_ids": {
+          "minItems": 1,
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Ids of lines of inquiry, as add_inquiry and describe_review give them."
+        }
+      },
+      "required": ["review_id", "inquiry_ids"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "inquiries": {
+          "type": "array",
+          "items": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}}, "required": ["id", "title"]},
+          "description": "The lines of inquiry the review has now, in the order the outline lists them."
+        },
+        "link": {"type": "string"},
+        "message": {"type": "string"}
+      },
+      "required": ["inquiries", "link", "message"]
+    }
+  },
+  {
+    "name": "check_diagram",
+    "title": "Check Mermaid diagrams",
+    "description": "Checks that Mermaid diagrams can be drawn, as a review draws a ```mermaid code block in a line of inquiry's summary, without writing anything: for each, its kind and size, or why it cannot be drawn (where it does not parse, with a caret under the place). Flowcharts, sequence, state, class, entity-relationship (erDiagram) and pie diagrams can be drawn; other kinds cannot. Call it with the diagrams of a summary before add_inquiry, which refuses a summary with a diagram that cannot be drawn. It needs no review.",
+    "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "diagrams": {
+          "minItems": 1,
+          "maxItems": 20,
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 50000},
+          "description": "Each a Mermaid diagram as it would go inside a ```mermaid code block, without the fence."
+        }
+      },
+      "required": ["diagrams"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "diagrams": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "drawn": {"type": "boolean"},
+              "kind": {"description": "What kind it was read as: \"flowchart\", \"sequence\", \"pie\" and so on.", "type": "string"},
+              "width": {
+                "description": "Its width in pixels as drawn. The panel it is shown in is about 600 wide: a wider diagram is shrunk to fit.",
+                "type": "integer"
+              },
+              "height": {"type": "integer"},
+              "error": {"description": "Why it could not be drawn, with the line when it does not parse.", "type": "string"}
+            },
+            "required": ["drawn"]
+          }
+        },
+        "message": {"type": "string"}
+      },
+      "required": ["diagrams", "message"]
+    }
+  },
+  {
+    "name": "focus_review",
+    "title": "Fold what needs no reading",
+    "description": "Folds runs of changed lines away in a review that open_review opened, so the user reads what carries meaning: the Focus view, which a review opens in unless the user chose otherwise, shows each run as one row saying why, that they can open. Fold what you are sure is mechanical: imports, a rename repeated at each call, the same edit across many places once one is shown, regenerated tables. Leave anything that decides behaviour, and leave one example of a repeated change unfolded. Call describe_review first: it lists the lines each file adds and removes, which are what a fold can take. A fold is refused, by name, when its lines are not changed lines, when a note or comment is on them, or when folds would take every changed line of a file. Folded lines are never counted as read. Each call replaces the folds before it; an empty list unfolds everything.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "folds": {
+          "maxItems": 400,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string", "description": "A file of the change, from the repository's root."},
+              "side": {
+                "default": "new",
+                "description": "new: lines the change adds, numbered in the file as it stands. old: lines it removes, numbered in the file as it was.",
+                "type": "string",
+                "enum": ["new", "old"]
+              },
+              "line": {"type": "integer", "description": "The first line to fold.", "minimum": 1},
+              "end_line": {"description": "The last line to fold, when more than one.", "type": "integer", "minimum": 1},
+              "why": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300,
+                "description": "What the folded lines are, in a few words, so the user can judge without reading them: \"the rename of `cc_delim_re`, at each call\", \"imports\", \"the same assertion for each case\"."
+              }
+            },
+            "required": ["path", "line", "why"]
+          },
+          "description": "Runs of changed lines that need no reading. An empty list unfolds everything."
+        }
+      },
+      "required": ["review_id", "folds"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "folds": {"type": "integer"},
+        "lines": {"type": "integer", "description": "How many changed lines the folds take."},
+        "link": {"type": "string"},
+        "message": {"type": "string"}
+      },
+      "required": ["folds", "lines", "link", "message"]
+    }
+  },
+  {
+    "name": "configure_review",
+    "title": "Choose how the review is shown",
+    "description": "Sets the view a review that open_review opened shows, on every page open on it: focus (the changes, with what you folded with focus_review as one row each), diff (every changed line) or file (every line of each file). It takes the place of the user's own setting and of what the page showed. The user can still choose another view in the page, and theirs stands until you call this again, so call it only when the user asks, or when a view clearly serves what you are showing them.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "view": {
+          "type": "string",
+          "enum": ["focus", "diff", "file"],
+          "description": "focus: the changes, with the runs you folded shown as one row each. diff: every changed line. file: every line of each file."
+        }
+      },
+      "required": ["review_id", "view"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {"view": {"type": "string", "enum": ["focus", "diff", "file"]}, "link": {"type": "string"}, "message": {"type": "string"}},
+      "required": ["view", "link", "message"]
+    }
+  }
+]"#

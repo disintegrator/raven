@@ -1,0 +1,103 @@
+namespace raven
+
+@derive(cli.Command)
+priv struct SummaryArgs {
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "the checkout (default: where you are)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same") repo: Option<str>
+    @cli.Command(value_name: "REV", help: "compare against this (default: what the branch builds on)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "compare this (default: the working files)") head: Option<str>
+    @cli.Command(help: "every unit too, not only the files") units: bool
+}
+
+/// `raven summary`: what there is to review, what is left out and why, and what else it could be against.
+pub fn summary_command(args: Vec<str>) -> u8 needs { raven.engine.Source, raven.engine.Code, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<SummaryArgs>("raven summary", built_version(), args)?
+    try {
+        let target = raven.engine.Target { dir: folder(a.directory, a.repo)?, base: a.base.clone(), head: a.head.clone() }
+        let c = raven.engine.snapshot(target)?.change
+        let out = "${if c.head.commit is .Some(_) { c.head.rev.clone() } else { "The working files" }} against ${c.base.rev}${if c.base_why.is_empty() { "" } else { ", ${c.base_why}" }}\n"
+        if c.base_note is .Some(n) { out.push("$n\n") }
+        out.push("${how_many(c.totals.files, "file", "files")}, ${how_many(c.totals.units, "unit", "units")} to look at, +${c.totals.additions} -${c.totals.deletions}\n")
+        for f in c.files {
+            if f.skipped is .Some(_) { continue }
+            out.push("  ${shown(f.path)}  +${f.additions} -${f.deletions}\n")
+            if a.units { for u in f.units { if !u.name.is_empty() { out.push("    ${shown(u.name)}  +${u.additions} -${u.deletions}\n") } } }
+        }
+        if c.totals.skipped > 0 { out.push("Left out\n") }
+        for f in c.files { if f.skipped is .Some(why) { out.push("  ${shown(f.path)}  +${f.additions} -${f.deletions}  ${left_out(f, why)}\n") } }
+        let others = raven.engine.Code.bases(target)?
+        if others.len() > 1 {
+            out.push("It could be against (--base)\n")
+            for b in others { if !b.current { out.push("  ${shown(b.rev)}  ${b.why}: ${how_many(b.files, "file", "files")}, +${b.additions} -${b.deletions}\n") } }
+        }
+        put_line(out)?
+        0
+    } catch {
+        Trouble { message } => refused(message),
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        fault => refused(fault.message()),
+    }
+}
+
+/// A name from a repository, for a terminal.
+priv fn shown(name: str) -> str { one_line(name) }
+
+priv fn left_out(f: raven.contract.File, why: raven.contract.Skip) -> str {
+    match why {
+        .Rule => match f.decided {
+            .Rule { rule } => "${rule.attribute}=${rule.value} for ${shown(rule.pattern)} in ${rule.file}:${rule.line}",
+            .Marker { text } => "generated: ${shown(text)}",
+            .Lockfile => "a lockfile",
+            _ => "you left it out",
+        },
+        .Binary => "not text",
+        .TooLarge => "too large",
+        .OverBudget => "past what one review holds",
+        .Submodule => "a submodule",
+        .PathEncoding => "its name is not UTF-8",
+    }
+}
+
+@derive(cli.Command)
+priv struct RulesArgs {
+    @cli.Command(positional: true, value_name: "add|remove", help: "add PATTERN show|skip, or remove LINE; without either, the rules there are") what: Option<str>
+    @cli.Command(positional: true, value_name: "PATTERN|LINE") which: Option<str>
+    @cli.Command(positional: true, value_name: "show|skip") value: Option<str>
+    @cli.Command(value_name: "DIR", default: ".", help: "the checkout") repo: str
+    @cli.Command(help: "add, remove: for every repository, not only this one") global: bool
+}
+
+/// `raven rules`: which files a review leaves out. Those that are added are this person's, in Git's own files
+/// outside the checkout.
+pub fn rules_command(args: Vec<str>) -> u8 needs { raven.engine.Source, raven.engine.Code, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<RulesArgs>("raven rules", built_version(), args)?
+    let scope: raven.contract.RuleScope = if a.global { .Global } else { .Mine }
+    try {
+        let rules = raven.engine.Code.rules(raven.engine.snapshot(raven.engine.Target { dir: a.repo.clone() })?)?
+        match a.what ?? "" {
+            "" => {
+                if rules.is_empty() { put_line("There are no rules.")? }
+                for r in rules { put_line("${r.file}:${r.line}  ${shown(r.pattern)}  ${r.attribute}=${r.value}")? }
+            },
+            "add" => {
+                let value = a.value ?? ""
+                if a.which is .None || (value != "show" && value != "skip") { fail Trouble { message: "raven rules add takes a pattern and show or skip." } }
+                raven.engine.Code.add_rule(a.repo, scope, a.which ?? "", value == "show")?
+                put_line("Files like ${a.which ?? ""} are ${if value == "show" { "shown" } else { "left out" }} from now on.")?
+            },
+            "remove" => {
+                let line = std.num.parse_u64(a.which ?? "") catch { std.Malformed { .. } | std.Overflow { .. } => fail Trouble { message: "raven rules remove takes the number of a line, as raven rules shows it." } }
+                let at = rules.find_index({ r => r.line == line && r.scope == scope })
+                let .Some(i) = at else { fail Trouble { message: "There is no rule of yours on line $line." } }
+                raven.engine.Code.remove_rule(a.repo, scope, line, rules[i].pattern)?
+                put_line("The rule for ${shown(rules[i].pattern)} is gone.")?
+            },
+            other => return misused("raven rules takes add or remove, not $other"),
+        }
+        0
+    } catch {
+        Trouble { message } => refused(message),
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        fault => refused(fault.message()),
+    }
+}

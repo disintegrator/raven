@@ -1,0 +1,351 @@
+namespace raven
+
+// What an agent is told, as words and as a record. Some hosts show it one and some the other, so each says all.
+
+pub const SKILL_URI: str = "skill://raven/SKILL.md"
+
+pub const REPLY_TO: str = "Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under what they asked. Answer what is asked; change code only when a follow-up asks for a change, and then say in the reply what you changed."
+pub const AFTER_CALL: str = "$REPLY_TO Then call wait_for_review again: more follow-ups, and the review's answer, come that way."
+pub const AFTER_TASK: str = "$REPLY_TO On this host that call then waits, as a task, for what the user does next: more follow-ups, or the review's answer. Do not call wait_for_review besides."
+pub const WAIT_RUNS: str = "A wait of yours runs on this review already, as a task: the host brings you the follow-ups the user asks, and the review's answer, when it ends. Do not call wait_for_review besides."
+
+pub fn instructions(tasks: bool) -> str {
+    let lines: Vec<str> = [
+        "raven shows a person a review of the changes in a checkout, in their browser: the diff against its base, with code navigation, where they mark what they have read and comment on lines. Use it to ask the user to review your work.",
+        "1. Call open_review for the checkout. Give the user the link it returns.",
+        "2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${if tasks { " On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again." } else { "" }}",
+        "Address every comment, and say what you did about each. Never open the link or answer the review yourself.",
+        "To explain a change to the user (\"how does X work in this PR?\"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a summary written in Markdown (check a mermaid diagram in it with check_diagram first), and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it. remove_inquiry takes one out, and order_inquiries sets the order the outline lists them in.",
+        "The user may ask follow-ups on the code, under notes and under summaries. They come through wait_for_review (decision \"asked\"), each with what it is about and what was said under it before. Reply to each with reply_to_followups, then call wait_for_review again. Change code only when a follow-up asks for a change.${if tasks { " On a host that runs tools as tasks, add_inquiry and reply_to_followups come back as a wait of their own, which ends with what the user does next: do not call wait_for_review after them." } else { "" }}",
+        "To spare the user lines that need no reading: call describe_review, then focus_review with runs of changed lines to fold, each with why; configure_review sets the view the review shows.",
+        "The skill \"raven\" that this server offers (the resource $SKILL_URI) says the rest: the command for a shell, sharing a review, and what to do when something is off.",
+    ]
+    std.text.join(lines, "\n")
+}
+
+@derive(std.Json)
+priv struct ToolSource {
+    name: str
+    title: str
+    description: str
+    @std.Json(omit_empty) on_tasks: Option<str>
+    annotations: mcp.Tool.Annotations
+    @std.Json(raw: true) input: str
+    @std.Json(raw: true) output: str
+}
+
+pub fn tools(tasks: bool) -> Vec<mcp.Tool> fails { std.json.Bad, mcp.Error } {
+    let out: Vec<mcp.Tool> = []
+    for t in std.json.decode<Vec<ToolSource>>(TOOLS_JSON)? {
+        let description = if tasks && t.on_tasks is .Some(more) { "${t.description} $more" } else { t.description.clone() }
+        out.push(mcp.Tool {
+            name: t.name.clone(), title: .Some(t.title.clone()), description: .Some(description),
+            input_schema: mcp.Schema.parse(t.input)?, output_schema: .Some(mcp.JsonObject.parse(t.output)?), annotations: .Some(t.annotations.clone()),
+        })
+    }
+    out
+}
+
+/// The skill as a host lists it: its front matter as JSON, and its one file by size and digest.
+pub fn skill_entry(text: str) -> mcp.skills.Skill fails { Trouble, mcp.Error } {
+    let front = std.bytes.Bytes.new()
+    front.push_byte('{')
+    let inside = false
+    let n: u64 = 0
+    for line in text.lines() {
+        if line.trim_end() == "---" {
+            if inside { break }
+            inside = true
+            continue
+        }
+        if !inside { break }
+        // One `name: words` a line, and nothing nested: a test holds the file to it.
+        let colon = line.find(": ") catch { std.NotFound { .. } => fail Trouble { message: "The skill's front matter has a line that is no \"name: value\"." } }
+        if n > 0 { front.push_byte(',') }
+        std.json.push_str(mut front, line[..colon])
+        front.push_byte(':')
+        std.json.push_str(mut front, line[colon + 2..].trim())
+        n += 1
+    }
+    if n == 0 { fail Trouble { message: "The skill has no front matter." } }
+    front.push_byte('}')
+    let bytes = std.bytes.of_str(text)
+    mcp.skills.Skill { uri: SKILL_URI, frontmatter: mcp.JsonObject.parse(front.into_str_lossy())?, resources: .Manifest { items: [mcp.skills.SkillResource { uri: SKILL_URI, digest: mcp.skills.digest_sha256(bytes), size: bytes.len() }] } }
+}
+
+@derive(std.Json)
+pub struct OpenIn {
+    @std.Json(omit_empty) pub directory: Option<str> = .None
+    @std.Json(omit_empty) pub base: Option<str> = .None
+    @std.Json(omit_empty) pub head: Option<str> = .None
+    @std.Json(omit_empty) pub title: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct OpenOut {
+    pub review_id: str
+    pub link: str
+    pub local_url: str
+    @std.Json(omit_empty) pub tailnet_url: Option<str>
+    pub title: str
+    pub base: str
+    pub head: str
+    pub files: u64
+    pub additions: u64
+    pub deletions: u64
+    pub already_open: bool
+    pub browser_opened: bool
+    pub notes: Vec<str>
+    pub next: str
+}
+
+@derive(std.Json)
+pub struct ReviewIn { pub review_id: str }
+
+@derive(std.Json)
+pub struct WaitIn { pub review_id: str, @std.Json(omit_empty) pub timeout_seconds: Option<u64> = .None }
+
+@derive(std.Json)
+pub struct CheckIn { pub diagrams: Vec<str> }
+
+@derive(std.Json)
+pub struct InquiryIn {
+    pub review_id: str
+    pub title: str
+    pub summary: str
+    @std.Json(omit_empty) pub numbered: Option<bool> = .None
+    pub stops: Vec<StopIn>
+}
+
+@derive(std.Json)
+pub struct StopIn { pub path: str, @std.Json(omit_empty) pub line: Option<u64> = .None, @std.Json(omit_empty) pub end_line: Option<u64> = .None, pub note: str }
+
+@derive(std.Json)
+pub struct InquiriesIn { pub review_id: str, pub inquiry_ids: Vec<str> }
+
+@derive(std.Json)
+pub struct FocusIn { pub review_id: str, pub folds: Vec<FoldIn> }
+
+@derive(std.Json)
+pub struct FoldIn { pub path: str, @std.Json(omit_empty) pub side: Option<OldOrNew> = .None, pub line: u64, @std.Json(omit_empty) pub end_line: Option<u64> = .None, pub why: str }
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum OldOrNew { Old, New }
+
+@derive(std.Json)
+pub struct ConfigureIn { pub review_id: str, pub view: raven.contract.View }
+
+@derive(std.Json)
+pub struct RepliesIn { pub review_id: str, pub replies: Vec<ReplyIn> }
+
+@derive(std.Json)
+pub struct ReplyIn { pub followup_id: str, pub reply: str }
+
+@derive(std.Json)
+pub struct InquiryOut { pub inquiry_id: str, pub title: str, pub stops: u64, pub link: str, pub message: str }
+
+@derive(std.Json)
+pub struct ReplyOut { pub replied: u64, pub followups: Vec<raven.host.Followup>, pub link: str, pub message: str, pub next: str }
+
+@derive(std.Json)
+pub struct ConfigureOut { pub view: raven.contract.View, pub link: str, pub message: str }
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum Decided { Commented, Approved, Asked, None }
+
+@derive(std.Json)
+pub struct AnswerOut {
+    pub decision: Decided
+    pub message: str
+    pub comments: Vec<CommentOut>
+    @std.Json(omit_empty) pub followups: Option<Vec<raven.host.Followup>> = .None
+    @std.Json(omit_empty) pub link: Option<str> = .None
+    @std.Json(omit_empty) pub next: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct CommentOut {
+    pub path: str
+    pub line: u64
+    @std.Json(omit_empty) pub end_line: Option<u64>
+    pub side: OldOrNew
+    pub body: str
+    pub quote: str
+    @std.Json(omit_empty) pub author: Option<str>
+}
+
+/// A tool's result: its words, and the same as a record.
+pub struct Told { pub text: str, pub record: str }
+
+pub fn counted(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+pub fn view_word(v: raven.contract.View) -> str { match v { .Focus => "Focus", .Diff => "Diff", .File => "File" } }
+
+priv fn maybe(link: str) -> Option<str> { if link.is_empty() { .None } else { .Some(link.clone()) } }
+
+/// What the reviewer sent. `as_task` says how the agent's next reply is followed by a wait.
+pub fn answer_words(d: raven.contract.Delivery, followups: Vec<raven.host.Followup>, link: str, as_task: bool) -> Told {
+    let comments: Vec<CommentOut> = []
+    for c in d.comments {
+        comments.push(CommentOut {
+            path: c.anchor.path.clone(), line: c.anchor.lines.start, end_line: if c.anchor.lines.end != c.anchor.lines.start { .Some(c.anchor.lines.end) } else { .None },
+            side: if c.anchor.side is .Base { .Old } else { .New }, body: c.body.clone(), quote: c.anchor.quote.clone(), author: c.author.clone(),
+        })
+    }
+    let text = d.text.trim()
+    let after: Option<str> = .None
+    if d.decision is .Ask {
+        after = .Some(if as_task { AFTER_TASK } else { AFTER_CALL })
+        text = "$text\n\n${after ?? ""}"
+    }
+    let decision: Decided = match d.decision { .Comment => .Commented, .Approve => .Approved, .Ask => .Asked }
+    let out = AnswerOut { decision, message: text.clone(), comments, followups: if followups.is_empty() { .None } else { .Some(followups.clone()) }, link: maybe(link), next: after }
+    Told { text, record: std.json.encode(out) }
+}
+
+/// Nobody has answered, for the reason `message` gives.
+pub fn nothing_yet(message: str, link: str) -> Told {
+    Told { text: message.clone(), record: std.json.encode(AnswerOut { decision: .None, message: message.clone(), comments: [], link: maybe(link) }) }
+}
+
+/// No more files than these are listed: a larger change is described by its largest.
+priv const DESCRIBE_FILES: u64 = 300
+
+@derive(std.Json)
+priv struct DescribeOut {
+    title: str
+    base: str
+    head: str
+    files: Vec<raven.host.DescribedFile>
+    @std.Json(omit_empty) more_files: Option<u64>
+    inquiries: Vec<raven.host.DescribedInquiry>
+    focus: raven.host.DescribedFocus
+    link: str
+}
+
+pub fn describe_words(title: str, link: str, d: raven.host.Described) -> Told {
+    let all = d.files.clone()
+    all.sort_by() { a, b =>
+        if (a.skipped is .Some(_)) != (b.skipped is .Some(_)) { return if a.skipped is .Some(_) { .Greater } else { .Less } }
+        let (x, y) = (a.additions + a.deletions, b.additions + b.deletions)
+        if x == y { .Equal } else if x > y { .Less } else { .Greater }
+    }
+    let count = all.len()
+    all.truncate(DESCRIBE_FILES)
+    let lines: Vec<str> = ["The review of \"$title\" compares ${d.head} against ${d.base}: ${counted(count, "file")}."]
+    for f in all {
+        let line = "${f.path} (${status_word(f.status)}, +${f.additions} -${f.deletions}${if f.skipped is .Some(_) { ", no text in the review" } else { "" }})"
+        for i in 0..f.units.len() {
+            let u = f.units[i]
+            line.push(if i == 0 { ": " } else { ", " })
+            line.push(u.name)
+            line.push(if u.lines is .Some(l) { " ${l[0]}-${l[1]}" } else { " (removed)" })
+        }
+        line.push(ranges("adds", f.added))
+        line.push(ranges("removes", f.removed))
+        lines.push(line)
+    }
+    if count > all.len() { lines.push("And ${count - all.len()} more files, each smaller than these.") }
+    if !d.inquiries.is_empty() {
+        let said: Vec<str> = []
+        for q in d.inquiries { said.push("\"${q.title}\" by ${q.author} (id ${q.id})") }
+        lines.push("Lines of inquiry already written, in the outline's order: ${std.text.join(said, ", ")}.")
+    }
+    let folded = if d.focus.folds == 0 { "" } else { ", with ${counted(d.focus.folds, "run")} folded" }
+    lines.push("It opens in the ${view_word(d.focus.view)} view (${if d.focus.by is .Agent { "asked for by an agent" } else { "the user's settings" }})$folded.")
+    let more: Option<u64> = if count > all.len() { .Some(count - all.len()) } else { .None }
+    Told {
+        text: std.text.join(lines, "\n"),
+        record: std.json.encode(DescribeOut { title: title.clone(), base: d.base.clone(), head: d.head.clone(), files: all, more_files: more, inquiries: d.inquiries.clone(), focus: d.focus, link: link.clone() }),
+    }
+}
+
+priv fn status_word(s: raven.contract.Status) -> str {
+    match s { .Added => "added", .Modified => "modified", .Deleted => "deleted", .Renamed => "renamed", .TypeChanged => "another type" }
+}
+
+priv fn ranges(verb: str, runs: Option<Vec<Vec<u64>>>) -> str {
+    let .Some(list) = runs else { return "" }
+    if list.is_empty() { return "" }
+    let out = "; $verb"
+    for r in list { out.push(if r[0] == r[1] { " ${r[0]}" } else { " ${r[0]}-${r[1]}" }) }
+    out
+}
+
+@derive(std.Json)
+priv struct FoldOut { folds: u64, lines: u64, link: str, message: str }
+
+pub fn fold_words(title: str, link: str, folds: Vec<raven.contract.Fold>) -> Told {
+    let n = folds.len()
+    let lines: u64 = 0
+    for f in folds { lines += f.lines.end - f.lines.start + 1 }
+    let message = if n == 0 { "Nothing is folded in the review of \"$title\" now." } else { "${counted(n, "run")} of changed lines (${counted(lines, "line")}) ${if n == 1 { "is" } else { "are" }} folded in the review of \"$title\". In the Focus view each shows as one row saying why, which the user can open; they are not counted as read. This replaces any folded before." }
+    Told { text: message.clone(), record: std.json.encode(FoldOut { folds: n, lines, link: link.clone(), message }) }
+}
+
+@derive(std.Json)
+priv struct InquiriesOut { inquiries: Vec<TitleOut>, link: str, message: str }
+
+@derive(std.Json)
+priv struct TitleOut { id: str, title: str }
+
+pub fn inquiries_words(title: str, link: str, left: Vec<raven.contract.Inquiry>, removed: bool, asked: u64) -> Told {
+    let list: Vec<TitleOut> = []
+    let said: Vec<str> = []
+    for q in left {
+        list.push(TitleOut { id: q.id.clone(), title: q.title.clone() })
+        said.push("${list.len()}. \"${q.title}\" (id ${q.id})")
+    }
+    let done = if removed { "Took ${if asked == 1 { "one line" } else { "$asked lines" }} of inquiry out of the review of \"$title\"." } else { "Put the lines of inquiry of the review of \"$title\" in order." }
+    let now = if list.is_empty() { "It has no line of inquiry now." } else { "It has ${if list.len() == 1 { "one line" } else { "${list.len()} lines" }} of inquiry now, in this order: ${std.text.join(said, "; ")}." }
+    let message = "$done $now Pages open on it show this within seconds."
+    Told { text: message.clone(), record: std.json.encode(InquiriesOut { inquiries: list, link: link.clone(), message }) }
+}
+
+@derive(std.Json)
+priv struct CheckOut { diagrams: Vec<raven.host.Drawn>, message: str }
+
+priv const MAX_DIAGRAMS: u64 = 20
+
+pub fn check_diagrams(sources: Vec<str>) -> Told fails { Trouble } {
+    if sources.is_empty() || sources.len() > MAX_DIAGRAMS { fail Trouble { message: "Give 1 to $MAX_DIAGRAMS diagrams." } }
+    let drawn: Vec<raven.host.Drawn> = []
+    let lines: Vec<str> = []
+    let bad: u64 = 0
+    for s in sources {
+        let d = raven.host.check_diagram(s)
+        if d.drawn {
+            lines.push("${lines.len() + 1}. Drawn: a ${d.kind ?? ""}, ${d.width ?? 0} by ${d.height ?? 0} pixels.")
+        } else {
+            bad += 1
+            lines.push("${lines.len() + 1}. Not drawn. ${d.error ?? ""}")
+        }
+        drawn.push(d)
+    }
+    let first = if bad == 0 { "All ${drawn.len()} can be drawn." } else { "$bad of ${drawn.len()} could not be drawn: fix ${if bad == 1 { "it" } else { "them" }} before add_inquiry, which refuses a summary with a diagram that cannot be drawn." }
+    let message = "$first\n${std.text.join(lines, "\n")}"
+    Told { text: message.clone(), record: std.json.encode(CheckOut { diagrams: drawn, message }) }
+}
+
+test "every tool is one a host can list, with and without tasks" {
+    for tasks in [true, false] {
+        let list = tools(tasks)?
+        assert list.len() == 10
+        for t in list {
+            if !tasks { assert !(t.description ?? "").contains("task") }
+            assert (t.description ?? "").len() > 40
+        }
+        assert instructions(tasks).contains("as a task") == tasks
+    }
+}
+
+test "the skill is listed with its front matter, size and digest" {
+    let s = skill_entry("---\nname: raven\ndescription: Ask: \"for\" a review\n---\n\n# x\n")?
+    assert s.name() == .Some("raven")
+    assert s.description() == .Some("Ask: \"for\" a review")
+    mcp.skills.validate_skill(s)?
+    let refused = try { let _ = skill_entry("# no front matter\n")?; false } catch { Trouble { .. } => true, mcp.Error { .. } => false }
+    assert refused
+}

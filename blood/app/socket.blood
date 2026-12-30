@@ -1,0 +1,73 @@
+namespace raven
+
+// WebSocket frames (RFC 6455), the server's side of them.
+
+priv const SOCKET_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+priv fn socket_accept(key: str) -> str {
+    std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("$key$SOCKET_GUID")), .Standard)
+}
+
+priv enum FrameRead {
+    More
+    /// Close with this code: the page broke the protocol, or sent more than it may.
+    Bad { code: u64 }
+    Got { fin: bool, op: u8, payload: Vec<u8>, end: u64 }
+}
+
+priv const OP_MORE: u8 = 0
+priv const OP_TEXT: u8 = 1
+priv const OP_CLOSE: u8 = 8
+priv const OP_PING: u8 = 9
+priv const OP_PONG: u8 = 10
+
+/// Reads one frame that starts at `at`. A browser masks each of its frames.
+priv fn read_frame(rx: [u8], at: u64, max: u64) -> FrameRead {
+    if rx.len() < at + 2 { return .More }
+    let a = rx[at]
+    let b = rx[at + 1]
+    let op = a & 15
+    let fin = a >= 128
+    let control = op >= 8
+    if (a & 112) != 0 || b < 128 || !(op <= 1 || (op >= 8 && op <= 10)) { return .Bad { code: 1002 } }
+    let len = (b & 127).to_u64()
+    let from = at + 2
+    if control && (len > 125 || !fin) { return .Bad { code: 1002 } }
+    if len >= 126 {
+        let wide: u64 = if len == 126 { 2 } else { 8 }
+        if rx.len() < from + wide { return .More }
+        len = 0
+        for i in 0..wide {
+            // Before it can overflow: far more than anybody may send.
+            if len > 4_294_967_295 { return .Bad { code: 1009 } }
+            len = len * 256 + rx[from + i].to_u64()
+        }
+        from += wide
+    }
+    if len > max { return .Bad { code: 1009 } }
+    if rx.len() < from + 4 + len { return .More }
+    let payload: Vec<u8> = Vec.with_capacity(len)
+    for i in 0..len { payload.push(rx[from + 4 + i] ^ rx[from + i % 4]) }
+    .Got { fin, op, payload, end: from + 4 + len }
+}
+
+priv fn push_frame(mut tx: std.bytes.Bytes, op: u8, payload: [u8]) {
+    tx.push_byte(128 | op)
+    let n = payload.len()
+    if n < 126 { tx.push_byte(n.to_u8()) } else if n < 65_536 {
+        tx.push_byte(126)
+        tx.push_u16_be(n.to_u16())
+    } else {
+        tx.push_byte(127)
+        tx.push_u64_be(n)
+    }
+    tx.push_bytes(payload)
+}
+
+/// `why` is for the page to show, and has to be short: a close holds 123 bytes of it.
+priv fn push_close(mut tx: std.bytes.Bytes, code: u64, why: str) {
+    let out = std.bytes.Bytes.new()
+    out.push_u16_be(code.to_u16())
+    out.push_str(why[..why.floor_char_boundary(std.num.min(why.len(), 123))])
+    push_frame(mut tx, OP_CLOSE, out.view_of())
+}

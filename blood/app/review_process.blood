@@ -1,0 +1,87 @@
+namespace raven
+
+/// How long another process's change may go unseen, and how often the checkout is compared at most.
+priv const LOOK_NS: u64 = 500_000_000
+priv const COMPARE_NS: u64 = 2_000_000_000
+priv const COMPARE_REST: u64 = 20
+/// The same while language servers are at something.
+priv const STEP_NS: u64 = 20_000_000
+
+/// `raven background review`: one review, for the background process, which started this and says on standard
+/// input which. It is the reviewer's own host, and ends when its socket does.
+priv fn review_process() -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let first = std.bytes.Bytes.new()
+    while std.bytes.find_byte(first.view_of(), 0, first.len(), '\n') == first.len() {
+        if first.len() > MAX_CONTROL_BYTES || (std.sys.Stdio.read_in_max(mut first, 65_536) ?? 0) == 0 { return misused("background review is for the background process") }
+    }
+    let errand = std.json.decode<Errand>(first.to_str() ?? "") catch { std.json.Bad { .. } => return misused("background review is for the background process") }
+    let shelf = shelf_at(errand.state) catch { Trouble { message } => return refused(message) }
+    let host = raven.host.Host.new(raven.host.Options { repo: errand.dir.clone(), base: errand.base.clone(), base_why: errand.base_why.clone(), head: errand.head.clone(), shelf, view: raven.host.view_of(raven.engine.load_settings()) })
+    match move (try std.sys.Unix.connect(errand.socket)) {
+        .Ok(fd) => {
+            let sock = move fd
+            std.sys.Net.send(sock, std.bytes.of_str("${std.json.encode<Ask>(.Review { secret: errand.secret.clone() })}\n")) ?? ()
+            // In this process's group, which the background process ends when it has to.
+            let nav = raven.engine.Nav.open(raven.engine.NavOptions { trust_dir: raven.engine.trust_folder(), own_group: false, prewarm: true })
+            // It ends with an error when the other side went first, which is the same to it.
+            carry(sock, mut host, mut nav) ?? ()
+            raven.engine.Nav.close(move nav)
+            std.sys.Net.close_quiet(move sock)
+            0
+        },
+        .Err(_) => refused("the background process is gone"),
+    }
+}
+
+/// Answers what comes over the socket until it ends.
+priv fn carry(sock: std.os.Fd, mut host: raven.host.Host, mut nav: raven.engine.Nav)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register_fd(mut poller, sock.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    let rx = std.bytes.Bytes.new()
+    let looked = std.sys.Clock.now()
+    let compared = looked
+    let rest = COMPARE_NS
+    while true {
+        if std.sys.Clock.now() - looked >= LOOK_NS {
+            tell(sock, host.look())?
+            looked = std.sys.Clock.now()
+        }
+        tell(sock, host.step(mut nav))?
+        if std.sys.Poll.wait(mut poller, mut ready, .Some(if nav.busy() { STEP_NS } else { LOOK_NS }))? == 0 {
+            // Only while nobody asks for anything: a request that comes meanwhile waits for it.
+            let began = std.sys.Clock.now()
+            if began - compared >= rest {
+                tell(sock, host.compare())?
+                compared = std.sys.Clock.now()
+                rest = std.num.max(COMPARE_NS, (compared - began) * COMPARE_REST)
+            }
+            continue
+        }
+        let at = rx.len()
+        if std.sys.Net.recv_upto(sock, mut rx, 65_536)? == 0 { return }
+        let start: u64 = 0
+        while at < rx.len() {
+            let end = std.bytes.find_byte(rx.view_of(), at, rx.len(), '\n')
+            if end == rx.len() { break }
+            let line = rx.view_of()[start..end].to_vec()
+            if line == std.bytes.of_str(PAGE_MARK) {
+                std.sys.Net.send(sock, std.bytes.of_str("$PAGE_MARK\n"))?
+            } else { tell(sock, host.line_with(mut nav, line))? }
+            start = end + 1
+            at = start
+        }
+        rx.consume(start)
+    }
+}
+
+priv fn tell(sock: std.os.Fd, messages: Vec<raven.contract.Message>) needs { std.sys.Net } fails { std.sys.IoError } {
+    for m in messages {
+        let text = std.json.encode(m)
+        text.push("\n")
+        std.sys.Net.send(sock, std.bytes.of_str(text))?
+    }
+}

@@ -1,0 +1,122 @@
+namespace raven
+
+/// What a browser may ask of the server: a page or a WebSocket, so only GET, and never with a body.
+@derive(std.Eq, std.Show)
+priv struct Head {
+    method: str
+    path: str
+    query: str
+    host: str
+    origin: Option<str>
+    /// The key of a WebSocket's opening, when it is one that is well formed.
+    socket_key: Option<str>
+}
+
+priv enum HeadRead {
+    More
+    Refused { status: u64 }
+    Got { head: Head, end: u64 }
+}
+
+priv const MAX_HEAD_BYTES: u64 = 16_384
+priv const MAX_FIELDS: u64 = 100
+
+/// Reads a request's head from the start of `rx`. Strict: anything a browser doesn't write is refused.
+priv fn read_head(rx: [u8]) -> HeadRead {
+    let .Some(end) = head_end(rx) else {
+        return if rx.len() > MAX_HEAD_BYTES { .Refused { status: 431 } } else { .More }
+    }
+    if end > MAX_HEAD_BYTES { return .Refused { status: 431 } }
+    for b in rx[0..end] { if b == 0 || b > 126 || (b < 32 && b != '\r' && b != '\n' && b != '\t') { return .Refused { status: 400 } } }
+    let text = std.text.from_utf8_slice(rx[0..end]) catch { std.Malformed { .. } => return .Refused { status: 400 } }
+    let lines = text.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 || first[2] != "HTTP/1.1" || !first[1].starts_with("/") { return .Refused { status: 400 } }
+    let (path, query) = cut(first[1], "?")
+    let head = Head { method: first[0].clone(), path, query, host: "", origin: .None, socket_key: .None }
+    let hosts: u64 = 0
+    let upgrade = false
+    let connection = false
+    let version = false
+    let key: Option<str> = .None
+    if lines.len() > MAX_FIELDS { return .Refused { status: 431 } }
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let at = line.find(":") catch { NotFound => return .Refused { status: 400 } }
+        let name = std.text.ascii_lower_str(line[..at].clone())
+        if name.is_empty() || name.contains(" ") || name.contains("\t") || line.contains("\n") || line.contains("\r") { return .Refused { status: 400 } }
+        let value = line[at + 1..].trim().clone()
+        match name {
+            "host" => { hosts += 1; head.host = std.text.ascii_lower_str(value) },
+            "origin" => {
+                if head.origin is .Some(_) { return .Refused { status: 400 } }
+                head.origin = .Some(std.text.ascii_lower_str(value))
+            },
+            "content-length" => if value != "0" { return .Refused { status: 413 } },
+            "transfer-encoding" => return .Refused { status: 413 },
+            "upgrade" => upgrade = std.text.ascii_lower_str(value) == "websocket",
+            "connection" => for part in std.text.ascii_lower_str(value).split(",") { if part.trim() == "upgrade" { connection = true } },
+            "sec-websocket-version" => version = value == "13",
+            "sec-websocket-key" => {
+                if key is .Some(_) { return .Refused { status: 400 } }
+                key = .Some(value)
+            },
+            _ => (),
+        }
+    }
+    if hosts != 1 { return .Refused { status: 400 } }
+    if upgrade && connection && version && key is .Some(k) && good_key(k) { head.socket_key = .Some(k.clone()) }
+    .Got { head, end }
+}
+
+priv fn head_end(rx: [u8]) -> Option<u64> {
+    let n = std.num.min(rx.len(), MAX_HEAD_BYTES + 4)
+    let i: u64 = 0
+    while i + 3 < n {
+        if rx[i] == '\r' && rx[i + 1] == '\n' && rx[i + 2] == '\r' && rx[i + 3] == '\n' { return .Some(i + 4) }
+        i += 1
+    }
+    .None
+}
+
+/// What is before the first `mark` and what is after it.
+priv fn cut(text: str, mark: str) -> (str, str) {
+    let at = text.find(mark) catch { NotFound => return (text.clone(), "") }
+    (text[..at].clone(), text[at + mark.len()..].clone())
+}
+
+priv fn good_key(key: str) -> bool {
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(key), .Standard) catch { std.Malformed { .. } => return false }
+    raw.len() == 16
+}
+
+/// Headers every answer has. The link is the key to a review: it must not reach a site the review links to.
+priv const ALWAYS: str = "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nConnection: close\r\n"
+
+priv fn reply(mut tx: std.bytes.Bytes, status: u64, kind: str, more: str, body: str) {
+    tx.push_str("HTTP/1.1 $status ${reason(status)}\r\nContent-Type: $kind; charset=utf-8\r\nContent-Length: ${body.len()}\r\n$ALWAYS$more\r\n")
+    tx.push_str(body)
+}
+
+priv fn reason(status: u64) -> str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Content Too Large",
+        431 => "Request Header Fields Too Large",
+        _ => "Service Unavailable",
+    }
+}
+
+/// Text inside an element or a quoted attribute.
+priv fn escape(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+/// JSON inside a script: no `<` that could end it.
+priv fn script_json(json: str) -> str { json.replace("<", "\\u003c").replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029") }

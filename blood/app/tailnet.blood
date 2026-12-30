@@ -1,0 +1,209 @@
+namespace raven
+
+// Pages on the tailnet, for a browser on another machine. They stay on this machine: `tailscale serve`
+// carries HTTPS to them, and only from the tailnet. Tailscale drops what it published when that command ends.
+//
+// So it has to end when the pages do, also when their process is killed outright: whatever took the port next
+// would be published. A process of its own watches over it (`raven background tailnet`). It holds nothing but
+// the end of a pipe, which closes with the background process however that ends.
+
+pub linear struct Tailnet {
+    /// The process that watches over `tailscale serve`.
+    keeper: Option<std.sys.IoChild>
+    /// One that was told to end and hasn't yet, and when it is made to.
+    leaving: Option<std.sys.IoChild>
+    leave_by: u64
+    /// This machine's name there, once a keeper runs for it.
+    called: str
+    said: std.bytes.Bytes
+    up: bool
+    until: u64
+    why_not: Option<str>
+}
+
+/// How long `tailscale serve` has to end by itself, and its keeper with it.
+priv const SERVE_ENDS_NS: u64 = 1_000_000_000
+priv const KEEPER_ENDS_NS: u64 = 4_000_000_000
+priv const PUBLISH_NS: u64 = 15_000_000_000
+priv const MAX_SAID: u64 = 65_536
+
+pub fn Tailnet.none() -> Tailnet {
+    Tailnet { keeper: .None, leaving: .None, leave_by: 0, called: "", said: std.bytes.Bytes.new(), up: false, until: 0, why_not: .None }
+}
+
+pub fn Tailnet.starting(t: Tailnet) -> bool { (t.keeper is .Some(_) && !t.up) || t.leaving is .Some(_) }
+
+pub fn Tailnet.name(t: Tailnet) -> Option<str> { if t.up { .Some(t.called.clone()) } else { .None } }
+
+pub fn Tailnet.origin(t: Tailnet, port: u16) -> Option<str> { if t.up { .Some("https://${t.called}:$port") } else { .None } }
+
+pub fn Tailnet.trouble(t: Tailnet) -> Option<str> { t.why_not.clone() }
+
+/// Starts to publish, unless it is or does already. `step` finds out how it goes.
+pub fn Tailnet.publish(mut t: Tailnet, name: str, port: u16) needs { std.sys.Process, std.sys.Clock } {
+    if t.keeper is .Some(_) { return }
+    if t.leaving is .Some(_) { t.why_not = .Some("The page is not on your tailnet: the last tailscale serve is still ending. Ask again in a moment."); return }
+    if !good_name(name) { t.why_not = .Some("Tailscale gave no usable name for this machine, so the page is not on your tailnet."); return }
+    let program = self_program() catch { Trouble { message } => { t.why_not = .Some(message); return } }
+    let cmd = std.sys.command(program)
+    for a in ["background", "tailnet", "--port", "$port"] { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, "/")
+    match move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })) {
+        .Ok(keeper) => {
+            put_child(mut t.keeper, move keeper)
+            t.called = std.text.ascii_lower_str(name)
+            t.said = std.bytes.Bytes.new()
+            t.up = false
+            t.why_not = .None
+            t.until = std.sys.Clock.now() + PUBLISH_NS
+        },
+        .Err(e) => t.why_not = .Some("tailscale could not be started (${e.kind.message()}), so the page is not on your tailnet."),
+    }
+}
+
+/// Reads what it said. Only this machine's own address there means that the page is up: its other messages
+/// hold links too.
+pub fn Tailnet.step(mut t: Tailnet, now: u64) needs { std.sys.Process, std.sys.Clock } {
+    match move std.mem.replace(mut t.leaving, .None) {
+        .Some(old) => {
+            let c = move old
+            if (c.try_wait() ?? .None) is .Some(_) || now >= t.leave_by { std.sys.IoChild.abort(move c) } else { put_child(mut t.leaving, move c) }
+        },
+        .None => (),
+    }
+    match move std.mem.replace(mut t.keeper, .None) {
+        .Some(keeper) => {
+            let c = move keeper
+            let chunk = std.bytes.Bytes.new()
+            let silent = match try c.read_stdout_within(mut chunk, 0) {
+                .Ok(n) => n == 0,
+                .Err(e) => !(e.kind is .TimedOut | .WouldBlock),
+            }
+            if t.said.len() < MAX_SAID { t.said.push_bytes(chunk.view_of()) }
+            let text = said_text(t.said.view_of())
+            if std.text.ascii_lower_str(text).contains("https://${t.called}") { t.up = true }
+            let late = !t.up && now >= t.until
+            let gone = (c.try_wait() ?? .None) is .Some(_)
+            if !silent && !late && !gone { put_child(mut t.keeper, move c); return }
+            let why = if t.up { "tailscale serve ended" } else if late { "it did not start in time" } else { last_line(text) }
+            t.why_not = .Some("The page is not on your tailnet: ${if why.is_empty() { "tailscale serve ended" } else { why }}.")
+            t.up = false
+            if gone {
+                // While somebody still has its output, what it watched over outlived it, and is what it said it is.
+                if !silent && served_by(t.said.view_of()) is .Some(pid) { std.sys.Process.kill(pid, 9) ?? () }
+                std.sys.IoChild.abort(move c)
+            } else {
+                c.close_stdin()
+                put_child(mut t.leaving, move c)
+                t.leave_by = now + KEEPER_ENDS_NS
+            }
+        },
+        .None => (),
+    }
+}
+
+/// Takes the pages off it, and waits until they are.
+pub fn Tailnet.close(move t: Tailnet) needs { std.sys.Process, std.sys.Clock } {
+    let Tailnet { keeper, leaving, .. } = move t
+    let until = std.sys.Clock.now() + KEEPER_ENDS_NS
+    end_child(move keeper, until)
+    end_child(move leaving, until)
+}
+
+/// `raven background tailnet`: runs `tailscale serve` for the port, and ends it when standard input does, when
+/// it is told to end, or when it ends itself. What Tailscale says goes where this one's output goes.
+priv fn keep_published(port: u16) -> u8
+    needs { std.sys.Process, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer signals.close() ?? ()
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 1 }, readable)?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 2 }, readable)? }
+    let cmd = std.sys.command("tailscale")
+    for a in ["serve", "--https=$port", "http://127.0.0.1:$port"] { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, "/")
+    // In a group of its own, so that it can be ended with all it started.
+    match move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true })) {
+        .Ok(started) => {
+            let c = move started
+            // From here on nothing may leave before it was ended.
+            std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$SERVED_BY${c.pid()}\n")) ?? ()
+            let ready: Vec<std.sys.PollEvent> = []
+            // Nothing is ever written to standard input: that it can be read means that it ended.
+            while (c.try_wait() ?? .None) is .None && (std.sys.Poll.wait(mut poller, mut ready, .Some(100_000_000)) ?? 1) == 0 {}
+            if (c.try_wait() ?? .None) is .None {
+                // As Ctrl+C would, so that Tailscale tidies up.
+                std.sys.Process.kill(c.pid().to_u64(), 2) ?? ()
+                let _ = c.wait_within(SERVE_ENDS_NS) ?? .None
+            }
+            std.sys.IoChild.abort(move c)
+            0
+        },
+        .Err(e) => refused("tailscale could not be started: ${e.kind.message()}"),
+    }
+}
+
+/// How the keeper says which process it watches over.
+priv const SERVED_BY: str = "!serve "
+
+priv fn served_by(said: [u8]) -> Option<u64> {
+    let text = std.text.from_utf8_slice(said) ?? ""
+    for l in text.lines() {
+        if l.starts_with(SERVED_BY) { return .Some(std.num.parse_u64(l[SERVED_BY.len()..].clone()) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }) }
+    }
+    .None
+}
+
+priv fn said_text(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes { if b < 127 && (b >= 32 || b == '\n') { out.push_byte(b) } }
+    out.to_str() ?? ""
+}
+
+priv fn last_line(text: str) -> str {
+    let last = ""
+    for l in text.lines() { if !l.trim().is_empty() && !l.starts_with(SERVED_BY) { last = l.trim().clone() } }
+    if last.ends_with(".") { last[..last.len() - 1].clone() } else { last }
+}
+
+/// A DNS name: letters, digits, dots and dashes.
+priv fn good_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 253 || name.starts_with("-") || !name.contains(".") { return false }
+    for b in std.bytes.of_str(name) { if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-') { return false } }
+    true
+}
+
+@derive(std.Json)
+priv struct TailscaleStatus {
+    @std.Json(rename: "BackendState") state: Option<str>
+    @std.Json(rename: "Self") self_: Option<TailscaleSelf>
+}
+
+@derive(std.Json)
+priv struct TailscaleSelf { @std.Json(rename: "DNSName") name: Option<str> }
+
+/// What this machine is called on the tailnet. The command asks, so that the background process never waits.
+priv fn tailnet_name() -> str needs { std.sys.Process } fails { Trouble } {
+    let cmd = std.sys.command("tailscale")
+    std.sys.arg(mut cmd, "status")
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--peers=false")
+    cmd.timeout_ns = 10_000_000_000
+    let ran = std.sys.run_bytes(cmd, 33_554_432) catch { std.sys.IoError { kind, .. } => fail Trouble { message: "Tailscale did not say how it stands (${kind.message()}), so the page is not on your tailnet." } }
+    let status = std.json.decode<TailscaleStatus>(ran.stdout.to_str() ?? "") catch { std.json.Bad { .. } => fail Trouble { message: "Tailscale did not say how it stands, so the page is not on your tailnet." } }
+    let name = if status.self_ is .Some(me) { me.name ?? "" } else { "" }
+    if name.ends_with(".") { name = name[..name.len() - 1].clone() }
+    if status.state != .Some("Running") || !good_name(name) { fail Trouble { message: "Tailscale is not connected, so the page is not on your tailnet." } }
+    name
+}
+
+test "a name for the tailnet is a DNS name and nothing else" {
+    assert good_name("box.example.ts.net")
+    assert !good_name("box") && !good_name("") && !good_name("-x.y") && !good_name("a.b/c") && !good_name("a.b c")
+    assert served_by(std.bytes.of_str("Available\n!serve 41\nmore\n")) == .Some(41)
+    assert served_by(std.bytes.of_str("!serve x\n")) == .None && served_by(std.bytes.of_str("a !serve 4\n")) == .None
+    assert last_line("Not enabled.\n!serve 41\n") == "Not enabled"
+    assert last_line("one\n\nServe is not enabled.\n\n") == "Serve is not enabled"
+}

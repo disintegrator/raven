@@ -1,0 +1,98 @@
+namespace raven
+
+@derive(cli.Command)
+priv struct BackgroundArgs {
+    @cli.Command(positional: true, value_name: "status|stop", help: "how it stands (the default), or end it with its pages") what: Option<str>
+    @cli.Command(help: "print JSON") json: bool
+    @cli.Command(hidden: true, value_name: "DIR", help: "run: the folder of its socket") dir: Option<str>
+    @cli.Command(hidden: true, value_name: "N", help: "run: the port") port: Option<u16>
+    @cli.Command(hidden: true, value_name: "N", help: "run: ends after this long with nothing to do") idle_ms: Option<u64>
+    @cli.Command(hidden: true, help: "run: ends when standard input does") owned: bool
+}
+
+@derive(std.Json)
+priv struct Standing {
+    running: bool
+    @std.Json(omit_empty) status: Option<Status>
+}
+
+/// `raven background`: what serves the pages between commands.
+pub fn background_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<BackgroundArgs>("raven background", built_version(), args)?
+    try {
+        match a.what ?? "status" {
+            "status" => background_status(a.json)?,
+            "stop" => {
+                put_line(if stop_running(runtime_dir()?) { "The background process has ended, and its pages with it. Marks, comments and answers are kept." } else { "The background process is not running." })?
+                0
+            },
+            "run" => {
+                run_server(ServerOptions { dir: a.dir ?? runtime_dir()?, port: a.port ?? 0, or_any: !a.owned || a.port == .Some(0), idle_ns: (a.idle_ms ?? 1_800_000) * MS, owned: a.owned })?
+                0
+            },
+            "review" => review_process(),
+            "tailnet" => keep_published(a.port ?? fail Trouble { message: "background tailnet is for the background process." })?,
+            other => misused("background takes status or stop, not $other"),
+        }
+    } catch {
+        Trouble { message } => refused(message),
+        e => fail e,
+    }
+}
+
+priv fn background_status(json: bool) -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let status = status_of(runtime_dir()?)
+    if json {
+        put_line(std.json.encode(Standing { running: status is .Some(_), status }))?
+        return 0
+    }
+    let .Some(s) = status else {
+        put_line("The background process is not running. raven review starts it. Its last log is ${std.path.join(state_dir()?, "background.log")}.")?
+        return 0
+    }
+    let day = std.time.format_rfc3339(std.time.Timestamp { ns: s.started_ms.to_i64() * 1_000_000 })
+    let since = day[..std.num.min(16, day.len())].clone().replace("T", " ")
+    let origin = if s.published is .Some(p) { p.clone() } else { "http://127.0.0.1:${s.port}" }
+    let out = "Running since $since UTC, pid ${s.pid}, on port ${s.port}${if s.published is .Some(p) { ", published at $p" } else { "" }}.\n"
+    if s.unpublished is .Some(why) { out.push("$why\n") }
+    if s.reviews.is_empty() { out.push("No review is open.\n") }
+    for r in s.reviews {
+        out.push("\n${r.title ?? r.dir}\n  ${r.dir}${if r.base is .Some(b) { " against $b" } else { "" }}${if r.head is .Some(h) { " at $h" } else { "" }}\n  $origin${r.path}\n  ${if r.watched { "open in a browser" } else { "not open in a browser" }}, ${if r.waiting == 0 { "nobody waits" } else if r.waiting == 1 { "a command waits" } else { "${r.waiting} commands wait" }}\n")
+    }
+    put_line(out)?
+    0
+}
+
+@derive(cli.Command)
+priv struct ReplyArgs {
+    @cli.Command(positional: true, value_name: "QUESTION", help: "its id, as `raven review` printed it") question: str
+    @cli.Command(positional: true, value_name: "TEXT", help: "the answer in Markdown (default: from standard input)") text: Option<str>
+    @cli.Command(value_name: "DIR", default: ".", help: "the checkout of the review") repo: str
+    @cli.Command(value_name: "REV", help: "as for the review") base: Option<str>
+    @cli.Command(value_name: "REV", help: "as for the review") head: Option<str>
+    @cli.Command(value_name: "DIR", help: "as for the review") state: Option<str>
+    @cli.Command(value_name: "NAME", help: "who answers (default: An agent)") name: Option<str>
+}
+
+/// `raven reply`: an agent's answer to a question that `raven review` gave it.
+pub fn reply_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<ReplyArgs>("raven reply", built_version(), args)?
+    try {
+        let body = if a.text is .Some(t) { t.clone() } else {
+            let raw = std.sys.Stdio.read_all_bytes(raven.host.MAX_REQUEST_BYTES)?
+            raw.to_str() catch { std.Malformed { .. } => fail Trouble { message: "The answer is not UTF-8." } }
+        }
+        let host = raven.host.Host.new(raven.host.Options { repo: std.sys.Fs.resolve(a.repo)?, base: a.base.clone(), head: a.head.clone(), shelf: shelf_at(a.state)?, agent: true, agent_name: a.name ?? "An agent" })
+        let _ = opened_in(mut host, .None)?
+        for m in host.handle(raven.contract.Request { id: 2, command: .Reply { replies: [raven.contract.ReplyTo { question: a.question.clone(), body }] } }) {
+            if m is .Failed { message, .. } { fail Trouble { message: message.clone() } }
+        }
+        put_line("The page shows the answer to ${a.question}.")?
+        0
+    } catch {
+        Trouble { message } => refused(message),
+        e => fail e,
+    }
+}

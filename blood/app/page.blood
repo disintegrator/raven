@@ -1,0 +1,26 @@
+namespace raven
+
+/// Something the person can put right, in a sentence.
+@derive(std.Eq, std.Show)
+pub struct Trouble { pub message: str }
+
+/// The review page: one HTML file that needs nothing else. A program built without it reads the file that
+/// `RAVEN_PAGE` names, for working on the page.
+pub fn page_html() -> str needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
+    beside("RAVEN_PAGE", built_page(), "the review page")?
+}
+
+/// `SKILL.md`: how an agent drives Raven.
+pub fn skill() -> str needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
+    beside("RAVEN_SKILL", built_skill(), "the agents' skill")?
+}
+
+priv fn beside(name: str, built: str, what: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
+    if !built.is_empty() { return built.clone() }
+    let .Some(path) = std.sys.Env.var_non_empty(name) else {
+        fail Trouble { message: "This raven was built without $what. Build it with `bun blood/cli/build.ts`, or name the file in $name." }
+    }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail Trouble { message: "Could not read $what from $path." },
+    }
+}

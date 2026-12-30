@@ -2,7 +2,7 @@
 name: raven
 description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
 license: MIT
-compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or as the raven command in a shell. Explaining, focusing and follow-ups need the tools.
+compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or as the raven command in a shell. Explaining and focusing need the tools.
 ---
 
 # Driving raven
@@ -75,6 +75,8 @@ fraction is fine: `--wait 1.5`).
 - Exit code 0 means answered. Exit code 3 means nobody has answered yet (the wait ran out, or the
   command was stopped). The page stays open; running the command again waits on the same page, and
   returns at once with an answer given meanwhile.
+- The answer may be questions, each with an id. Answer each with `raven reply <id>`, giving the
+  reply as an argument or on standard input, from the same folder. Then run `raven review` again.
 
 `--json` prints the answer as one record (`decision`, `message`, `comments`, `review`). `--base
 <ref>`, `--head <ref>` and `--title <text>` say what to review and what to call it.
@@ -90,8 +92,9 @@ treat it the same.
 A comment you disagree with, or do not understand, is still theirs. Say so and ask. Do not skip it
 quietly.
 
-**Approval** reads "The reviewer approved this change with no comments." Carry on with whatever was
-waiting on the review.
+**Approval** comes with no comments (`decision` is `approved`), and names the state that was
+approved. Carry on with whatever was waiting on the review. An approval of files that have changed
+since never reaches you: the user looks again first.
 
 **No answer** is not approval. Do not go on with anything that depended on the review. Say where
 the page is, and that their answer will be picked up when they are ready.
@@ -125,9 +128,10 @@ them. This needs the tools.
    and tables show as such; raw HTML shows as text. Leave to the stops what their lines show, rather
    than a second copy of their notes.
 
-   A code block marked `mermaid` is drawn as a diagram, of any kind Mermaid has. One suits what is
-   a shape more than a story: messages passing between parts, the states a thing goes through,
-   branches a request can take, how types or tables relate. Prose and a list suit an answer that is
+   A code block marked `mermaid` is drawn as a diagram: a flowchart, or a sequence, state, class,
+   entity-relationship (`erDiagram`) or pie diagram. Other kinds cannot be drawn. One suits what is a
+   shape more than a story: messages passing between parts, the states a thing goes through, branches
+   a request can take, how types or tables relate. Prose and a list suit an answer that is
    a reason or an order of steps the stops already walk. Keep a diagram to the few boxes the
    question needs. `add_inquiry` refuses a summary with a diagram that cannot be drawn, and says
    which and why; `check_diagram` checks diagrams before that, for fewer tokens than a refused call:
@@ -165,10 +169,10 @@ for you. They can also ask about any note, theirs or yours: "Follow-ups" below.
 
 ## Follow-ups
 
-Under any note, theirs or yours, and under the summary of a line of inquiry, the user can write a
-follow-up: a question or a remark about what it says. They write as many as they like, then ask
+On lines of the change, under any note, theirs or yours, and under the summary of a line of inquiry,
+the user can write a follow-up: a question or a remark. They write as many as they like, then ask
 them all at once. Follow-ups reach you through `wait_for_review`, each with its note (or summary),
-the code the note is about, and what was asked and replied under it before. So you have what you
+the code it is about, and what was asked and replied under it before. So you have what you
 need even for a note written in another session, or one the user has since changed: a note that is
 gone is given as it read, and says so.
 
@@ -254,6 +258,8 @@ theirs stands until you call it again.
 - **"This review was open already."** That is the same page as before, with their marks. Carry on.
 - **You have lost track of a review.** `raven background` lists the reviews that are open, and
   where. `raven background stop` ends them; marks and comments are kept.
+- **An answer says that the review is on another branch.** The checkout was switched since. A review
+  belongs to its branch: call `open_review` for the one that is there now.
 - **A pull request.** raven reviews a checkout, so check the pull request out first, in a worktree
   if the user's own work should stay as it is, then review that folder. For a pull request from a
   fork, name its base with `--base`.

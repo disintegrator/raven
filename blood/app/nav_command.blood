@@ -1,0 +1,175 @@
+namespace raven
+
+/// The settings file, what is wrong in it, and what is in effect
+@derive(cli.Command, Copy)
+priv struct ConfigArgs {
+    @cli.Command(help: "print one JSON record") json: bool
+}
+
+/// Let a repository's own language servers run, or take that back
+///
+/// It covers the repository with all its worktrees: programs that its dependencies installed, and servers
+/// that run what the project says. Both are code from the checkout, so it is yours to decide, in a terminal.
+@derive(cli.Command)
+priv struct TrustArgs {
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "a folder in the checkout (default: this one)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same as DIRECTORY") repo: Option<str>
+    @cli.Command(help: "take it back") revoke: bool
+    @cli.Command(help: "list the repositories that are allowed") list: bool
+    @cli.Command(help: "with --list: print one JSON record") json: bool
+}
+
+/// The language servers a change needs, and how each stands
+@derive(cli.Command)
+priv struct ServersArgs {
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "a folder in the checkout (default: this one)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same as DIRECTORY") repo: Option<str>
+    @cli.Command(value_name: "REV", help: "compare against this (default: where the branch began)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "compare this (default: the working files)") head: Option<str>
+    @cli.Command(help: "start them, and wait until they have read the project") start: bool
+    @cli.Command(help: "print one JSON record") json: bool
+}
+
+/// Where a name is defined and used
+@derive(cli.Command)
+priv struct NavArgs {
+    @cli.Command(positional: true, value_name: "PATH:LINE", help: "a line that has the name; the path is from the top of the checkout") from: str
+    @cli.Command(positional: true, value_name: "NAME", help: "the name") name: str
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "a folder in the checkout (default: this one)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same as DIRECTORY") repo: Option<str>
+    @cli.Command(value_name: "REV", help: "compare against this (default: where the branch began)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "compare this (default: the working files)") head: Option<str>
+    @cli.Command(help: "only search the text, and start no language server") text: bool
+    @cli.Command(help: "print one JSON record") json: bool
+}
+
+@derive(std.Json)
+priv struct ConfigRecord { file: str, exists: bool, problems: Vec<str>, language_servers: bool, servers: Vec<ConfigRow>, trust: Vec<str>, port: u16, tailscale: bool }
+
+@derive(std.Json)
+priv struct ConfigRow { name: str, languages: Vec<str>, roots: Vec<str>, commands: Vec<Vec<str>> }
+
+@derive(std.Json)
+priv struct NavRecord { places: Vec<raven.contract.FoundPlace>, precise: Option<raven.contract.Precise> }
+
+/// How long `servers --start` waits.
+priv const READ_PROJECT_NS: u64 = 120_000_000_000
+
+/// `raven config`.
+pub fn config_command(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<ConfigArgs>("raven config", built_version(), args)?
+    let s = raven.engine.load_settings()
+    if a.json {
+        let servers = [ConfigRow { name: r.name.clone(), languages: r.languages.clone(), roots: r.roots.clone(), commands: r.commands.clone() } for r in s.lsp.rows]
+        put_line(std.json.encode(ConfigRecord { file: s.file.clone(), exists: s.exists, problems: s.problems.clone(), language_servers: s.lsp.enabled, servers, trust: s.lsp.trust.clone(), port: s.web.port, tailscale: s.web.tailscale }))?
+    } else { put_line(raven.engine.config_report(s))? }
+    if s.problems.is_empty() { 0 } else { 1 }
+}
+
+/// `raven trust`.
+pub fn trust_command(args: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<TrustArgs>("raven trust", built_version(), args)?
+    let dir = a.repo.clone() ?? a.directory.clone() ?? "."
+    if a.list {
+        let all = raven.engine.trusted_repositories() catch { f => return refused(f.message()) }
+        if a.json { put_line(std.json.encode(all))? }
+        else if all.is_empty() { put_line("No repository's own tools are allowed.")? }
+        else { for r in all { put_line(r.root)? } }
+        return 0
+    }
+    if a.json { return misused("--json goes with --list") }
+    // An agent's commands have no terminal. It asks its person instead.
+    if !a.revoke && !std.sys.Stdio.is_tty(0) { return refused("this lets code from the repository run, so only a person can allow it: run raven trust in a terminal, or press Allow in the review.") }
+    let root = raven.engine.trust_repository(dir, !a.revoke) catch { f => return refused(f.message()) }
+    put_line(if a.revoke { "$root may no longer run its own tools." } else { "$root may run its own tools as language servers, in all its worktrees. raven trust --revoke takes that back." })?
+    0
+}
+
+/// `raven servers`.
+pub fn servers_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<ServersArgs>("raven servers", built_version(), args)?
+    let s = raven.engine.snapshot(raven.engine.Target { dir: a.repo.clone() ?? a.directory.clone() ?? ".", base: a.base.clone(), head: a.head.clone() }) catch { f => return refused(f.message()) }
+    let now = asked_of_servers(s, .None, a.start)
+    if a.json { put_line(std.json.encode(now.servers))? } else { put_line(told_servers(now.servers))? }
+    if now.servers.servers.any({ x => x.state is .Missing | .Failed }) { 1 } else { 0 }
+}
+
+/// `raven nav`.
+pub fn nav_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<NavArgs>("raven nav", built_version(), args)?
+    let colon = a.from.rfind(":") ?? return misused("say where the name is, as path:line")
+    let line = std.num.parse_u64(a.from[colon + 1..].clone()) catch { std.Malformed { .. } | std.Overflow { .. } => return misused("say where the name is, as path:line") }
+    if line == 0 { return misused("lines count from 1") }
+    let from = raven.contract.Place { path: a.from[0..colon].clone(), side: .Head, line }
+    let s = raven.engine.snapshot(raven.engine.Target { dir: a.repo.clone() ?? a.directory.clone() ?? ".", base: a.base.clone(), head: a.head.clone() }) catch { f => return refused(f.message()) }
+    let places = raven.engine.Code.look_everywhere(s, from, a.name) catch { f => return refused(f.message()) }
+    let precise: Option<raven.contract.Precise> = if a.text { .None } else { asked_of_servers(s, .Some(Sought { from, name: a.name.clone() }), true).precise }
+    if a.json {
+        put_line(std.json.encode(NavRecord { places, precise }))?
+        return 0
+    }
+    if precise is .Some(.Found { result }) {
+        put_line(told_result(result))?
+        return 0
+    }
+    if precise is .Some(.NoServer { why }) { std.sys.Stdio.eprintln("raven: ${why.message}") }
+    let out = "By the text, not by a language server:\n"
+    for p in places { out.push("  ${if p.definition { "defined" } else { "used   " }}  ${p.place.path}:${p.place.line}  ${p.text.trim()}\n") }
+    if places.is_empty() { out = "Nothing has that name." }
+    put_line(out)?
+    if places.is_empty() { 1 } else { 0 }
+}
+
+priv struct Sought { from: raven.contract.Place, name: str }
+priv struct FromServers { servers: raven.contract.Servers, precise: Option<raven.contract.Precise> }
+
+/// Runs language servers for as long as one question takes. Without one it starts all the change needs, if
+/// `start`, and waits until they have read the project.
+priv fn asked_of_servers(s: raven.contract.Snapshot, sought: Option<Sought>, start: bool) -> FromServers needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let nav = raven.engine.Nav.open(raven.engine.NavOptions { trust_dir: raven.engine.trust_folder() })
+    nav.review(s)
+    if sought is .Some(q) { nav.look_up(1, q.from, q.name) } else if start { nav.retry() }
+    let precise: Option<raven.contract.Precise> = .None
+    let until = std.perf.now_ns() + READ_PROJECT_NS
+    while start && std.perf.now_ns() < until {
+        for e in nav.step() { if e is .Answered { precise: p, .. } { precise = .Some(p.clone()) } }
+        if precise is .Some(_) { break }
+        let under_way = nav.status().servers.any({ x => x.state is .Starting | .Loading })
+        if sought is .None && !under_way { break }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let servers = nav.status()
+    raven.engine.Nav.close(move nav)
+    FromServers { servers, precise }
+}
+
+priv fn told_servers(s: raven.contract.Servers) -> str {
+    let out = ""
+    for p in s.problems { out.push("problem in ${s.settings}: $p\n") }
+    if !s.enabled { return "${out}Language servers are turned off." }
+    if s.servers.is_empty() { return "${out}No language server is set up for the files of this change." }
+    for x in s.servers {
+        let state = match x.state { .Idle => "not started", .Starting => "starting", .Loading => "reading the project", .Ready => "ready", .Missing => "missing", .Failed => "failed" }
+        out.push("${x.name}: $state${if x.folder.is_empty() { "" } else { ", for ${x.folder}" }}\n")
+        if !x.product.is_empty() { out.push("  ${x.product}, ${x.command}\n") }
+        if !x.note.is_empty() { out.push("  ${x.note}\n") }
+    }
+    if s.tools is .NotAllowed && s.servers.any({ x => x.own is .Some(_) }) { out.push("\nTo let this repository's own tools run: raven trust\n") }
+    out
+}
+
+priv fn told_result(r: raven.contract.NavResult) -> str {
+    let out = "By ${r.server}:\n"
+    if r.hover is .Some(h) { for l in h.signature.lines() { out.push("  $l\n") } }
+    for (word, places) in [("defined    ", r.definitions.clone()), ("implemented", r.implementations.clone()), ("used       ", r.references.clone())] {
+        for p in places { out.push("  $word  ${p.place.path}:${p.place.line}  ${p.text.trim()}\n") }
+    }
+    if r.outside is .Some(o) { out.push("  defined      outside the checkout, in ${o.module}: ${o.label}:${o.line}\n") }
+    if r.truncated { out.push("  … and more\n") }
+    for g in r.gaps { out.push("  not known: $g\n") }
+    out
+}

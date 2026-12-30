@@ -1,0 +1,604 @@
+namespace raven
+
+// `raven mcp`: a Model Context Protocol server on standard input and output (docs/agents.md). It has the
+// agent's side of a review and no other: its hosts are `agent: true`, so it can neither mark, comment nor
+// approve, and is given only what the reviewer sent. The page belongs to the background process, and the
+// two meet in the review's store: nothing is lost when either goes away.
+
+@derive(cli.Command)
+priv struct McpArgs {
+    @cli.Command(value_name: "DIR", default: ".", help: "the checkout a tool means when it names none") repo: str
+    @cli.Command(value_name: "DIR", help: "keep reviews here (default: raven-blood in XDG_STATE_HOME or ~/.local/state)") state: Option<str>
+    @cli.Command(value_name: "MINUTES", help: "how long wait_for_review waits when it isn't told (default: 50 seconds)") wait: Option<str>
+    @cli.Command(help: "never answer a call with a task, also where the host takes one") no_tasks: bool
+}
+
+/// A call that waits ends before the minute after which many hosts give up on it.
+priv const DEFAULT_WAIT_S: u64 = 50
+priv const MAX_WAIT_S: u64 = 43_200
+/// How often the store is asked for an answer while somebody waits. It also keeps the page saying so.
+priv const ASK_NS: u64 = 1_000_000_000
+/// How often a call that waits says that it still does.
+priv const PROGRESS_NS: u64 = 15_000_000_000
+priv const POLL_NS: u64 = 200_000_000
+/// How often a host is asked to ask how a task stands.
+priv const TASK_POLL_MS: u64 = 1000
+/// Finished waits that are remembered, for a host that asks again.
+priv const MAX_TASKS: u64 = 64
+priv const READ_CHUNK: u64 = 65_536
+priv const LINK_REQUEST: str = "review_link"
+/// How an agent is called where its work is shown.
+priv const AGENT_NAME: str = "An agent"
+
+/// A review this server was asked about.
+priv struct McpReview {
+    id: str
+    agent: raven.host.Agent
+    title: str
+    link: str = ""
+    /// The reviewer has the link: a browser opened it, or the host was asked to show it.
+    shown: bool = false
+}
+
+/// Whoever waits for the reviewer: a call that is still open, or a task the host asks about.
+priv struct McpWait {
+    review: str
+    call: Option<mcp.CallId>
+    task: Option<str>
+    /// What the tool that turned into this wait did, and its fields, said again when it ends.
+    done: str = ""
+    fields: str = ""
+    since: u64
+    until: Option<u64>
+    /// When progress was last said.
+    said: u64
+    /// Of the task: when it began and last changed, and how it ended.
+    created: str = ""
+    updated: str = ""
+    result: Option<str> = .None
+    cancelled: bool = false
+}
+
+priv struct McpServer {
+    repo: str
+    state: Option<str>
+    shelf: raven.host.Shelf
+    wait_s: u64
+    tasks: bool
+    reviews: Vec<McpReview> = []
+    waits: Vec<McpWait> = []
+    asked: u64 = 0
+}
+
+pub fn agent_mcp(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.sys.Net, std.sys.Unix } {
+    let given = cli.parse_versioned<McpArgs>("raven mcp", built_version(), args) catch { u => return cli.report(u) }
+    let wait_s = DEFAULT_WAIT_S
+    if given.wait is .Some(text) {
+        let minutes = std.num.parse_f64(text) catch { std.Malformed { .. } => return misused("--wait takes minutes, such as 1.5") }
+        if !(minutes > 0.0 && minutes * 60.0 <= MAX_WAIT_S.to_f64()) { return misused("--wait takes minutes, up to 720") }
+        wait_s = std.num.max((minutes * 60.0).ceil().to_u64(), 1)
+    }
+    try {
+        let state: Option<str> = if given.state is .Some(dir) { .Some(std.sys.Fs.resolve(dir)?) } else { .None }
+        let shelf = if state is .Some(dir) { raven.host.Shelf { dir: dir.clone() } } else { raven.host.Shelf.at_home()? }
+        let server = McpServer { repo: std.sys.Fs.resolve(given.repo)?, state, shelf, wait_s, tasks: !given.no_tasks }
+        server.run()?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("raven mcp: $path: ${kind.message()}"); 1 },
+        raven.host.Refused { message, .. } => { std.sys.Stdio.eprintln("raven mcp: $message"); 1 },
+        Trouble { message } => { std.sys.Stdio.eprintln("raven mcp: $message"); 1 },
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln("raven mcp: $message"); 1 },
+        mcp.skills.Error { message, .. } => { std.sys.Stdio.eprintln("raven mcp: $message"); 1 },
+        mcp.tasks.Error { message, .. } => { std.sys.Stdio.eprintln("raven mcp: $message"); 1 },
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("raven mcp: its own tools are not JSON"); 1 },
+    }
+}
+
+/// Reads, answers and waits, until the host goes away. A host that stops reading is one that went.
+priv fn McpServer.run(mut s: McpServer)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.sys.Net, std.sys.Unix }
+    fails { std.sys.IoError, Trouble, mcp.Error, mcp.skills.Error, mcp.tasks.Error, std.json.Bad } {
+    let skill_text = skill()?
+    let skills = mcp.skills.Registry.new()?
+    skills.insert(skill_entry(skill_text)?)?
+    let config = mcp.Session.Config.new("raven", built_version())
+    config.instructions = .Some(instructions(s.tasks))
+    config.unhandled_requests = .Forward
+    let extensions = skills.extensions()?
+    config.extensions = .Some(if s.tasks { mcp.tasks.server_capability(.Some(extensions))? } else { extensions })
+    let resource = mcp.Resource { uri: SKILL_URI, name: "raven", title: .Some("Driving raven"), description: .Some("How to ask for a review, act on the answer, explain a change and share a review."), mime_type: .Some("text/markdown"), size: .Some(skill_text.len()) }
+    let session = mcp.Session.new(move config, mcp.Catalog.new(tools: tools(s.tasks)?, resources: .Static([resource]))?)?
+    let framer = mcp.LineFramer.new(session.max_message_bytes())?
+
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    let polls = (try std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))) is .Ok(_)
+    let ready: Vec<std.sys.PollEvent> = []
+    let buf = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    while true {
+        if !flush(mut session)? { return }
+        if !s.step(mut session)? { return }
+        // Nobody waits: nothing happens until the host says something.
+        let nap: Option<u64> = if s.busy() { .Some(POLL_NS) } else { .None }
+        if polls && std.sys.Poll.wait(mut poller, mut ready, nap)? == 0 { continue }
+        buf.clear()
+        let ended = std.sys.Stdio.read_in_max(mut buf, READ_CHUNK)? == 0
+        let at: u64 = 0
+        while at < buf.len() {
+            match framer.feed(buf.view_range(at, buf.len()), mut line) {
+                .Line { consumed } => {
+                    at += consumed
+                    if session.feed(line.view_of()) is .Some(event) { s.hear(mut session, skills, skill_text, event)? }
+                    if !flush(mut session)? { return }
+                },
+                .TooLong { consumed } => { at += consumed; session.reject_oversized() },
+                .NeedMore => break,
+            }
+        }
+        if ended {
+            if framer.finish_into(mut line) is .Line {
+                if session.feed(line.view_of()) is .Some(event) { s.hear(mut session, skills, skill_text, event)? }
+            }
+            let _ = flush(mut session)?
+            return
+        }
+    }
+}
+
+/// `false` when nobody reads any more.
+priv fn flush(mut session: mcp.Session) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for frame in session.take_outbound() {
+        let out = std.bytes.Bytes.with_capacity(frame.bytes.len() + 1)
+        out.push_bytes(frame.bytes.view_of())
+        out.push_byte('\n')
+        std.sys.Stdio.write_out_no_sigpipe(out) catch { e => if e.kind is .BrokenPipe { return false } else { fail e } }
+    }
+    true
+}
+
+priv fn McpServer.hear(mut s: McpServer, mut session: mcp.Session, skills: mcp.skills.Registry, skill_text: str, event: mcp.Event)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll, std.sys.Process, std.sys.Net, std.sys.Unix }
+    fails { mcp.Error, mcp.skills.Error, mcp.tasks.Error, std.sys.IoError } {
+    match event {
+        .CallTool { call } => s.call(mut session, call)?,
+        .ReadResource { request } => {
+            let _ = if request.uri == SKILL_URI {
+                session.reply_resource_contents(request.id, [.Text { uri: SKILL_URI, mime_type: .Some("text/markdown"), text: skill_text.clone() }])?
+            } else {
+                session.reply_error(request.id, mcp.resource_not_found(request.uri))
+            }
+        },
+        // The host gave up on a call: nobody waits for it, and an answer given later is kept.
+        .Cancelled { call, .. } => if call is .Some(id) { s.waits.retain { w => !(w.call is .Some(c) && c == id) } },
+        .Request { request } => {
+            if mcp.skills.handle_request(mut session, skills, request)? { return }
+            if s.tasks {
+                match try mcp.tasks.parse_request(request) {
+                    .Ok(.Some(asked)) => { s.about_task(mut session, asked)?; return },
+                    .Ok(.None) => (),
+                    .Err(why) => { let _ = session.reply_error(request.id, why); return },
+                }
+            }
+            let _ = session.reply_error(request.id, jsonrpc.RpcError.method_not_found())
+        },
+        _ => (),
+    }
+}
+
+/// Answers a tool's call, now or by leaving somebody to wait.
+priv fn McpServer.call(mut s: McpServer, mut session: mcp.Session, call: mcp.Tool.Call)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.Process, std.sys.Net, std.sys.Unix }
+    fails { mcp.Error, mcp.tasks.Error } {
+    let as_task = s.tasks && mcp.tasks.client_supports(call.meta.client_capabilities)
+    let told: Option<mcp.Tool.Result> = try {
+        if s.carry_out(mut session, call, as_task)? is .Some(t) { .Some(result_of(t)?) } else { .None }
+    } catch {
+        raven.host.Refused { message, .. } => .Some(mcp.Tool.Result.error(message.clone())),
+        Trouble { message } => .Some(mcp.Tool.Result.error(message.clone())),
+        std.json.Bad { field, expected, found, .. } => .Some(mcp.Tool.Result.error("Those are not the arguments of ${call.name}: ${if found is .Missing { "there is no \"${field ?? ""}\"" } else { "\"${field ?? "they"}\" should be $expected" }}.")),
+        mcp.Error { kind, message } => fail mcp.Error { kind, message },
+        mcp.tasks.Error { kind, message } => fail mcp.tasks.Error { kind, message },
+    }
+    if move told is .Some(result) { let _ = session.reply_tool(call.id, move result) }
+}
+
+/// `.None` when the call is answered by other means: by a task, by asking the host first, or later.
+priv fn McpServer.carry_out(mut s: McpServer, mut session: mcp.Session, call: mcp.Tool.Call, as_task: bool) -> Option<Told>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.Process, std.sys.Net, std.sys.Unix }
+    fails { raven.host.Refused, Trouble, std.json.Bad, mcp.tasks.Error } {
+    match call.name {
+        "open_review" => .Some(s.open_review(call.decode<OpenIn>()?)?),
+        "check_diagram" => .Some(check_diagrams(call.decode<CheckIn>()?.diagrams)?),
+        "describe_review" => {
+            let i = s.review(call.decode<ReviewIn>()?.review_id)?
+            let held = s.reviews[i].agent.describe()?
+            .Some(describe_words(s.reviews[i].title, s.reviews[i].link, held))
+        },
+        "focus_review" => {
+            let given = call.decode<FocusIn>()?
+            let i = s.review(given.review_id)?
+            let folds: Vec<raven.contract.FoldAsk> = []
+            for f in given.folds {
+                let side: raven.contract.SideName = if f.side is .Some(.Old) { .Base } else { .Head }
+                folds.push(raven.contract.FoldAsk { path: f.path.clone(), side, lines: raven.contract.Lines { start: f.line, end: f.end_line ?? f.line }, why: f.why.clone() })
+            }
+            let kept = s.reviews[i].agent.fold(folds)?
+            .Some(fold_words(s.reviews[i].title, s.reviews[i].link, kept))
+        },
+        "configure_review" => {
+            let given = call.decode<ConfigureIn>()?
+            let i = s.review(given.review_id)?
+            s.reviews[i].agent.show_as(given.view)?
+            let word = view_word(given.view)
+            let message = "The review of \"${s.reviews[i].title}\" now shows the $word view, on every page open on it. The user can choose another there, and theirs stands until you ask again."
+            .Some(Told { text: message.clone(), record: std.json.encode(ConfigureOut { view: given.view, link: s.reviews[i].link.clone(), message }) })
+        },
+        "remove_inquiry" | "order_inquiries" => {
+            let given = call.decode<InquiriesIn>()?
+            let i = s.review(given.review_id)?
+            let removes = call.name == "remove_inquiry"
+            let left = if removes { s.reviews[i].agent.remove(given.inquiry_ids)? } else { s.reviews[i].agent.order(given.inquiry_ids)? }
+            .Some(inquiries_words(s.reviews[i].title, s.reviews[i].link, left, removes, given.inquiry_ids.len()))
+        },
+        "add_inquiry" => {
+            let given = call.decode<InquiryIn>()?
+            let i = s.review(given.review_id)?
+            let waits = as_task && !s.waited(given.review_id)
+            // The call turns into the wait, and the host shows the link before one.
+            if waits && s.show_link(mut session, call, i) { return .None }
+            let stops: Vec<raven.host.AgentStop> = []
+            for p in given.stops { stops.push(raven.host.AgentStop { path: p.path.clone(), line: p.line, end_line: p.end_line, body: p.note.clone() }) }
+            let q = s.reviews[i].agent.explain(given.title, given.summary, given.numbered ?? false, stops)?
+            let link = s.reviews[i].link.clone()
+            let written = "\"${q.title}\" is in the review of \"${s.reviews[i].title}\" as a line of inquiry with ${counted(q.stops.len(), "stop")}."
+            let out = InquiryOut { inquiry_id: q.id.clone(), title: q.title.clone(), stops: q.stops.len(), link: link.clone(), message: "" }
+            if waits {
+                s.start_task(mut session, call, given.review_id, .None, written, std.json.encode(out))?
+                return .None
+            }
+            let after = if as_task { "It explains and asks nothing of them. $WAIT_RUNS" } else { "It explains and asks nothing of them: there is no answer to wait for. They may ask follow-ups under its notes, though: when they say they have, call wait_for_review, which brings them." }
+            out.message = "$written Tell the user it is there to walk, under \"Lines of inquiry\" in the outline of the review's page${if link.is_empty() { "" } else { ": $link" }}. $after"
+            .Some(Told { text: out.message.clone(), record: std.json.encode(out) })
+        },
+        "reply_to_followups" => {
+            let given = call.decode<RepliesIn>()?
+            let i = s.review(given.review_id)?
+            let replies: Vec<raven.contract.ReplyTo> = []
+            for r in given.replies { replies.push(raven.contract.ReplyTo { question: r.followup_id.clone(), body: r.reply.clone() }) }
+            s.reviews[i].agent.reply(replies)?
+            let n = replies.len()
+            let written = "${if n == 1 { "Your reply is under its follow-up" } else { "Your $n replies are under their follow-ups" }} in the review of \"${s.reviews[i].title}\": pages open on it show ${if n == 1 { "it" } else { "them" }} within seconds."
+            let link = s.reviews[i].link.clone()
+            // Asked while the agent worked, they are its own now. Anything else waits for the next wait.
+            let more: Option<raven.contract.Delivery> = .None
+            if s.reviews[i].agent.take()? is .Some(d) && d.decision is .Ask { more = .Some(d) }
+            let running = s.waited(given.review_id)
+            if more is .None && as_task && !running {
+                s.start_task(mut session, call, given.review_id, .None, written, std.json.encode(ReplyOut { replied: n, followups: [], link: link.clone(), message: "", next: "Do what the user asked, as the result says." }))?
+                return .None
+            }
+            let next = if more is .Some(_) { if as_task { AFTER_TASK } else { AFTER_CALL } } else if as_task { WAIT_RUNS } else { "Call wait_for_review again: more follow-ups, and the review's answer, come that way." }
+            let asked: Vec<raven.host.Followup> = []
+            let text = written.clone()
+            if more is .Some(d) {
+                asked = s.reviews[i].agent.followups(d.questions)?
+                text = "$written\n\nThe user asked more meanwhile, yours now:\n\n${d.text.trim()}"
+                s.reviews[i].agent.took(d.ticket)?
+            }
+            text = "$text\n\n$next"
+            .Some(Told { text: text.clone(), record: std.json.encode(ReplyOut { replied: n, followups: asked, link, message: text, next: next.clone() }) })
+        },
+        "wait_for_review" => {
+            let given = call.decode<WaitIn>()?
+            if (given.timeout_seconds ?? 0) > MAX_WAIT_S { fail trouble("timeout_seconds is at most $MAX_WAIT_S.") }
+            let i = s.review(given.review_id)?
+            if as_task && s.waited(given.review_id) { return .Some(nothing_yet(WAIT_RUNS, s.reviews[i].link)) }
+            if s.show_link(mut session, call, i) { return .None }
+            if as_task {
+                s.start_task(mut session, call, given.review_id, given.timeout_seconds, "", "")?
+                return .None
+            }
+            let now = std.sys.Clock.now()
+            s.waits.push(McpWait { review: given.review_id.clone(), call: .Some(call.id), task: .None, since: now, until: .Some(now + (given.timeout_seconds ?? s.wait_s) * 1_000_000_000), said: now })
+            // Whatever is there already is given at once.
+            s.asked = 0
+            .None
+        },
+        _ => fail trouble("There is no tool ${call.name}."),
+    }
+}
+
+priv fn trouble(message: str) -> Trouble { Trouble { message: message.clone() } }
+
+/// Where a review is kept in this server. One it does not know, it finds by what the reviewer last opened.
+priv fn McpServer.review(mut s: McpServer, id: str) -> u64 needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { raven.host.Refused, Trouble } {
+    if s.reviews.find_index({ r => r.id == id }) is .Some(i) { return i }
+    let .Some(target) = s.shelf.target(id) else { fail trouble("There is no review \"$id\". Call open_review: it gives the review_id. The user's marks and comments are kept.") }
+    let agent = s.agent_for(target.dir, target.base, target.head)
+    let (change, _) = agent.open()?
+    if change.review_id != id { fail trouble("The checkout of that review is on another branch now. Call open_review for what is there.") }
+    s.reviews.push(McpReview { id: id.clone(), agent, title: raven.host.title_of(change) })
+    s.reviews.len() - 1
+}
+
+priv fn McpServer.agent_for(s: McpServer, dir: str, base: Option<str>, head: Option<str>, base_why: str = "") -> raven.host.Agent {
+    raven.host.Agent { host: raven.host.Host.new(raven.host.Options { repo: dir.clone(), base: base.clone(), base_why: base_why.clone(), head: head.clone(), shelf: raven.host.Shelf { dir: s.shelf.dir.clone() }, agent: true, agent_name: AGENT_NAME }) }
+}
+
+priv fn McpServer.open_review(mut s: McpServer, given: OpenIn) -> Told
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Poll, std.sys.Process, std.sys.Net, std.sys.Unix } fails { raven.host.Refused, Trouble } {
+    let dir = std.path.join(s.repo, given.directory ?? ".")
+    let agent = s.agent_for(dir, given.base, given.head)
+    // Said before any page is opened: a folder with no repository has none.
+    let _ = agent.open()?
+    let page = open_page(OpenPage { repo: dir.clone(), base: given.base.clone(), head: given.head.clone(), state: s.state.clone(), title: given.title.clone() })?
+    // What the page is against, which the branch's pull request may have said.
+    agent = s.agent_for(dir, page.base, given.head, page.base_why)
+    let (change, _) = agent.open()?
+    let id = change.review_id.clone()
+    let link = page.best()
+    let title = if page.title is .Some(t) { t.clone() } else { raven.host.title_of(change) }
+    let shown = page.browser_opened
+    if s.reviews.find_index({ r => r.id == id }) is .Some(i) {
+        shown = shown || s.reviews[i].shown
+        s.reviews.retain { r => r.id != id }
+    }
+    s.reviews.push(McpReview { id: id.clone(), agent, title: title.clone(), link: link.clone(), shown })
+    let notes = page.notes.clone()
+    if change.base_note is .Some(note) { notes.push(note.clone()) }
+    let base = raven.host.base_words(change)
+    let next = "Write this link in your reply to the user now, on a line of its own, and say the review is waiting for them there: they see your reply, not this result. Only then call wait_for_review with review_id \"$id\". Do not open the link or answer the review yourself."
+    let lines: Vec<str> = [
+        "The review of \"$title\" is open: ${counted(change.totals.files, "file")}, +${change.totals.additions} -${change.totals.deletions} against $base.${if page.existing { " It was open already: this is the same page as before." } else { "" }}",
+        "Give the user this link, and tell them the review is waiting for them there${if page.browser_opened { " (it is also opening in a browser on this machine)" } else { "" }}:",
+        link.clone(),
+        if page.tailnet is .Some(_) { "It is an address on their tailnet." } else { "It is an address on the machine raven runs on." },
+    ]
+    for n in notes { lines.push(n.clone()) }
+    lines.push("Do not open the link or answer the review yourself. Then call wait_for_review with review_id \"$id\" to wait for their answer.")
+    Told {
+        text: std.text.join(lines, "\n"),
+        record: std.json.encode(OpenOut {
+            review_id: id, link, local_url: page.url.clone(), tailnet_url: page.tailnet.clone(), title, base, head: raven.host.head_words(change),
+            files: change.totals.files, additions: change.totals.additions, deletions: change.totals.deletions,
+            already_open: page.existing, browser_opened: page.browser_opened, notes, next,
+        }),
+    }
+}
+
+/// Asks a host that can show the person a link to show this review's, once. The host then calls again.
+priv fn McpServer.show_link(mut s: McpServer, mut session: mcp.Session, call: mcp.Tool.Call, i: u64) -> bool {
+    if s.reviews[i].shown || s.reviews[i].link.is_empty() || call.input is .Some(_) { return false }
+    if !mcp.elicitation_support(call.meta.client_capabilities).url { return false }
+    s.reviews[i].shown = true
+    let ask: mcp.InputRequest = .ElicitUrl { url: s.reviews[i].link.clone(), message: "Your review of \"${s.reviews[i].title}\" is waiting for you at this page. Your comments, or your approval, go back to the agent." }
+    // A link such a host can't show leaves the agent to hand it over, as it was told to.
+    match try session.reply_input_required(call.id, mcp.InputRequired { input_requests: [(LINK_REQUEST, ask)] }) { .Ok(_) => true, .Err(_) => false }
+}
+
+priv fn McpServer.waited(s: McpServer, review: str) -> bool {
+    for w in s.waits { if w.review == review && w.task is .Some(_) && w.running() { return true } }
+    false
+}
+
+priv fn McpWait.running(w: McpWait) -> bool { w.result is .None && !w.cancelled }
+
+priv fn McpServer.busy(s: McpServer) -> bool {
+    for w in s.waits { if w.running() { return true } }
+    false
+}
+
+/// Asks for the reviewer's answers on behalf of all who wait. `false` when the host has gone.
+priv fn McpServer.step(mut s: McpServer, mut session: mcp.Session) -> bool
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError, mcp.Error } {
+    if !s.busy() { return true }
+    let now = std.sys.Clock.now()
+    if s.asked > 0 && now - s.asked < ASK_NS { return true }
+    s.asked = now
+    for i in 0..s.waits.len() {
+        if !s.waits[i].running() { continue }
+        let ended: Option<mcp.Tool.Result> = .None
+        let ticket = ""
+        // An answer for a task stays the reviewer's until the host comes for it (about_task). Asking all the
+        // same is what tells the page that somebody waits.
+        match try s.ask_for(s.waits[i].review) {
+            .Ok(.Some((told, t))) => if s.waits[i].call is .Some(_) { ended = .Some(result_of(told)?); ticket = t },
+            .Ok(.None) => (),
+            .Err(why) => ended = .Some(mcp.Tool.Result.error(why.message.clone())),
+        }
+        if ended is .None && s.waits[i].until is .Some(until) && now >= until {
+            let told = s.unanswered(s.waits[i].review)
+            ended = .Some(result_of(told)?)
+        }
+        if s.waits[i].call is .Some(call) {
+            if move ended is .Some(result) {
+                s.waits[i].cancelled = true
+                let queued = session.reply_tool(call, move result) is .Queued
+                if !flush(mut session)? { return false }
+                // Only what a host has counts as sent.
+                if queued && !ticket.is_empty() { s.took(s.waits[i].review, ticket) }
+            } else if now - s.waits[i].said >= PROGRESS_NS {
+                s.waits[i].said = now
+                let waited = ((now - s.waits[i].since) / 1_000_000_000).to_f64()
+                let total: Option<f64> = if s.waits[i].until is .Some(until) { .Some(((until - s.waits[i].since) / 1_000_000_000).to_f64()) } else { .None }
+                let _ = session.notify_progress(call, mcp.Progress { progress: waited, total, message: .Some("Waiting for the review to be answered") })
+            }
+        } else if move ended is .Some(result) {
+            s.waits[i].end(move result)?
+        }
+    }
+    s.waits.retain { w => w.task is .Some(_) || w.running() }
+    true
+}
+
+priv fn result_of(t: Told) -> mcp.Tool.Result fails { mcp.Error } {
+    mcp.Tool.Result { content: [.Text(t.text.clone())], structured: .Some(mcp.JsonValue.parse(t.record)?) }
+}
+
+/// The next answer the reviewer sent, in words, with its ticket.
+priv fn McpServer.ask_for(mut s: McpServer, review: str) -> Option<(Told, str)> needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let i = s.review(review) catch {
+        raven.host.Refused { message, .. } => fail trouble(message),
+        Trouble { message } => fail trouble(message),
+    }
+    try {
+        let .Some(d) = s.reviews[i].agent.take()? else { return .None }
+        let asked = s.reviews[i].agent.followups(d.questions)?
+        .Some((answer_words(d, asked, s.reviews[i].link, s.tasks && s.waited(review)), d.ticket.clone()))
+    } catch {
+        // Another process holds the review, or the disk is full. That may pass, and the wait goes on.
+        raven.host.Refused { code: .Failed, .. } => .None,
+        raven.host.Refused { message, .. } => fail trouble(message),
+    }
+}
+
+/// The host has it. If the reviewer took it back in that instant, there is nothing left to mark.
+priv fn McpServer.took(mut s: McpServer, review: str, ticket: str) needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.reviews.find_index({ r => r.id == review }) is .Some(i) { s.reviews[i].agent.took(ticket) catch { raven.host.Refused { .. } => return } }
+}
+
+priv fn McpServer.unanswered(s: McpServer, review: str) -> Told {
+    let of = ""
+    let link = ""
+    for r in s.reviews { if r.id == review { of = " of \"${r.title}\""; link = r.link.clone() } }
+    nothing_yet("Nobody has answered the review$of yet. Call wait_for_review again to keep waiting: an answer given meanwhile is kept.${if link.is_empty() { "" } else { " The page is at $link. If the user says it no longer opens, call open_review again for a new link: their marks and comments are kept." }}", link)
+}
+
+// Tasks: a wait the host asks about, while the agent does something else.
+
+priv fn stamp() -> str needs { std.sys.Clock } { std.time.format_rfc3339(std.sys.Clock.wall()) }
+
+/// Answers a call with a task, whose id begins with the review's: a server that was started again finds the
+/// wait by it.
+priv fn McpServer.start_task(mut s: McpServer, mut session: mcp.Session, call: mcp.Tool.Call, review: str, seconds: Option<u64>, done: str, fields: str)
+    needs { std.sys.Clock, std.sys.Random } fails { Trouble, mcp.tasks.Error } {
+    let bytes = std.sys.Random.bytes(12) catch { std.os.Errno { .. } => fail trouble("The system gave no random number.") }
+    let now = std.sys.Clock.now()
+    let at = stamp()
+    let id = "$review.${std.enc.hex_str(bytes)}"
+    let until: Option<u64> = if seconds is .Some(n) { .Some(now + n * 1_000_000_000) } else { .None }
+    s.keep_task(McpWait { review: review.clone(), call: .None, task: .Some(id.clone()), done: done.clone(), fields: fields.clone(), since: now, until, said: now, created: at.clone(), updated: at.clone() })
+    let (body, kind) = mcp.tasks.encode_task_created(mcp.tasks.Task { task_id: id, status: .Working, status_message: .Some(s.waiting_words(review)), created_at: at.clone(), last_updated_at: at, poll_interval_ms: .Some(TASK_POLL_MS) })?
+    let _ = session.reply_raw(call.id, move body, kind)
+    s.asked = 0
+}
+
+priv fn McpServer.keep_task(mut s: McpServer, move w: McpWait) {
+    while s.waits.len() >= MAX_TASKS {
+        let .Some(oldest) = s.waits.find_index({ x => x.task is .Some(_) && !x.running() }) else { break }
+        let _ = s.waits.remove(oldest) catch { std.NotFound { .. } => break }
+    }
+    s.waits.push(w)
+}
+
+priv fn McpServer.waiting_words(s: McpServer, review: str) -> str {
+    for r in s.reviews { if r.id == review { return "Waiting for the review of \"${r.title}\" to be answered${if r.link.is_empty() { "" } else { " at ${r.link}" }}" } }
+    "Waiting for the review to be answered"
+}
+
+/// How the wait ended, as the result of the call that began it.
+priv fn McpWait.end(mut w: McpWait, move result: mcp.Tool.Result) needs { std.sys.Clock } fails { mcp.Error } {
+    let shaped = result
+    if !w.done.is_empty() && shaped.status is .Ok && shaped.structured is .Some(record) {
+        let answer = std.json.decode<AnswerOut>(record.as_str()) catch { std.json.Bad { .. } => AnswerOut { decision: .None, message: "", comments: [] } }
+        let message = "${w.done}\n\nWhat the user did after that:\n\n${answer.message}"
+        shaped = mcp.Tool.Result { content: [.Text(message.clone())], structured: .Some(mcp.JsonValue.parse(merged(w.fields, record.as_str(), message))?) }
+    }
+    let content = if shaped.content[0] is .Text(text) { text.clone() } else { "" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":")
+    std.json.push_str(mut out, content)
+    out.push_str("}]")
+    if shaped.structured is .Some(v) { out.push_str(",\"structuredContent\":${v.as_str()}") }
+    if shaped.status is .Error { out.push_str(",\"isError\":true") }
+    out.push_byte('}')
+    w.result = .Some(out.into_str_lossy())
+    w.updated = stamp()
+}
+
+/// The fields of both objects, of the second where both have one, and `message` as given.
+priv fn merged(first: str, second: str, message: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"message\":")
+    std.json.push_str(mut out, message)
+    let a = std.json.Doc.parse(first) catch { std.json.Bad { .. } => std.json.Doc.new() }
+    let b = std.json.Doc.parse(second) catch { std.json.Bad { .. } => std.json.Doc.new() }
+    let skip = Set.new<str>()
+    skip.insert("message")
+    for doc in [b, a] {
+        if doc.is_empty() { continue }
+        let root = doc.root()
+        let it = root.fields()
+        while it.next(root) is .Some(f) {
+            let key = f.key_str()
+            if !skip.insert(key.clone()) { continue }
+            out.push_byte(',')
+            std.json.push_str(mut out, key)
+            out.push_byte(':')
+            f.value.encode_into(mut out)
+        }
+    }
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// What a host asks about a task. An answer that came is handed over here, and only then counts as sent.
+priv fn McpServer.about_task(mut s: McpServer, mut session: mcp.Session, asked: mcp.tasks.ServerRequest)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { mcp.Error, mcp.tasks.Error, std.sys.IoError } {
+    let (id, name): (mcp.CallId, str) = match asked { .Get { id, task_id } => (id, task_id.clone()), .Cancel { id, task_id } => (id, task_id.clone()), .Update { id, params } => (id, params.task_id.clone()) }
+    let at = s.find_task(name, asked is .Get { .. })
+    let .Some(i) = at else { let _ = session.reply_error(id, mcp.tasks.task_not_found_error()); return }
+    match asked {
+        // A wait asks its host for nothing.
+        .Update { .. } => { let _ = mcp.tasks.reply_ack(mut session, id)? },
+        .Cancel { .. } => {
+            if s.waits[i].running() { s.waits[i].cancelled = true; s.waits[i].updated = stamp() }
+            let _ = mcp.tasks.reply_ack(mut session, id)?
+        },
+        .Get { .. } => {
+            let review = s.waits[i].review.clone()
+            let ticket = ""
+            if s.waits[i].running() {
+                match try s.ask_for(review) {
+                    .Ok(.Some((told, t))) => { s.waits[i].end(result_of(told)?)?; ticket = t },
+                    .Ok(.None) => (),
+                    .Err(why) => s.waits[i].end(mcp.Tool.Result.error(why.message.clone()))?,
+                }
+            }
+            let queued = mcp.tasks.reply_task(mut session, id, s.task_state(i)?)? is .Queued
+            if ticket.is_empty() { return }
+            if flush(mut session)? && queued { s.took(review, ticket) }
+        },
+    }
+}
+
+priv fn McpServer.task_state(s: McpServer, i: u64) -> mcp.tasks.DetailedTask fails { mcp.Error } {
+    let w = s.waits[i]
+    let name = if w.task is .Some(t) { t.clone() } else { "" }
+    let (state, words): (mcp.tasks.Task.State, str) = if w.cancelled {
+        (.Cancelled, "Stopped waiting. The review stays open, and an answer given there is kept for the next call.")
+    } else if w.result is .Some(r) {
+        (.Completed { result: mcp.JsonObject.parse(r)? }, "The wait is over.")
+    } else {
+        (.Working, s.waiting_words(w.review))
+    }
+    mcp.tasks.DetailedTask { task_id: name, state, status_message: .Some(words), created_at: w.created.clone(), last_updated_at: w.updated.clone(), poll_interval_ms: .Some(TASK_POLL_MS) }
+}
+
+/// A task by its id. With `revive`, one that another server process began is taken up again, when its review
+/// can still be found.
+priv fn McpServer.find_task(mut s: McpServer, id: str, revive: bool) -> Option<u64> needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.waits.find_index({ w => w.task is .Some(t) && t == id }) is .Some(i) { return .Some(i) }
+    if !revive { return .None }
+    let dot = id.find(".") ?? 0
+    if dot == 0 || id.len() != dot + 25 { return .None }
+    let review: str = id[..dot].clone()
+    let _ = s.review(review) catch { raven.host.Refused { .. } | Trouble { .. } => return .None }
+    let now = std.sys.Clock.now()
+    let at = stamp()
+    s.keep_task(McpWait { review, call: .None, task: .Some(id.clone()), since: now, until: .None, said: now, created: at.clone(), updated: at })
+    .Some(s.waits.len() - 1)
+}

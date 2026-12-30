@@ -1,0 +1,796 @@
+namespace raven
+
+// The background process: it serves the pages of reviews to browsers on this machine, between commands.
+//
+// One loop and no threads. Each review has a process of its own (`review_process.blood`), so a slow Git or
+// a fault in one harms no other, and its language servers stay loaded when the page is loaded again. What
+// is here only carries lines between the two: a page's WebSocket and a review's socket.
+
+@derive(std.Eq, Copy)
+priv enum Role {
+    /// Accepted, and hasn't asked for anything yet.
+    Browser
+    /// A page of that review.
+    Page { review: u64 }
+    Command
+    /// A command that waits on that review.
+    Waiter { review: u64 }
+    /// The process of that review.
+    Review { review: u64 }
+}
+
+/// One connection. Its descriptor is at the same place in `PageServer.fds`.
+priv struct Conn {
+    open: bool = false
+    /// Goes up when the place is used again, so that a late event isn't taken for the new one's.
+    turn: u64 = 0
+    role: Role = .Browser
+    rx: std.bytes.Bytes
+    /// How far `rx` was looked through for the end of a line.
+    looked: u64 = 0
+    tx: std.bytes.Bytes
+    sent: u64 = 0
+    /// Goes once `tx` is out.
+    leaving: bool = false
+    /// Goes then in any case. 0 for never.
+    until: u64 = 0
+    /// What the poller has: 1 to read, 2 to write.
+    armed: u8 = 0
+    /// Pieces of a message that a page sends in more than one frame.
+    pieces: std.bytes.Bytes
+    in_pieces: bool = false
+    heard: u64 = 0
+}
+
+/// A review that is served.
+priv struct Served {
+    gone: bool = false
+    /// Names the page: whoever has the link has the review.
+    key: str
+    dir: str
+    base: Option<str>
+    head: Option<str>
+    state: Option<str>
+    title: Option<str>
+    suggested: Option<str>
+    suggested_why: str
+    page: Option<u64> = .None
+    process: Option<u64> = .None
+    /// What its process has to show to be it, while it hasn't.
+    secret: str = ""
+    starting_until: u64 = 0
+    /// For the process, until it is there.
+    held: std.bytes.Bytes
+    /// Pages that came since; what the process says until it has seen the last is for one that is gone.
+    turns: u64 = 0
+    used: u64
+}
+
+priv struct ServerOptions {
+    /// The folder of the socket.
+    dir: str
+    /// The usual port, and whether another will do.
+    port: u16
+    or_any: bool
+    /// With nobody at it for this long, it ends. 0 for never.
+    idle_ns: u64
+    /// Whoever started it holds its standard input, and it ends with them.
+    owned: bool
+}
+
+priv linear struct PageServer {
+    options: ServerOptions
+    poller: std.sys.Poller
+    fds: Vec<Option<std.os.Fd>>
+    conns: Vec<Conn>
+    reviews: Vec<Served>
+    /// The process of the review at the same place.
+    children: Vec<Option<std.sys.IoChild>>
+    port: u16
+    moved: bool
+    html: str
+    code: str
+    started_ms: u64
+    active: u64
+    tailnet: Tailnet
+    ending: bool
+}
+
+priv const TOKEN_WEB: u64 = 1
+priv const TOKEN_CONTROL: u64 = 2
+priv const TOKEN_SIGNAL: u64 = 3
+priv const TOKEN_OWNER: u64 = 4
+/// Those of connections are this and more: the place in the low 32 bits, the turn above.
+priv const TOKEN_FIRST: u64 = 16
+
+priv const SECOND: u64 = 1_000_000_000
+priv const READ_BYTES: u64 = 262_144
+/// A request, by the host's own rule.
+priv const MAX_PAGE_LINE: u64 = 1_048_576
+/// What a review may say in one line: a shared file is the largest.
+priv const MAX_REVIEW_LINE: u64 = 134_217_728
+/// Above this much that the other side hasn't taken, nothing more is read for it.
+priv const FULL: u64 = 8_388_608
+priv const MAX_CONNS: u64 = 256
+priv const MAX_REVIEWS: u64 = 32
+priv const HEAD_NS: u64 = 10_000_000_000
+priv const SEND_NS: u64 = 120_000_000_000
+priv const PING_NS: u64 = 25_000_000_000
+/// A page that says nothing for this long, though it is asked, is gone.
+priv const SILENT_NS: u64 = 90_000_000_000
+/// A review that nobody looks at or waits on for this long lets its process go.
+priv const UNUSED_NS: u64 = 43_200_000_000_000
+/// The line that tells a review's process, and through it this one, that a page came anew.
+priv const PAGE_MARK: str = "!page"
+
+/// Runs until it is told to stop or nobody needs it. Says in a sentence why it can't start.
+priv fn run_server(move options: ServerOptions)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Env, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let html = page_html()?
+    make_private(options.dir)?
+    // Held for as long as it lives, so that there is one, and a socket that is there is nobody's.
+    let .Some(lock) = std.sys.Fs.try_lock_path(std.path.join(options.dir, "background"))? else {
+        fail Trouble { message: "The background process runs already." }
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    let path = std.path.join(options.dir, SOCKET_NAME)
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+    defer signals.close() ?? ()
+    let poller = std.sys.Poll.open()?
+    let moved = false
+    let web = match move (try std.sys.Net.listen(std.sys.SocketAddr.localhost(options.port), std.sys.ListenOptions {})) {
+        .Ok(fd) => move fd,
+        .Err(e) => {
+            if !options.or_any { fail Trouble { message: "Port ${options.port} can't be used: ${e.kind.message()}." } }
+            moved = true
+            std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        },
+    }
+    defer std.sys.Net.close_quiet(move web)
+    std.sys.Net.set_nonblocking(web, true)?
+    let port = std.sys.Net.local_port(web)?
+    let control = std.sys.Unix.listen_with_mode(path, 64, 384)?
+    defer std.sys.Net.close_quiet(move control)
+    std.sys.Net.set_nonblocking(control, true)?
+    let now = std.sys.Clock.now()
+    let s = PageServer {
+        options, poller, fds: Vec.new_linear<Option<std.os.Fd>>(), conns: [], reviews: [],
+        children: Vec.new_linear<Option<std.sys.IoChild>>(), port, moved, html, code: code_of_self(),
+        started_ms: (std.sys.Clock.wall().ns / 1_000_000).to_u64(), active: now, tailnet: Tailnet.none(), ending: false,
+    }
+    let ran = try s.run(web, control, signals)
+    std.sys.Fs.remove(path) ?? ()
+    let own: Option<str> = if s.options.owned { .Some(s.options.dir.clone()) } else { .None }
+    s.close()
+    // Nobody comes back to the folder of a server that a command had for itself.
+    if own is .Some(dir) {
+        std.sys.Fs.remove(std.path.join(dir, ".background.lock")) ?? ()
+        std.sys.Fs.remove(dir) ?? ()
+    }
+    ran?
+}
+
+priv fn PageServer.run(mut s: PageServer, web: std.os.Fd, control: std.os.Fd, signals: std.sys.SignalWatcher)
+    needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut s.poller, web.borrow(), std.sys.Token { raw: TOKEN_WEB }, readable)?
+    std.sys.Poll.register_fd(mut s.poller, control.borrow(), std.sys.Token { raw: TOKEN_CONTROL }, readable)?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { std.sys.Poll.register_fd(mut s.poller, fd, std.sys.Token { raw: TOKEN_SIGNAL }, readable)? }
+    if s.options.owned { std.sys.Poll.register(mut s.poller, 0, std.sys.Token { raw: TOKEN_OWNER }, readable)? }
+    log("serving on port ${s.port}, pid ${std.sys.Process.pid()}")
+    let ready: Vec<std.sys.PollEvent> = []
+    let ticked = std.sys.Clock.now()
+    while !s.ending {
+        ready.clear()
+        let _ = std.sys.Poll.wait(mut s.poller, mut ready, .Some(s.pause()))?
+        for e in ready {
+            match e.token.raw {
+                TOKEN_WEB => s.accept(web, false),
+                TOKEN_CONTROL => s.accept(control, true),
+                TOKEN_SIGNAL => if std.sys.Signals.try_recv(signals)? is .Some(_) { s.end("told to stop") },
+                TOKEN_OWNER => s.end("whoever started it is gone"),
+                _ => s.ready(e),
+            }
+        }
+        let t = std.sys.Clock.now()
+        if t - ticked >= SECOND / 5 {
+            ticked = t
+            s.tick(t)
+        }
+    }
+}
+
+priv fn log(text: str) needs { std.sys.Stdio, std.sys.Clock } {
+    std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.sys.Clock.wall())} $text")
+}
+
+priv fn PageServer.end(mut s: PageServer, why: str) needs { std.sys.Stdio, std.sys.Clock } {
+    if !s.ending { log("ending: $why") }
+    s.ending = true
+}
+
+/// Not long while something has to be looked at that no descriptor tells of.
+priv fn PageServer.pause(s: PageServer) -> u64 { if s.tailnet.starting() { SECOND / 10 } else { SECOND } }
+
+/// Tells everybody, lets each review's process end on its own, and makes those that don't.
+priv fn PageServer.close(move s: PageServer) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock } {
+    let PageServer { poller, fds, conns, children, tailnet, .. } = move s
+    // First, while the port is still this one's.
+    tailnet.close()
+    for i in 0..conns.len() {
+        if conns[i].open && conns[i].role is .Page { .. } {
+            push_close(mut conns[i].tx, 1001, "Raven stopped. Ask for the review again for a new link; what you wrote and sent is kept.")
+            if fds[i] is .Some(fd) { let _ = std.sys.Net.send_from(fd, conns[i].tx, conns[i].sent) ?? 0 }
+        }
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+    // A process whose socket ends stops its language servers, and leaves.
+    std.Vec.drain_with(move fds) { move slot => close_slot(move slot) }
+    let until = std.sys.Clock.now() + 5 * SECOND
+    std.Vec.drain_with(move children) { move slot => end_child(move slot, until) }
+}
+
+priv fn close_slot(move slot: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move slot {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => (),
+    }
+}
+
+/// Waits until then for a process to leave by itself, and kills it and all it started if it doesn't.
+priv fn end_child(move slot: Option<std.sys.IoChild>, until: u64) needs { std.sys.Process, std.sys.Clock } {
+    match move slot {
+        .Some(child) => {
+            let c = move child
+            c.close_stdin()
+            let now = std.sys.Clock.now()
+            let _ = c.wait_within(if until > now { until - now } else { 0 }) ?? .None
+            std.sys.IoChild.abort(move c)
+        },
+        .None => (),
+    }
+}
+
+priv fn put_child(mut slot: Option<std.sys.IoChild>, move child: std.sys.IoChild) needs { std.sys.Process, std.sys.Clock } {
+    end_child(std.mem.replace(mut slot, .Some(move child)), 0)
+}
+
+// Connections
+
+priv fn PageServer.accept(mut s: PageServer, listener: std.os.Fd, command: bool) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    // A few at a time: the rest is there the next time round.
+    for _ in 0..16 {
+        match move (if command { try std.sys.Unix.accept(listener) } else { try std.sys.Net.accept_nonblocking(listener) }) {
+            .Ok(fd) => s.take_in(move fd, command),
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { log("could not accept a connection: ${e.kind.message()}") }
+                return
+            },
+        }
+    }
+}
+
+priv fn PageServer.take_in(mut s: PageServer, move fd: std.os.Fd, command: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let i = s.conns.find_index({ c => !c.open }) ?? s.conns.len()
+    if i >= MAX_CONNS || (try std.sys.Net.set_nonblocking(fd, true)) is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    let turn = if i < s.conns.len() { s.conns[i].turn + 1 } else { 1 }
+    let conn = Conn {
+        open: true, turn, role: if command { .Command } else { .Browser }, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(),
+        pieces: std.bytes.Bytes.new(), until: now + HEAD_NS, heard: now,
+    }
+    if i < s.conns.len() {
+        s.conns[i] = conn
+        close_slot(std.mem.replace(mut s.fds[i], .Some(move fd)))
+    } else {
+        s.conns.push(conn)
+        s.fds.push_linear(.Some(move fd))
+    }
+    s.arm(i)
+}
+
+/// Has the poller tell of what this connection can do something with, and of nothing else.
+priv fn PageServer.arm(mut s: PageServer, i: u64) needs { std.sys.Poll } {
+    if !s.conns[i].open { return }
+    let want: u8 = (if s.wants_read(i) { 1 } else { 0 }) + (if s.conns[i].tx.len() > s.conns[i].sent { 2 } else { 0 })
+    let had = s.conns[i].armed
+    if want == had { return }
+    let token = std.sys.Token { raw: (s.conns[i].turn % 1_073_741_824) * 4_294_967_296 + TOKEN_FIRST + i }
+    let interest = match want {
+        1 => std.sys.Interest.of(.Readable),
+        2 => std.sys.Interest.of(.Writable),
+        _ => std.sys.Interest.of(.Readable).with(.Writable),
+    }
+    if s.fds[i] is .Some(fd) {
+        let done = if want == 0 { try std.sys.Poll.deregister_fd(mut s.poller, fd.borrow()) } else if had == 0 {
+            try std.sys.Poll.register_fd(mut s.poller, fd.borrow(), token, interest)
+        } else { try std.sys.Poll.modify_fd(mut s.poller, fd.borrow(), token, interest) }
+        if done is .Ok(_) { s.conns[i].armed = want }
+    }
+}
+
+priv fn PageServer.wants_read(s: PageServer, i: u64) -> bool {
+    if s.conns[i].leaving { return false }
+    // Nothing is read for a side that doesn't take it.
+    match s.conns[i].role {
+        .Review { review } => if s.reviews[review].page is .Some(p) { s.waiting_out(p) < FULL } else { true },
+        .Page { review } => if s.reviews[review].process is .Some(p) { s.waiting_out(p) < FULL } else { s.reviews[review].held.len() < FULL },
+        _ => true,
+    }
+}
+
+priv fn PageServer.waiting_out(s: PageServer, i: u64) -> u64 { s.conns[i].tx.len() - s.conns[i].sent }
+
+priv fn PageServer.ready(mut s: PageServer, e: std.sys.PollEvent)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    let low = e.token.raw % 4_294_967_296
+    if low < TOKEN_FIRST { return }
+    let i = low - TOKEN_FIRST
+    if i >= s.conns.len() || !s.conns[i].open || s.conns[i].turn % 1_073_741_824 != e.token.raw / 4_294_967_296 { return }
+    if e.writable { s.send(i) }
+    if e.readable && s.conns[i].open && !s.conns[i].leaving { s.receive(i) } else if (e.hangup || e.error) && s.conns[i].open && s.conns[i].leaving && e.error { s.drop(i) }
+}
+
+priv fn PageServer.send(mut s: PageServer, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    if s.waiting_out(i) > 0 {
+        let gone = false
+        let n: u64 = 0
+        if s.fds[i] is .Some(fd) {
+            match try std.sys.Net.send_from(fd, s.conns[i].tx, s.conns[i].sent) {
+                .Ok(k) => n = k,
+                .Err(e) => gone = !(e.kind is .WouldBlock),
+            }
+        }
+        if gone { s.drop(i); return }
+        s.conns[i].sent += n
+        if s.waiting_out(i) == 0 {
+            s.conns[i].tx = std.bytes.Bytes.new()
+            s.conns[i].sent = 0
+        }
+    }
+    if s.conns[i].leaving && s.waiting_out(i) == 0 {
+        s.drop(i)
+        return
+    }
+    s.arm(i)
+    s.arm_other(i)
+}
+
+/// The other side of a page or a review: it may be read again once this one took what it was sent.
+priv fn PageServer.arm_other(mut s: PageServer, i: u64) needs { std.sys.Poll } {
+    let other: Option<u64> = match s.conns[i].role {
+        .Page { review } => s.reviews[review].process,
+        .Review { review } => s.reviews[review].page,
+        _ => .None,
+    }
+    if other is .Some(o) { s.arm(o) }
+}
+
+/// Closes it once what it was sent is out.
+priv fn PageServer.leave(mut s: PageServer, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    s.conns[i].leaving = true
+    s.conns[i].until = std.sys.Clock.now() + SEND_NS
+    s.send(i)
+}
+
+priv fn PageServer.drop(mut s: PageServer, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    if !s.conns[i].open { return }
+    if s.conns[i].armed != 0 && s.fds[i] is .Some(fd) { std.sys.Poll.deregister_fd(mut s.poller, fd.borrow()) ?? () }
+    let role = s.conns[i].role
+    let turn = s.conns[i].turn
+    s.conns[i] = Conn { turn, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), pieces: std.bytes.Bytes.new() }
+    close_slot(std.mem.replace(mut s.fds[i], .None))
+    let now = std.sys.Clock.now()
+    match role {
+        .Page { review } => {
+            s.reviews[review].used = now
+            s.active = now
+            if s.reviews[review].page is .Some(p) && p == i {
+                s.reviews[review].page = .None
+                if s.reviews[review].process is .Some(o) { s.arm(o) }
+            }
+        },
+        .Waiter { review } => { s.reviews[review].used = now; s.active = now },
+        .Review { review } => if s.reviews[review].process is .Some(p) && p == i {
+            s.lost(review)
+        },
+        _ => (),
+    }
+}
+
+priv fn PageServer.receive(mut s: PageServer, i: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    let n: u64 = 0
+    let gone = false
+    if s.fds[i] is .Some(fd) {
+        match try std.sys.Net.recv_upto(fd, mut s.conns[i].rx, READ_BYTES) {
+            .Ok(k) => { n = k; gone = k == 0 },
+            .Err(e) => gone = !(e.kind is .WouldBlock),
+        }
+    }
+    if gone { s.drop(i); return }
+    if n == 0 { return }
+    s.conns[i].heard = std.sys.Clock.now()
+    match s.conns[i].role {
+        .Browser => s.browser(i),
+        .Page { review } => s.page_said(i, review),
+        .Command | .Waiter { .. } => s.command_said(i),
+        .Review { review } => s.review_said(i, review),
+    }
+    if s.conns[i].open { s.arm(i) }
+}
+
+/// The next whole line of `rx`, taken out of it.
+priv fn PageServer.next_line(mut s: PageServer, i: u64) -> Option<str> {
+    let len = s.conns[i].rx.len()
+    let end = std.bytes.find_byte(s.conns[i].rx.view_of(), s.conns[i].looked, len, '\n')
+    if end == len {
+        s.conns[i].looked = len
+        return .None
+    }
+    let text = std.text.from_utf8_slice(s.conns[i].rx.view_of()[0..end]) ?? ""
+    s.conns[i].rx.consume(end + 1)
+    s.conns[i].looked = 0
+    .Some(text)
+}
+
+// Browsers
+
+/// The names a page may be asked for under, each with the scheme it then has. A site that has its own name
+/// lead here is told apart by the name.
+priv fn PageServer.origin_of(s: PageServer, host: str) -> Option<str> {
+    if host == "127.0.0.1:${s.port}" || host == "localhost:${s.port}" { return .Some("http://$host") }
+    if s.tailnet.name() is .Some(name) && (host == "$name:${s.port}") { return .Some("https://$host") }
+    .None
+}
+
+priv fn PageServer.browser(mut s: PageServer, i: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let (head, end) = match read_head(s.conns[i].rx.view_of()) {
+        .More => return,
+        .Refused { status } => { s.answer(i, status, "That is not a request of a review's page.\n"); return },
+        .Got { head, end } => (head.clone(), end),
+    }
+    s.conns[i].rx.consume(end)
+    let .Some(origin) = s.origin_of(head.host) else { s.answer(i, 403, "This review is not served under that address.\n"); return }
+    if head.origin is .Some(from) && from != origin { s.answer(i, 403, "This review does not answer other sites.\n"); return }
+    if head.method != "GET" { s.answer(i, 405, "Not here.\n"); return }
+    let parts = head.path.split("/")
+    // "/r/<key>/", "/r/<key>/page" and "/r/<key>/ws".
+    if parts.len() != 4 || parts[1] != "r" { s.answer(i, 404, "Not here.\n"); return }
+    let .Some(review) = s.review_of(parts[2]) else {
+        s.answer(i, 404, "There is no review at this address any more. Ask for it again with raven review.\n")
+        return
+    }
+    let now = std.sys.Clock.now()
+    s.active = now
+    s.reviews[review].used = now
+    let nonce = random_hex(16) catch { Trouble { message } => { s.answer(i, 503, message); return } }
+    match parts[3] {
+        "" => {
+            let title = s.reviews[review].title ?? (std.path.file_name(s.reviews[review].dir) ?? "Raven")
+            let policy = "default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; img-src data:; frame-src $origin; connect-src ${origin.replace("http", "ws")}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            reply(mut s.conns[i].tx, 200, "text/html", "Content-Security-Policy: $policy\r\nX-Frame-Options: DENY\r\n", outer_page(nonce, title))
+            s.leave(i)
+        },
+        "page" => {
+            let policy = "sandbox $SANDBOX; default-src 'none'; script-src 'nonce-$nonce' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors $origin; base-uri 'none'; form-action 'none'"
+            reply(mut s.conns[i].tx, 200, "text/html", "Content-Security-Policy: $policy\r\n", inner_page(s.html, nonce))
+            s.leave(i)
+        },
+        "ws" => {
+            // A page of another site can open a socket to anywhere, but not without saying where it is from.
+            let .Some(key) = head.socket_key else { s.answer(i, 400, "That is not a socket.\n"); return }
+            if head.origin is .None { s.answer(i, 403, "This review does not answer other programs.\n"); return }
+            s.open_page_socket(i, review, key)
+        },
+        _ => s.answer(i, 404, "Not here.\n"),
+    }
+}
+
+priv fn PageServer.answer(mut s: PageServer, i: u64, status: u64, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    reply(mut s.conns[i].tx, status, "text/plain", "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n", text)
+    s.leave(i)
+}
+
+/// Looks at every review, so that how long it takes says nothing about a key.
+priv fn PageServer.review_of(s: PageServer, key: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..s.reviews.len() {
+        if !s.reviews[i].gone && std.crypto.ct_eq(std.bytes.of_str(s.reviews[i].key), std.bytes.of_str(key)) { found = .Some(i) }
+    }
+    found
+}
+
+priv fn PageServer.open_page_socket(mut s: PageServer, i: u64, review: u64, key: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    // The newest page has the review: a page that is loaded again must not find the old one in its place.
+    if s.reviews[review].page is .Some(old) {
+        s.reviews[review].page = .None
+        s.conns[old].role = .Browser
+        push_close(mut s.conns[old].tx, 4000, "This review was opened in another tab.")
+        s.leave(old)
+    }
+    s.conns[i].role = .Page { review }
+    s.conns[i].until = 0
+    s.conns[i].tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${socket_accept(key)}\r\n\r\n")
+    s.reviews[review].page = .Some(i)
+    s.reviews[review].turns += 1
+    if s.reviews[review].process is .None && s.children[review] is .None {
+        s.start(review) catch { Trouble { message } => {
+            s.close_page(review, 4001, message)
+            return
+        } }
+    }
+    s.to_review(review, PAGE_MARK)
+    s.send(i)
+    if s.conns[i].open && s.conns[i].rx.len() > 0 { s.page_said(i, review) }
+}
+
+priv fn PageServer.close_page(mut s: PageServer, review: u64, code: u64, why: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let .Some(i) = s.reviews[review].page else { return }
+    s.reviews[review].page = .None
+    s.conns[i].role = .Browser
+    push_close(mut s.conns[i].tx, code, why)
+    s.leave(i)
+}
+
+/// A line for the process of the review, or for when it is there.
+priv fn PageServer.to_review(mut s: PageServer, review: u64, line: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    if s.reviews[review].process is .Some(i) {
+        s.conns[i].tx.push_str(line)
+        s.conns[i].tx.push_str("\n")
+        s.send(i)
+    } else {
+        s.reviews[review].held.push_str(line)
+        s.reviews[review].held.push_str("\n")
+    }
+}
+
+priv fn PageServer.page_said(mut s: PageServer, i: u64, review: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let at: u64 = 0
+    while s.conns[i].open && !s.conns[i].leaving {
+        match read_frame(s.conns[i].rx.view_of(), at, MAX_PAGE_LINE) {
+            .More => break,
+            .Bad { code } => { s.close_page(review, code, "The page sent something Raven doesn't take."); return },
+            .Got { fin, op, payload, end } => {
+                at = end
+                match op {
+                    OP_CLOSE => { s.close_page(review, 1000, ""); return },
+                    OP_PING => push_frame(mut s.conns[i].tx, OP_PONG, payload),
+                    OP_PONG => (),
+                    _ => {
+                        // A message starts with its kind, and each further piece of it has none.
+                        if (op == OP_MORE) != s.conns[i].in_pieces || s.conns[i].pieces.len() + payload.len() > MAX_PAGE_LINE {
+                            s.close_page(review, 1009, "The page sent something Raven doesn't take.")
+                            return
+                        }
+                        s.conns[i].pieces.push_bytes(payload)
+                        s.conns[i].in_pieces = !fin
+                        if fin {
+                            let text = std.text.from_utf8_slice(s.conns[i].pieces.view_of()) catch { std.Malformed { .. } => {
+                                s.close_page(review, 1007, "The page sent something Raven doesn't take.")
+                                return
+                            } }
+                            s.conns[i].pieces.clear()
+                            // One request is one line. A line of ours starts with "!", and no request does.
+                            if text.starts_with("{") && !text.contains("\n") { s.to_review(review, text) }
+                        }
+                    },
+                }
+            },
+        }
+    }
+    if at > 0 && s.conns[i].open { s.conns[i].rx.consume(at) }
+    if s.conns[i].open && s.waiting_out(i) > 0 { s.send(i) }
+}
+
+// The process of a review
+
+priv fn PageServer.start(mut s: PageServer, review: u64) needs { std.sys.Process, std.sys.Random, std.sys.Clock } fails { Trouble } {
+    let secret = random_hex(32)?
+    let errand = Errand {
+        socket: std.path.join(s.options.dir, SOCKET_NAME), secret: secret.clone(), dir: s.reviews[review].dir.clone(),
+        base: if s.reviews[review].base is .Some(b) { .Some(b.clone()) } else { s.reviews[review].suggested.clone() },
+        base_why: if s.reviews[review].base is .Some(_) { "" } else { s.reviews[review].suggested_why.clone() }, head: s.reviews[review].head.clone(), state: s.reviews[review].state.clone(),
+    }
+    let cmd = std.sys.command(self_program()?)
+    std.sys.arg(mut cmd, "background")
+    std.sys.arg(mut cmd, "review")
+    std.sys.in_dir(mut cmd, "/")
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }) catch {
+        std.sys.IoError { kind, .. } => fail Trouble { message: "Could not start the review's process: ${kind.message()}." },
+    }
+    // Not on its command line, which everybody on this machine can read.
+    let told = try child.write_all(std.bytes.of_str("${std.json.encode(errand)}\n"))
+    let old = std.mem.replace(mut s.children[review], .Some(move child))
+    end_child(move old, 0)
+    if told is .Err(_) { fail Trouble { message: "The review's process ended as it started." } }
+    s.reviews[review].secret = secret
+    s.reviews[review].starting_until = std.sys.Clock.now() + 15 * SECOND
+    s.reviews[review].held.clear()
+    s.reviews[review].turns = 1
+}
+
+/// Its process has gone, or never came. The next page starts another.
+priv fn PageServer.lost(mut s: PageServer, review: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    s.reviews[review].process = .None
+    end_child(std.mem.replace(mut s.children[review], .None), 0)
+    s.reviews[review].secret = ""
+    s.reviews[review].starting_until = 0
+    s.reviews[review].held.clear()
+    s.close_page(review, 4001, "The review's process ended. Load the page again to start it; copy what you were writing first.")
+}
+
+priv fn PageServer.review_said(mut s: PageServer, i: u64, review: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    while s.conns[i].open {
+        let .Some(line) = s.next_line(i) else { break }
+        if line == PAGE_MARK {
+            if s.reviews[review].turns > 0 { s.reviews[review].turns -= 1 }
+            continue
+        }
+        // What was said to a page that is gone would answer this one's requests.
+        if s.reviews[review].turns > 0 { continue }
+        if s.reviews[review].page is .Some(p) {
+            push_frame(mut s.conns[p].tx, OP_TEXT, std.bytes.of_str(line))
+            s.send(p)
+        }
+    }
+    if s.conns[i].open && s.conns[i].rx.len() > MAX_REVIEW_LINE { s.drop(i) }
+}
+
+// Commands
+
+priv fn PageServer.say(mut s: PageServer, i: u64, said: Said) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    s.conns[i].tx.push_str(std.json.encode(said))
+    s.conns[i].tx.push_str("\n")
+    s.send(i)
+}
+
+priv fn PageServer.command_said(mut s: PageServer, i: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    while s.conns[i].open && !s.conns[i].leaving {
+        // Once it is a review's process, what follows is for its page.
+        if s.conns[i].role is .Review { review } { s.review_said(i, review); return }
+        let .Some(line) = s.next_line(i) else { break }
+        let ask = std.json.decode<Ask>(line) catch { std.json.Bad { .. } => {
+            s.say(i, .Refused { message: "The background process is another version than this command. End it with raven background stop." })
+            s.leave(i)
+            return
+        } }
+        s.conns[i].until = 0
+        s.active = std.sys.Clock.now()
+        match ask {
+            .Page { dir, base, head, state, title, suggested, suggested_why } => match try s.page_for(dir, base, head, state, title, suggested, suggested_why) {
+                .Ok((review, existing)) => {
+                    s.conns[i].role = .Waiter { review }
+                    s.say(i, .Page { path: "/r/${s.reviews[review].key}/", existing, watched: s.reviews[review].page is .Some(_) })
+                },
+                .Err(Trouble { message }) => { s.say(i, .Refused { message }); s.leave(i) },
+            },
+            .Publish { name } => {
+                s.tailnet.publish(name, s.port)
+                s.say(i, .Status { status: s.status() })
+            },
+            .Status => { s.say(i, .Status { status: s.status() }); s.leave(i) },
+            .Stop => { s.say(i, .Stopping); s.end("asked to stop") },
+            .Review { secret } => {
+                let at = s.reviews.find_index({ r => !r.gone && !r.secret.is_empty() && r.process is .None && std.crypto.ct_eq(std.bytes.of_str(r.secret), std.bytes.of_str(secret)) })
+                let .Some(review) = at else { s.drop(i); return }
+                s.conns[i].role = .Review { review }
+                s.reviews[review].secret = ""
+                s.reviews[review].starting_until = 0
+                s.reviews[review].process = .Some(i)
+                let held = std.mem.replace(mut s.reviews[review].held, std.bytes.Bytes.new())
+                s.conns[i].tx.push_bytes(held.view_of())
+                s.send(i)
+            },
+        }
+    }
+    if s.conns[i].open && !(s.conns[i].role is .Review { .. }) && s.conns[i].rx.len() > MAX_CONTROL_BYTES { s.drop(i) }
+}
+
+/// One page for a checkout and what is asked of it: asking again comes back to the same.
+priv fn PageServer.page_for(mut s: PageServer, dir: str, base: Option<str>, head: Option<str>, state: Option<str>, title: Option<str>, suggested: Option<str>, why: str) -> (u64, bool)
+    needs { std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Trouble } {
+    let now = std.sys.Clock.now()
+    let at = s.reviews.find_index({ r => !r.gone && r.dir == dir && r.base == base && r.head == head && r.state == state })
+    if at is .Some(i) {
+        s.reviews[i].used = now
+        if title is .Some(_) { s.reviews[i].title = title.clone() }
+        return (i, true)
+    }
+    let place = s.reviews.find_index({ r => r.gone })
+    let i = place ?? s.reviews.len()
+    if i >= MAX_REVIEWS { fail Trouble { message: "$MAX_REVIEWS reviews are open, which is all the background process serves. End it with raven background stop." } }
+    let r = Served { key: random_hex(24)?, dir: dir.clone(), base: base.clone(), head: head.clone(), state: state.clone(), title: title.clone(), suggested: suggested.clone(), suggested_why: why.clone(), held: std.bytes.Bytes.new(), used: now }
+    if place is .Some(_) { s.reviews[i] = r } else {
+        s.reviews.push(r)
+        s.children.push_linear(.None)
+    }
+    log("a review of $dir")
+    (i, false)
+}
+
+priv fn PageServer.status(s: PageServer) -> Status needs { std.sys.Process } {
+    let reviews: Vec<OpenReview> = []
+    for i in 0..s.reviews.len() {
+        let r = s.reviews[i]
+        if r.gone { continue }
+        reviews.push(OpenReview { dir: r.dir.clone(), base: r.base.clone(), head: r.head.clone(), title: r.title.clone(), path: "/r/${r.key}/", watched: r.page is .Some(_), waiting: s.waiters(i) })
+    }
+    Status {
+        pid: std.sys.Process.pid().to_u64(), port: s.port.to_u64(), code: s.code.clone(), started_ms: s.started_ms, moved: s.moved,
+        published: s.tailnet.origin(s.port), publishing: s.tailnet.starting(), unpublished: s.tailnet.trouble(), reviews,
+    }
+}
+
+priv fn PageServer.waiters(s: PageServer, review: u64) -> u64 {
+    let n: u64 = 0
+    for c in s.conns { if c.open && c.role is .Waiter { review: r } && r == review { n += 1 } }
+    n
+}
+
+// What only time tells
+
+priv fn PageServer.tick(mut s: PageServer, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    for i in 0..s.conns.len() {
+        if !s.conns[i].open { continue }
+        if s.conns[i].until != 0 && now >= s.conns[i].until { s.drop(i); continue }
+        if s.conns[i].role is .Page { review } {
+            let quiet = now - s.conns[i].heard
+            if quiet > SILENT_NS { s.drop(i) } else if quiet > PING_NS && s.waiting_out(i) == 0 {
+                push_frame(mut s.conns[i].tx, OP_PING, std.bytes.of_str("raven"))
+                s.send(i)
+            }
+            s.reviews[review].used = now
+            s.active = now
+        }
+        if s.conns[i].open && s.conns[i].role is .Waiter { review } {
+            s.reviews[review].used = now
+            s.active = now
+        }
+    }
+    for i in 0..s.reviews.len() {
+        if s.reviews[i].gone { continue }
+        if s.children[i] is .Some(_) {
+            let late = s.reviews[i].starting_until != 0 && now >= s.reviews[i].starting_until
+            let unused = now - s.reviews[i].used > UNUSED_NS
+            if late || unused || s.child_left(i) {
+                log("the process of ${s.reviews[i].dir} ${if late { "didn't come" } else if unused { "isn't used" } else { "ended" }}")
+                if s.reviews[i].process is .Some(c) { s.drop(c) } else { s.lost(i) }
+            }
+        }
+        if now - s.reviews[i].used > UNUSED_NS { s.reviews[i].gone = true }
+    }
+    s.tailnet.step(now)
+    if s.options.idle_ns != 0 && now - s.active > s.options.idle_ns { s.end("nobody has needed it for a while") }
+}
+
+priv fn PageServer.child_left(mut s: PageServer, i: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
+    match move std.mem.replace(mut s.children[i], .None) {
+        .Some(child) => {
+            let c = move child
+            // Its socket says so sooner. It may still be there for a moment after.
+            let left = (c.try_wait() ?? .None) is .Some(_)
+            put_child(mut s.children[i], move c)
+            left
+        },
+        .None => false,
+    }
+}
+
+/// This program, for starting it again: also when the file was replaced since.
+priv fn self_program() -> str needs { std.sys.Process } fails { Trouble } {
+    if std.os.linux() { return "/proc/${std.sys.Process.pid()}/exe" }
+    std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail Trouble { message: "Could not find this program's own file." } }
+}
+
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { Trouble } {
+    let raw = std.sys.Random.bytes(bytes) catch { std.os.Errno { .. } => fail Trouble { message: "The system gave no random number." } }
+    std.enc.hex_str(raw)
+}

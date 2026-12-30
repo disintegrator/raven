@@ -1,0 +1,175 @@
+namespace raven
+
+// What the commands and the background process share: where it is reached, and what they say to each other.
+// One JSON object a line, over a socket in a folder that only the person can enter. The folder is the lock.
+
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "snake_case")
+pub enum Ask {
+    /// `suggested` is a base for when none is asked for, and why.
+    /// The page of a review, made when there is none. The process counts the review as waited on for as long
+    /// as this connection lasts.
+    Page { dir: str, base: Option<str>, head: Option<str>, state: Option<str>, title: Option<str>, suggested: Option<str>, suggested_why: str }
+    /// Puts the pages on the tailnet, where this machine is called `name`. `Status` says how it went.
+    Publish { name: str }
+    Status
+    Stop
+    /// The process of a review, that the background process started: it proves so with what it was given.
+    Review { secret: str }
+}
+
+@derive(std.Json)
+@std.Json(tag: "event", rename_all: "snake_case")
+pub enum Said {
+    Page { path: str, existing: bool, watched: bool }
+    Status { status: Status }
+    Stopping
+    Refused { message: str }
+}
+
+@derive(std.Json)
+pub struct Status {
+    pid: u64
+    port: u64
+    /// Which program it is: another than the one that asks may be older.
+    code: str
+    started_ms: u64
+    /// The usual port was taken.
+    moved: bool
+    /// Where the tailnet has it, without a path.
+    published: Option<str>
+    publishing: bool
+    unpublished: Option<str>
+    reviews: Vec<OpenReview>
+}
+
+@derive(std.Json)
+pub struct OpenReview {
+    dir: str
+    base: Option<str>
+    head: Option<str>
+    title: Option<str>
+    path: str
+    /// A browser has it open.
+    watched: bool
+    waiting: u64
+}
+
+/// What a review's own process is told on its standard input.
+@derive(std.Json)
+priv struct Errand {
+    socket: str
+    secret: str
+    dir: str
+    base: Option<str>
+    base_why: str
+    head: Option<str>
+    state: Option<str>
+}
+
+priv const SOCKET_NAME: str = "background.sock"
+/// macOS has 104 bytes for the path of a socket, and one ends it.
+priv const MAX_SOCKET_PATH: u64 = 103
+priv const PRIVATE_DIR: u32 = 448
+priv const MAX_CONTROL_BYTES: u64 = 65_536
+
+/// The folder of the socket: the system's for running programs, else in Raven's own.
+priv fn runtime_dir() -> str needs { std.sys.Env } fails { Trouble } {
+    if std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(d) && d.starts_with("/") { return std.path.join(d, "raven-blood") }
+    std.path.join(state_dir()?, "run")
+}
+
+priv fn state_dir() -> str needs { std.sys.Env } fails { Trouble } {
+    let shelf = raven.host.Shelf.at_home() catch { raven.host.Refused { message, .. } => fail Trouble { message: message.clone() } }
+    shelf.dir.clone()
+}
+
+/// Makes the folder, and refuses one that somebody else could enter or that a link leads to.
+priv fn make_private(dir: str) needs { std.sys.Fs } fails { Trouble } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(dir) ?? "/")?
+        if (try std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR)) is .Err(e) && !(e.kind is .Exists) { fail e }
+        let st = std.sys.Fs.stat(dir)?
+        if !(st.kind is .Dir) || (st.mode & 63) != 0 { fail Trouble { message: "$dir has to be a folder that only you can enter: chmod 700 it, or remove it." } }
+    } catch {
+        std.sys.IoError { path, .. } => fail Trouble { message: "Could not make $path for the background process." },
+        Trouble { message } => fail Trouble { message },
+    }
+    if std.path.join(dir, SOCKET_NAME).len() > MAX_SOCKET_PATH { fail Trouble { message: "$dir is too long a path for a socket. Set XDG_RUNTIME_DIR to a shorter one." } }
+}
+
+/// Which program this is: its version, and the file it was started from.
+priv fn code_of_self() -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = std.sys.Process.self_path() ?? ""
+    match try std.sys.Fs.stat(path) {
+        .Ok(st) => "${built_version()} ${st.dev}:${st.inode}:${st.len}:${st.modified.ns}",
+        .Err(_) => built_version(),
+    }
+}
+
+/// A line to the process, or what it answered.
+pub linear struct Line { fd: std.os.Fd, rx: std.bytes.Bytes }
+
+pub fn Line.close(move l: Line) needs { std.sys.Net } {
+    let Line { fd, .. } = move l
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// `.None` when nothing listens there.
+pub fn Line.open(dir: str) -> Option<Line> needs { std.sys.Unix } {
+    match move (try std.sys.Unix.connect(std.path.join(dir, SOCKET_NAME))) {
+        .Ok(fd) => .Some(Line { fd: move fd, rx: std.bytes.Bytes.new() }),
+        .Err(_) => .None,
+    }
+}
+
+pub fn Line.say(l: Line, ask: Ask) -> bool needs { std.sys.Net } {
+    (try std.sys.Net.send(l.fd, std.bytes.of_str("${std.json.encode(ask)}\n"))) is .Ok(_)
+}
+
+pub enum Heard { Nothing, Gone, Got { said: Said } }
+
+/// Waits up to `within_ns` for the next thing it says.
+pub fn Line.hear(mut l: Line, within_ns: u64) -> Heard needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = std.sys.Clock.now() + within_ns
+    while true {
+        let end = std.bytes.find_byte(l.rx.view_of(), 0, l.rx.len(), '\n')
+        if end < l.rx.len() {
+            let text = std.text.from_utf8_slice(l.rx.view_of()[0..end]) ?? ""
+            l.rx.consume(end + 1)
+            return match try std.json.decode<Said>(text) { .Ok(said) => .Got { said }, .Err(_) => .Gone }
+        }
+        if l.rx.len() > 4 * MAX_CONTROL_BYTES { return .Gone }
+        let now = std.sys.Clock.now()
+        if now >= until { return .Nothing }
+        match try readable_within(l.fd, until - now) {
+            .Ok(true) => {
+                let n = std.sys.Net.recv_upto(l.fd, mut l.rx, 65_536) ?? 0
+                if n == 0 { return .Gone }
+            },
+            .Ok(false) => return .Nothing,
+            .Err(_) => return .Gone,
+        }
+    }
+    .Gone
+}
+
+priv fn readable_within(fd: std.os.Fd, ns: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut ready, .Some(ns))? > 0
+}
+
+/// One question and its answer. `.None` when the process isn't there.
+priv fn ask_once(dir: str, ask: Ask) -> Option<Said> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(line) = Line.open(dir) else { return .None }
+    let got = if line.say(ask) { line.hear(5_000_000_000) } else { Heard.Gone }
+    line.close()
+    match got { .Got { said } => .Some(said), _ => .None }
+}
+
+priv fn status_of(dir: str) -> Option<Status> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match ask_once(dir, .Status) { .Some(.Status { status }) => .Some(status), _ => .None }
+}

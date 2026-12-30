@@ -1,0 +1,239 @@
+namespace raven
+
+/// The page of a review, asked for from the background process, which is started when there is none.
+pub struct OpenPage {
+    /// A folder in the checkout.
+    pub repo: str = "."
+    pub base: Option<str> = .None
+    pub head: Option<str> = .None
+    /// Where reviews are kept, when it isn't the usual place.
+    pub state: Option<str> = .None
+    pub title: Option<str> = .None
+    /// Asks GitHub, through `gh`, for the branch's pull request: for its base, where none is named, and its title.
+    pub pull_request: bool = true
+    /// On the tailnet too. The settings say when this doesn't.
+    pub tailscale: Option<bool> = .None
+    /// Opens a browser on this machine. When this doesn't say: if it has one and the page isn't on the tailnet.
+    pub browser: Option<bool> = .None
+}
+
+pub struct Page {
+    pub url: str
+    pub tailnet: Option<str>
+    /// It was open before this was asked.
+    pub existing: bool
+    /// What it is against when the reviewer chooses no other: what was asked for, or else what the pull request
+    /// says, and then `base_why` says that. Give both to a `Host` of the same review.
+    pub base: Option<str>
+    pub base_why: str
+    pub title: Option<str>
+    pub browser_opened: bool
+    /// What went otherwise than asked, each in a sentence.
+    pub notes: Vec<str>
+}
+
+/// Where to show the page: the tailnet's address when it has one.
+pub fn Page.best(p: Page) -> str { if p.tailnet is .Some(url) { url.clone() } else { p.url.clone() } }
+
+priv const SERVER_START_NS: u64 = 15_000_000_000
+priv const MS: u64 = 1_000_000
+
+/// Says where the page is, and leaves: the page stays. Takes 20 seconds at most, or 35 to publish it.
+pub fn open_page(ask: OpenPage) -> Page
+    needs { raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Trouble } {
+    let dir = runtime_dir()?
+    let (page, line) = ask_for_page(dir, ask, known(ask), .None)?
+    line.close()
+    page
+}
+
+/// What is asked, with what the branch's pull request adds.
+priv struct Known { base: Option<str>, base_why: str, title: Option<str> }
+
+priv fn known(ask: OpenPage) -> Known needs { raven.engine.Code } {
+    let k = Known { base: ask.base.clone(), base_why: "", title: ask.title.clone() }
+    if !ask.pull_request || (ask.base is .Some(_) && ask.title is .Some(_)) || ask.head is .Some(_) { return k }
+    // No `gh`, no network or no pull request: the review does without.
+    let .Some(p) = raven.engine.Code.branch_pull_request(ask.repo) ?? .None else { return k }
+    if p.state != "OPEN" { return k }
+    if k.title is .None && !p.title.trim().is_empty() { k.title = .Some("${one_line(p.title)} (#${p.number})") }
+    if k.base is .None && !p.base.is_empty() {
+        k.base = .Some("origin/${p.base}")
+        k.base_why = "the base of pull request #${p.number}"
+    }
+    k
+}
+
+/// Somebody else's text, for a terminal: no line of its own, and nothing that moves about in it.
+priv fn one_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let u: u32 = c
+        if u < 32 || (u >= 127 && u < 160) { out.push(" ") } else { std.text.push_char(mut out, c) }
+    }
+    out.trim().clone()
+}
+
+/// As `open_page`, and gives the connection that says somebody waits. A server of the caller's own is in
+/// `dir`, with nothing said about older code or the usual port.
+priv fn ask_for_page(dir: str, ask: OpenPage, k: Known, own: Option<u16>) -> (Page, Line)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Trouble } {
+    let repo = std.sys.Fs.resolve(ask.repo) catch { std.sys.IoError { .. } => fail Trouble { message: "There is no folder ${ask.repo}." } }
+    let state: Option<str> = if ask.state is .Some(d) {
+        if d.is_empty() { fail Trouble { message: "--state needs a folder." } }
+        .Some(std.sys.Fs.resolve(d) catch { std.sys.IoError { .. } => fail Trouble { message: "Could not use $d for reviews." } })
+    } else { .None }
+    let notes: Vec<str> = []
+    let line: Option<Line> = if own is .Some(_) { Line.open(dir) } else { .Some(running(dir, mut notes)?) }
+    let web = raven.engine.load_settings().web
+    match move line {
+        .Some(l) => {
+            let line = move l
+            let asked = line.say(.Page {
+                dir: repo, base: ask.base.clone(), head: ask.head.clone(), state, title: k.title.clone(),
+                suggested: if k.base_why.is_empty() { .None } else { k.base.clone() }, suggested_why: k.base_why.clone(),
+            })
+            let heard = if asked { line.hear(5_000_000_000) } else { Heard.Gone }
+            match heard {
+                .Got { said: .Page { path, existing, .. } } => {
+                    let wanted = ask.tailscale ?? web.tailscale
+                    let status = status_of(dir)
+                    if wanted {
+                        match try publish(dir) { .Ok(s) => status = .Some(s), .Err(Trouble { message }) => notes.push(message) }
+                    }
+                    let .Some(st) = status else {
+                        line.close()
+                        fail Trouble { message: "The background process ended." }
+                    }
+                    if st.moved && own is .None { notes.push("The usual port is taken, so this address lasts only until the background process ends.") }
+                    let url = "http://127.0.0.1:${st.port}$path"
+                    let tailnet: Option<str> = if st.published is .Some(origin) { .Some("$origin$path") } else { .None }
+                    // Where a page was open already is where the reviewer is: no second tab.
+                    let wants = ask.browser ?? (tailnet is .None && !existing)
+                    let opened = wants && open_browser(tailnet ?? url)
+                    (Page { url, tailnet, existing, browser_opened: opened, base: k.base.clone(), base_why: k.base_why.clone(), title: k.title.clone(), notes }, move line)
+                },
+                .Got { said: .Refused { message } } => {
+                    line.close()
+                    fail Trouble { message }
+                },
+                _ => {
+                    line.close()
+                    fail Trouble { message: "The background process did not answer. End it with raven background stop, and try again." }
+                },
+            }
+        },
+        .None => fail Trouble { message: "The review's server is gone." },
+    }
+}
+
+/// A connection to the background process. One of another program than this makes way, unless a review is
+/// open in it.
+priv fn running(dir: str, mut notes: Vec<str>) -> Line
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Trouble } {
+    if status_of(dir) is .Some(st) && st.code != code_of_self() {
+        let busy = false
+        for r in st.reviews { if r.watched || r.waiting > 0 { busy = true } }
+        if busy { notes.push("The background process runs another version of Raven, and has reviews open. raven background stop ends it.") } else { stop_running(dir) }
+    }
+    match move Line.open(dir) { .Some(l) => return move l, .None => () }
+    make_private(dir)?
+    // Where it says what goes wrong. Written afresh by each, so it doesn't grow.
+    let kept = state_dir()?
+    let log_file = std.path.join(kept, "background.log")
+    std.sys.Fs.make_dir_all(kept) catch { std.sys.IoError { path, .. } => fail Trouble { message: "Could not make $path." } }
+    let web = raven.engine.load_settings().web
+    let args: Vec<str> = ["background", "run", "--dir", dir.clone(), "--port", "${web.port}", "--idle-ms", "${web.idle_ms}"]
+    let_go(start_server(args, .Null, .File { path: log_file.clone(), append: false }, true)?)
+    let until = std.sys.Clock.now() + SERVER_START_NS
+    while std.sys.Clock.now() < until {
+        match move Line.open(dir) { .Some(l) => return move l, .None => std.sys.Clock.sleep(std.time.millis(30)) }
+    }
+    fail Trouble { message: "The background process did not start. What it said is in $log_file. raven review --no-background serves this review from the command itself." }
+}
+
+priv fn start_server(args: Vec<str>, stdin: std.sys.StdinMode, errors: std.sys.Stream, detached: bool) -> std.sys.IoChild needs { std.sys.Process } fails { Trouble } {
+    let cmd = std.sys.command(self_program()?)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, "/")
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin, stdout: .Null, stderr: errors.clone(), own_group: true, reset_sigpipe: true, detached }) catch {
+        std.sys.IoError { kind, .. } => fail Trouble { message: "Could not start the background process: ${kind.message()}." },
+    }
+}
+
+/// Says whether there was one. Waits until it is gone.
+priv fn stop_running(dir: str) -> bool needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
+    if !(ask_once(dir, .Stop) is .Some(_)) { return false }
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < until {
+        match move Line.open(dir) { .Some(l) => l.close(), .None => return true }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    true
+}
+
+/// Has the pages published, and waits for what comes of it.
+priv fn publish(dir: str) -> Status needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { Trouble } {
+    if status_of(dir) is .Some(st) && st.published is .Some(_) { return st }
+    let name = tailnet_name()?
+    let said = ask_once(dir, .Publish { name })
+    let until = std.sys.Clock.now() + 17_000_000_000
+    while std.sys.Clock.now() < until {
+        match said {
+            .Some(.Status { status }) => if !status.publishing {
+                if status.published is .Some(_) { return status.clone() }
+                fail Trouble { message: status.unpublished ?? "The page is not on your tailnet." }
+            },
+            _ => break,
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+        said = ask_once(dir, .Status)
+    }
+    fail Trouble { message: "Tailscale did not publish the page in time, so it is not on your tailnet." }
+}
+
+/// The command that opens an address here. None on a machine with no screen, or with `BROWSER=none`.
+priv fn browser_command() -> Option<Vec<str>> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BROWSER") is .Some(b) {
+        if b == "none" { return .None }
+        let words: Vec<str> = []
+        for w in b.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+        return if words.is_empty() { .None } else { .Some(words) }
+    }
+    if std.os.target() is .MacOs { return .Some(["open"]) }
+    if std.sys.Env.var_non_empty("DISPLAY") is .Some(_) || std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_) { return .Some(["xdg-open"]) }
+    .None
+}
+
+/// Says whether a browser was asked to. That it can't is no error: the link is printed too.
+priv fn open_browser(url: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let .Some(words) = browser_command() else { return false }
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    std.sys.arg(mut cmd, url)
+    match move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })) {
+        .Ok(child) => { let_go(move child); true },
+        .Err(_) => false,
+    }
+}
+
+/// Leaves a program to go on after this one.
+priv fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child: still, .. }) => std.sys.IoChild.abort(move still),
+    }
+}
+
+priv fn shelf_at(state: Option<str>) -> raven.host.Shelf needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
+    if state is .Some(dir) {
+        if dir.is_empty() { fail Trouble { message: "--state needs a folder." } }
+        return raven.host.Shelf { dir: std.sys.Fs.resolve(dir) catch { std.sys.IoError { .. } => fail Trouble { message: "Could not use $dir for reviews." } } }
+    }
+    raven.host.Shelf.at_home() catch { raven.host.Refused { message, .. } => fail Trouble { message: message.clone() } }
+}
+
+priv fn refused(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("raven: $why")
+    1
+}

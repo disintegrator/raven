@@ -1,0 +1,167 @@
+namespace raven
+
+/// For language servers to start, read the project and answer.
+priv const WAIT_SERVERS_NS: u64 = 30_000_000_000
+priv const MAX_TRIES: u64 = 100
+
+/// Save a review as one file that anybody can open and comment in
+@derive(cli.Command)
+priv struct ShareArgs {
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "a folder in the checkout (default: this one)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same as DIRECTORY") repo: Option<str>
+    @cli.Command(value_name: "REV", help: "the commit to compare against (default: where the branch began)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "the commit to compare (default: the working files)") head: Option<str>
+    @cli.Command(value_name: "FILE", help: "where to save it (default: here, or in Downloads when this is inside the repository)") out: Option<str>
+    @cli.Command(value_name: "TEXT", help: "what to call the review") title: Option<str>
+    @cli.Command(value_name: "DIR", help: "where reviews are kept") state: Option<str>
+    @cli.Command(help: "print one JSON record") json: bool
+}
+
+/// Take in the comments of a file that somebody sent back
+@derive(cli.Command)
+priv struct ImportArgs {
+    @cli.Command(positional: true, value_name: "FILE", help: "a shared review, or a copy that a reader saved") file: str
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "a folder in the checkout (default: this one)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same as DIRECTORY") repo: Option<str>
+    @cli.Command(value_name: "REV", help: "the commit to compare against (default: where the branch began)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "the commit to compare (default: the working files)") head: Option<str>
+    @cli.Command(value_name: "DIR", help: "where reviews are kept") state: Option<str>
+    @cli.Command(help: "print one JSON record") json: bool
+}
+
+@derive(std.Json)
+priv struct SavedRecord { file: str, bytes: u64, title: str, files: u64, skipped: u64, comments: u64, questions: u64, answers: u64 }
+
+/// `raven share`.
+pub fn share_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let a = cli.parse<ShareArgs>(args) catch { u => return cli.report(u) }
+    try {
+        let options = kept_at(one_of(a.repo, a.directory)?, a.base, a.head, a.state)?
+        let page = page_html()?
+        let host = raven.host.Host.new(options)
+        let events: Vec<raven.contract.Message> = []
+        let _ = host.answer(.Open { base: .None, head: .None }, mut events)?
+        let shared = if host.wants_servers() { asking_servers(host, a.title)? } else { host.share(a.title)? }
+        let .Some(html) = raven.contract.share_html(page, shared.data) else { fail Trouble { message: "The page in this raven has no room for a review. It was built by another version." } }
+        let root = checkout_root(host)
+        let path = if a.out is .Some(out) { named(out, shared.name)? } else { unused(folder_for(root)?, shared.name)? }
+        let f = std.sys.AtomicFile.create(path, 384)?
+        if (try f.write_all(std.bytes.of_str(html))) is .Err(e) {
+            std.sys.AtomicFile.abort(move f)
+            fail e
+        }
+        std.sys.AtomicFile.commit(move f)?
+        let c: view raven.contract.ShareFile = shared.file
+        let record = SavedRecord {
+            file: std.sys.Fs.resolve(path) ?? path.clone(), bytes: html.len(), title: c.title.clone(), files: c.contents.len(), skipped: c.change.totals.skipped,
+            comments: c.review.comments.len(), questions: c.review.questions.len(), answers: c.known.len() + c.excerpts.len(),
+        }
+        std.sys.Stdio.write_out(if a.json { "${std.json.encode(record)}\n" } else { record.sentences() })?
+        0
+    } catch {
+        Trouble { message } => said(message),
+        raven.host.Refused { message, .. } => said(message),
+        std.sys.IoError { path, .. } => said("Could not write ${if path.is_empty() { "the file" } else { path }}."),
+    }
+}
+
+/// The language servers of the settings, with what the reviewer allows them, for as long as this takes.
+priv fn asking_servers(host: raven.host.Host, title: Option<str>) -> raven.host.SharedReview
+    needs { raven.engine.Code, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } fails { raven.host.Refused } {
+    let nav = raven.engine.Nav.open(raven.engine.NavOptions { trust_dir: raven.engine.trust_folder() })
+    defer raven.engine.Nav.close(move nav)
+    host.review_with(mut nav)
+    let (shared, _) = host.share_with(mut nav, title, WAIT_SERVERS_NS)?
+    shared
+}
+
+/// `raven import`. The file is read, and nothing in it is run.
+pub fn import_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let a = cli.parse<ImportArgs>(args) catch { u => return cli.report(u) }
+    try {
+        let options = kept_at(one_of(a.repo, a.directory)?, a.base, a.head, a.state)?
+        let bytes = std.sys.Fs.read_regular_bounded(a.file, raven.contract.MAX_SHARED_FILE_BYTES) catch {
+            std.sys.IoError { kind, .. } => fail Trouble { message: match kind {
+                .NotFound => "There is no file ${a.file}.",
+                .IsDir | .Invalid => "${a.file} is no file that a review could be in, or a larger one than Raven shares.",
+                _ => "Could not read ${a.file}.",
+            } },
+        }
+        let report = raven.host.import_share(options, bytes)?
+        std.sys.Stdio.write_out(if a.json { "${std.json.encode(report)}\n" } else { report.sentences() })?
+        0
+    } catch {
+        Trouble { message } => said(message),
+        raven.host.Refused { message, .. } => said(message),
+        std.sys.IoError { .. } => 1,
+    }
+}
+
+priv fn said(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("raven: $message")
+    1
+}
+
+priv fn SavedRecord.sentences(r: SavedRecord) -> str {
+    let size = if r.bytes < 1_048_576 { "${r.bytes / 1024} KiB" } else { "${r.bytes / 1_048_576} MiB" }
+    let holds = "${how_many(r.files, "shown file", "shown files")}, ${how_many(r.comments, "comment", "comments")}, ${how_many(r.questions, "question", "questions")}"
+    "Saved ${r.file} ($size).\nIt holds both sides of $holds, and what your open panels showed.\nThat is source code: send the file only to those who may read it. It opens in a browser, and its\nreader can comment; \"raven import <file>\" takes their comments into this review.\n"
+}
+
+priv fn how_many(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+priv fn one_of(flag: Option<str>, positional: Option<str>) -> str fails { Trouble } {
+    if flag is .Some(_) && positional is .Some(_) { fail Trouble { message: "Name the checkout once: as DIRECTORY or with --repo." } }
+    flag.clone() ?? positional.clone() ?? "."
+}
+
+priv fn kept_at(repo: str, base: Option<str>, head: Option<str>, state: Option<str>) -> raven.host.Options
+    needs { std.sys.Fs, std.sys.Env } fails { Trouble, raven.host.Refused } {
+    let shelf = if state is .Some(dir) {
+        if dir.is_empty() { fail Trouble { message: "--state needs a folder." } }
+        raven.host.Shelf { dir: absolute(dir)? }
+    } else { raven.host.Shelf.at_home()? }
+    raven.host.Options { repo: repo.clone(), base: base.clone(), head: head.clone(), shelf }
+}
+
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    if path.starts_with("/") { return path.clone() }
+    let here = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => fail Trouble { message: "Could not tell which folder this is." } }
+    std.path.join(here, path)
+}
+
+priv fn checkout_root(h: raven.host.Host) -> str { h.root() ?? "" }
+
+/// A name for the file as asked, which may be a folder to put it in.
+priv fn named(out: str, name: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    if out.is_empty() { fail Trouble { message: "--out needs a file." } }
+    let folder = match try std.sys.Fs.stat(out) { .Ok(st) => st.kind is .Dir, .Err(_) => out.ends_with("/") }
+    if folder { std.path.join(out, name) } else { out.clone() }
+}
+
+/// Here, unless here is inside the checkout: a file there would show up in the change it is about.
+priv fn folder_for(root: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
+    let here = absolute(".")?
+    if !within(here, root) { return here }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let downloads = std.path.join(home, "Downloads")
+        if (try std.sys.Fs.stat(downloads)) is .Ok(st) && st.kind is .Dir && !within(downloads, root) { return downloads }
+    }
+    std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+}
+
+priv fn within(path: str, root: str) -> bool { path == root || path.starts_with("$root/") }
+
+/// The name, or the name with a number: a file that is there already is somebody's.
+priv fn unused(folder: str, name: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let stem = name[..name.len() - ".raven.html".len()].clone()
+    let first = std.path.join(folder, name)
+    if !(std.sys.Fs.exists(first) ?? true) { return first }
+    for n in 2..MAX_TRIES {
+        let path = std.path.join(folder, "$stem-$n.raven.html")
+        if !(std.sys.Fs.exists(path) ?? true) { return path }
+    }
+    fail Trouble { message: "$folder has $MAX_TRIES files of that name. Name another with --out." }
+}

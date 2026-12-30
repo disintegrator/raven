@@ -1,0 +1,299 @@
+namespace raven
+
+// `raven review`: asks a person for a review, and waits for what they say. That goes to standard output and
+// nothing else does; where the page is goes to standard error. The answer is in the review's own store, put
+// there when the reviewer pressed send: this command, or the next one, takes it from there.
+
+/// No answer: nobody gave one yet, which is not that the change is fine.
+priv const NO_ANSWER: u8 = 3
+priv const TAKE_NS: u64 = 1_000_000_000
+
+@derive(cli.Command)
+priv struct ReviewArgs {
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "the checkout to review (default: where you are)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same") repo: Option<str>
+    @cli.Command(value_name: "REV", help: "review against this branch or commit (default: what the branch builds on)") base: Option<str>
+    @cli.Command(value_name: "REV", help: "review this commit (default: the working files)") head: Option<str>
+    @cli.Command(value_name: "TEXT", help: "call the review this") title: Option<str>
+    @cli.Command(value_name: "DIR", help: "keep reviews here") state: Option<str>
+    @cli.Command(value_name: "MINUTES", help: "end with no answer after this long (default: wait until there is one)") wait: Option<str>
+    @cli.Command(help: "say where the page is and leave: the answer is kept for the next command") no_wait: bool
+    @cli.Command(help: "don't ask GitHub for the branch's pull request, its base and its title") no_pr: bool
+    @cli.Command(help: "print one JSON record") json: bool
+    @cli.Command(help: "open a browser on this machine") open: bool
+    @cli.Command(help: "open none") no_open: bool
+    @cli.Command(help: "publish the page over your tailnet") tailscale: bool
+    @cli.Command(help: "don't, whatever the settings say") no_tailscale: bool
+    @cli.Command(help: "serve the page from this command: it ends with it") no_background: bool
+    @cli.Command(value_name: "N", help: "with --no-background: the port (default: any)") port: Option<u16>
+}
+
+@derive(cli.Command)
+priv struct ServeArgs {
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "the checkout to review (default: where you are)") directory: Option<str>
+    @cli.Command(value_name: "DIR", help: "the same") repo: Option<str>
+    @cli.Command(value_name: "REV", help: "review against this branch or commit") base: Option<str>
+    @cli.Command(value_name: "REV", help: "review this commit (default: the working files)") head: Option<str>
+    @cli.Command(value_name: "TEXT", help: "call the review this") title: Option<str>
+    @cli.Command(value_name: "DIR", help: "keep reviews here") state: Option<str>
+    @cli.Command(help: "don't ask GitHub for the branch's pull request, its base and its title") no_pr: bool
+    @cli.Command(help: "open a browser on this machine") open: bool
+    @cli.Command(help: "open none") no_open: bool
+    @cli.Command(help: "publish the page over your tailnet") tailscale: bool
+    @cli.Command(help: "don't, whatever the settings say") no_tailscale: bool
+    @cli.Command(value_name: "N", help: "the port (default: any)") port: Option<u16>
+}
+
+/// `--x` and `--no-x`, of which one at most may be said.
+priv fn choice(yes: bool, no: bool, name: str) -> Option<bool> fails { Trouble } {
+    if yes && no { fail Trouble { message: "--$name and --no-$name can't both be meant." } }
+    if yes { .Some(true) } else if no { .Some(false) } else { .None }
+}
+
+priv fn folder(directory: Option<str>, repo: Option<str>) -> str fails { Trouble } {
+    if directory is .Some(_) && repo is .Some(_) { fail Trouble { message: "Name the folder once: as DIRECTORY or with --repo." } }
+    if directory is .Some(d) { d.clone() } else if repo is .Some(r) { r.clone() } else { "." }
+}
+
+/// Minutes, also with a point: 0.5.
+priv fn minutes(text: str) -> u64 fails { Trouble } {
+    let n = std.num.parse_f64(text) catch { std.Malformed { .. } => fail Trouble { message: "--wait takes a number of minutes, like --wait 30." } }
+    if !(n > 0.0) || n > 100_000.0 { fail Trouble { message: "--wait takes a number of minutes, like --wait 30." } }
+    (n * 60_000.0).to_u64() * MS
+}
+
+/// What a command answers, as JSON.
+@derive(std.Json)
+priv struct Outcome {
+    /// `commented`, `approved`, `asked` or `none`.
+    decision: str
+    message: str
+    comments: Vec<OutComment>
+    questions: Vec<raven.contract.Question>
+    review: About
+}
+
+@derive(std.Json)
+priv struct OutComment {
+    path: str
+    line: u64
+    end_line: u64
+    side: raven.contract.SideName
+    body: str
+    quote: str
+    @std.Json(omit_empty) author: Option<str>
+}
+
+@derive(std.Json)
+priv struct About {
+    @std.Json(omit_empty) title: Option<str>
+    base: str
+    head: str
+    files: u64
+    additions: u64
+    deletions: u64
+    @std.Json(omit_empty) url: Option<str>
+}
+
+pub fn review_command(args: Vec<str>) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<ReviewArgs>("raven review", built_version(), args)?
+    try {
+        let wait_ns = if a.wait is .Some(text) { minutes(text)? } else { 0 }
+        if a.no_wait && (a.no_background || a.wait is .Some(_)) { fail Trouble { message: "--no-wait leaves at once, so it goes with neither --wait nor --no-background." } }
+        if a.port is .Some(_) && !a.no_background { fail Trouble { message: "--port goes with --no-background. The background process has its port from the settings." } }
+        let ask = OpenPage {
+            repo: folder(a.directory, a.repo)?, base: a.base.clone(), head: a.head.clone(), state: a.state.clone(), title: a.title.clone(), pull_request: !a.no_pr,
+            tailscale: choice(a.tailscale, a.no_tailscale, "tailscale")?, browser: choice(a.open, a.no_open, "open")?,
+        }
+        let k = known(ask)
+        // Read here first: a change that can't be read is said here, and not in a page.
+        let host = raven.host.Host.new(raven.host.Options {
+            repo: std.sys.Fs.resolve(ask.repo) catch { std.sys.IoError { .. } => fail Trouble { message: "There is no folder ${ask.repo}." } },
+            base: k.base.clone(), base_why: k.base_why.clone(), head: ask.head.clone(), shelf: shelf_at(ask.state)?, agent: true, agent_name: "A command",
+        })
+        let about = opened_in(mut host, k.title)?
+        // From here on a signal is an answer like another: the command says that there is none.
+        let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+        defer signals.close() ?? ()
+        let server = if a.no_background { Own.start(a.port)? } else { Own.none(runtime_dir()?) }
+        let got = try ask_for_page(server.dir.clone(), ask, k, if a.no_background { .Some(a.port ?? 0) } else { .None })
+        match move got {
+            .Ok((page, line)) => {
+                let l = move line
+                about.url = .Some(page.best())
+                say_where(about, page)
+                let code: Result<u8, std.sys.IoError> = if a.no_wait { try { put_line(if a.json { std.json.encode(about) } else { page.best() })?; 0 } } else {
+                    std.sys.Stdio.eprintln("Waiting for an answer in the browser${if page.browser_opened { ", which is opening" } else { "" }}. Ctrl+C stops waiting${if a.no_background { " and ends the page" } else { "; the page stays" }}.")
+                    try wait_for_answer(mut host, about, mut l, signals, wait_ns, a.json, !a.no_background)
+                }
+                l.close()
+                server.end()
+                code?
+            },
+            .Err(Trouble { message }) => { server.end(); refused(message) },
+        }
+    } catch {
+        Trouble { message } => refused(message),
+        e => fail e,
+    }
+}
+
+/// Opens the change, and says what there is to review.
+priv fn opened_in(mut host: raven.host.Host, title: Option<str>) -> About
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let said = host.handle(raven.contract.Request { id: 1, command: .Open { base: .None, head: .None } })
+    for m in said {
+        match m {
+            .Answer { answer: .Opened { change, .. }, .. } => return About {
+                title: title.clone(), base: change.base.rev.clone(), head: if change.head.commit is .Some(_) { change.head.rev.clone() } else { "the working files" },
+                files: change.files.len(), additions: change.totals.additions, deletions: change.totals.deletions, url: .None,
+            },
+            .Failed { message, .. } => fail Trouble { message: message.clone() },
+            _ => (),
+        }
+    }
+    fail Trouble { message: "The change could not be read." }
+}
+
+priv fn say_where(about: About, page: Page) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("raven: review${if about.title is .Some(t) { " of \"$t\"" } else { "" }} (${how_many(about.files, "file", "files")}, +${about.additions} -${about.deletions} against ${about.base})")
+    if page.existing { std.sys.Stdio.eprintln("  This review was open already: the same page as before.") }
+    if page.tailnet is .Some(url) { std.sys.Stdio.eprintln("  $url\n    on your tailnet") }
+    std.sys.Stdio.eprintln("  ${page.url}\n    on this machine")
+    for n in page.notes { std.sys.Stdio.eprintln("  $n") }
+}
+
+
+priv fn put_line(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("${text.trim_end()}\n"))?
+}
+
+/// Takes the answer when there is one, prints it, and only then says that it has it: one that isn't printed
+/// is kept for the next command.
+priv fn wait_for_answer(mut host: raven.host.Host, about: About, mut line: Line, signals: std.sys.SignalWatcher, wait_ns: u64, json: bool, stays: bool) -> u8
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now() + wait_ns
+    let id: u64 = 2
+    let after = if stays { "The page stays open at ${about.url ?? ""}: run the command again to wait for its answer." } else { "Run the command again to ask again: marks and comments are kept." }
+    while true {
+        id += 1
+        for m in host.handle(raven.contract.Request { id, command: .Take }) {
+            match m {
+                .Answer { answer: .Taken { answer: .Some(got) }, .. } => {
+                    put_line(if json { std.json.encode(outcome(got, about)) } else { got.text.clone() }) catch { e => {
+                        std.sys.Stdio.eprintln("raven: nobody reads what this command says, so the answer is kept for the next.")
+                        fail e
+                    } }
+                    for t in host.handle(raven.contract.Request { id: id + 1, command: .Took { ticket: got.ticket.clone() } }) {
+                        if t is .Failed { message, .. } { std.sys.Stdio.eprintln("raven: the answer above could not be marked as sent, so the next command gets it again: $message") }
+                    }
+                    return 0
+                },
+                // The store is busy, or the disk is full: that may pass, and the page says so too.
+                .Failed { code, message, .. } => if !(code is .Failed) { std.sys.Stdio.eprintln("raven: $message"); return 1 },
+                _ => (),
+            }
+        }
+        let now = std.sys.Clock.now()
+        if wait_ns != 0 && now >= until { return unanswered("Nobody answered the review in time.", after, about, json) }
+        let pause = if wait_ns != 0 { std.num.min(TAKE_NS, until - now) } else { TAKE_NS }
+        if std.sys.Signals.wait(signals, .Some(pause))? is .Some(_) { return unanswered("The command stopped waiting before the review was answered.", after, about, json) }
+        if line.hear(0) is .Gone { return unanswered("The page's server ended before the review was answered.", "Run the command again to ask again: marks and comments are kept.", about, json) }
+    }
+    1
+}
+
+priv fn unanswered(why: str, after: str, about: About, json: bool) -> u8 needs { std.sys.Stdio } {
+    let message = "$why $after"
+    put_line(if json { std.json.encode(Outcome { decision: "none", message, comments: [], questions: [], review: about.clone() }) } else { message }) ?? ()
+    NO_ANSWER
+}
+
+priv fn outcome(got: raven.contract.Delivery, about: About) -> Outcome {
+    let comments: Vec<OutComment> = []
+    for c in got.comments {
+        comments.push(OutComment { path: c.anchor.path.clone(), line: c.anchor.lines.start, end_line: c.anchor.lines.end, side: c.anchor.side, body: c.body.clone(), quote: c.anchor.quote.clone(), author: c.author.clone() })
+    }
+    let decision = match got.decision { .Comment => "commented", .Approve => "approved", .Ask => "asked" }
+    Outcome { decision, message: got.text.clone(), comments, questions: got.questions.clone(), review: about.clone() }
+}
+
+/// A server that a command has for itself, or none and where the background process is.
+priv linear struct Own { dir: str, child: Option<std.sys.IoChild> }
+
+pub fn Own.none(dir: str) -> Own { Own { dir: dir.clone(), child: .None } }
+
+/// It holds the server's standard input: the server ends when this command does, however that is.
+pub fn Own.start(port: Option<u16>) -> Own
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Process, std.sys.Clock } fails { Trouble } {
+    let above = runtime_dir()?
+    make_private(above)?
+    let dir = std.path.join(above, "own-${std.sys.Process.pid()}")
+    let args: Vec<str> = ["background", "run", "--owned", "--dir", dir.clone(), "--port", "${port ?? 0}", "--idle-ms", "0"]
+    let child = start_server(args, .Pipe, .Inherit, false)?
+    let own = Own { dir, child: .Some(move child) }
+    let until = std.sys.Clock.now() + SERVER_START_NS
+    while std.sys.Clock.now() < until {
+        match move Line.open(own.dir) { .Some(l) => { l.close(); return move own }, .None => () }
+        if own.left() { break }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    own.end()
+    fail Trouble { message: "The page's server did not start." }
+}
+
+pub fn Own.left(mut own: Own) -> bool needs { std.sys.Process, std.sys.Clock } {
+    match move std.mem.replace(mut own.child, .None) {
+        .Some(child) => {
+            let c = move child
+            let left = (c.try_wait() ?? .None) is .Some(_)
+            put_child(mut own.child, move c)
+            left
+        },
+        .None => false,
+    }
+}
+
+pub fn Own.end(move own: Own) needs { std.sys.Process, std.sys.Clock } {
+    let Own { child, .. } = move own
+    end_child(move child, std.sys.Clock.now() + 8 * SECOND)
+}
+
+/// `raven serve`: the page with nobody waiting on it, until Ctrl+C.
+pub fn serve_command(args: Vec<str>) -> u8
+    needs { raven.engine.Code, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, std.sys.IoError } {
+    let a = cli.parse_versioned<ServeArgs>("raven serve", built_version(), args)?
+    try {
+        let ask = OpenPage {
+            repo: folder(a.directory, a.repo)?, base: a.base.clone(), head: a.head.clone(), state: a.state.clone(), title: a.title.clone(), pull_request: !a.no_pr,
+            tailscale: choice(a.tailscale, a.no_tailscale, "tailscale")?, browser: choice(a.open, a.no_open, "open")?,
+        }
+        let signals = std.sys.Signals.open([.Int, .Term, .Hup])?
+        defer signals.close() ?? ()
+        let server = Own.start(a.port)?
+        match move (try ask_for_page(server.dir.clone(), ask, known(ask), .Some(a.port ?? 0))) {
+            .Ok((page, line)) => {
+                let l = move line
+                let ended = try serve_until(page, mut l, signals)
+                l.close()
+                server.end()
+                if ended? { refused("the page's server ended") } else { 0 }
+            },
+            .Err(Trouble { message }) => { server.end(); refused(message) },
+        }
+    } catch {
+        Trouble { message } => refused(message),
+        e => fail e,
+    }
+}
+
+/// Says whether the server went before anybody ended this.
+priv fn serve_until(page: Page, mut line: Line, signals: std.sys.SignalWatcher) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    put_line(page.best())?
+    for n in page.notes { std.sys.Stdio.eprintln("raven: $n") }
+    std.sys.Stdio.eprintln("Ctrl+C ends it.")
+    while std.sys.Signals.wait(signals, .Some(TAKE_NS))? is .None { if line.hear(0) is .Gone { return true } }
+    false
+}
