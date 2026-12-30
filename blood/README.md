@@ -11,11 +11,12 @@ lld). For example, Clang and lld 21 on Linux. On Apple silicon use macOS 15+, th
 tools and a build of LLVM that targets Wasm. Only the extra browser tests require
 Chrome. Set `RAVEN_TEST_CHROME` if the executable isn't `/usr/bin/google-chrome`.
 
-Install the [Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.28) on PATH beside
-its `std-store`, or use `mise exec github:anomalyco/blood@0.0.28 -- bash` for a shell with that
-version. The root `mise.toml` only lists workflow audit and release-note tools. From the repository root:
+With [mise](https://mise.jdx.dev/) activated, install the compiler pinned in the root `mise.toml`.
+Alternatively, put the [Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+on PATH beside its `std-store` and skip the first command. From the repository root:
 
 ```sh
+mise install github:anomalyco/blood
 git clone --depth 1 --branch v0.0.28 https://github.com/anomalyco/blood ../blood-src
 export BLOOD_SRC="$(cd ../blood-src && pwd)"
 blood --version
@@ -82,7 +83,6 @@ edit the native and Wasm copies of the contract separately.
 | `host/` | `raven.host`: [review state and requests](docs/host.md), delivery, agent and embedding adapters |
 | `app/` | `raven.main`: [commands and page server](docs/cli.md), [MCP and agent workflows](docs/agents.md), [sharing and import](docs/sharing.md). `raven.example.main` writes the contract example |
 | `web/` | `raven.web`: [the page](web/README.md), browser adapters and staged Wasm build. Has a build workspace of its own |
-| `agent/` | Patches for the optional Regolith interoperability check |
 | `../tools/` | Standard-library-only Blood workspace: page assembly, packaging, test drivers and integration suites |
 
 The agent skill bundled with Raven is `../skills/raven/SKILL.md`. The skill for **working on Blood**

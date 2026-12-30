@@ -43,20 +43,10 @@ pub linear struct Desk {
 pub struct Look {
     /// What the program says of its looks when it connects: an expression, or nothing.
     pub theme: str = ""
-    /// The frame's policy for scripts. Empty: as the patch has it.
-    pub script: str = ""
+    pub allow_wasm: bool = true
     /// What is in the frame. Empty: the page `raven host` gives.
     pub html: str = ""
     pub width: u64 = 1200
-}
-
-/// What the plugin allows scripts, as the patch in blood/agent has it after (`+`) and before (`-`).
-pub fn scripts(sign: str) -> str needs { std.sys.Fs } fails { lab.Error } {
-    let start = "$sign\t\"script-src "
-    for line in lab.read("blood/agent/regolith-csp.patch")?.lines() {
-        if line.starts_with(start) && line.ends_with("\",") { return line[start.len() - 11..line.len() - 2].clone() }
-    }
-    fail lab.trouble("the patch says nothing of scripts")
 }
 
 priv const OUTSIDE: str = r#"<!doctype html><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style><body></body>"#
@@ -81,7 +71,7 @@ priv const CONNECT: str = r#"((look) => {
 /// A stand-in for Pi Roam's Raven pane: the plugin's way with Raven's page, on a real `raven host`. The page
 /// has the headers the plugin gives it, is in the sandbox it puts it in, and gets a port of three methods.
 pub fn pane(w: lab.World, look: Look = Look {}) -> Desk needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
-    let script = if look.script == "" { scripts("+")? } else { look.script.clone() }
+    let script = if look.allow_wasm { "script-src 'unsafe-inline' 'wasm-unsafe-eval'" } else { "script-src 'unsafe-inline'" }
     let talk = Talk.start(w, ["host"])?
     errdefer Talk.close(move talk)
     let html = if look.html == "" {

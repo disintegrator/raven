@@ -1,3 +1,4 @@
 [tools]
 zizmor = "1.33.1"
 communique = "1.9.0"
+"github:anomalyco/blood" = "0.0.28"

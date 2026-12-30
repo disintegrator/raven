@@ -42,7 +42,7 @@ jobs:
         with:
           fetch-depth: 41 # compare the last 40 first-parent changes with Git
           persist-credentials: false
-      - run: scripts/ci-blood.sh
+      - uses: $/.github/actions/setup-blood
       - run: test -x /usr/bin/google-chrome
       - name: Check the program, developer tools, headless UI and Chrome workflows
         run: ./blood/check.sh --browser

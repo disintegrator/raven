@@ -30,8 +30,7 @@ a second language toolchain? Which of those tests actually need a browser?
    runs this gate. A passing native UI test cannot establish that a DOM adapter or frame works.
 5. **Keep outside integrations optional.** Language server fixtures are real processes. Native MCP
    tests speak the protocol rather than installing a client SDK. An installed server can be checked
-   explicitly. A separate interoperability check runs Regolith's own suite with its prerequisites
-   in a disposable copy. It does not change an installed plugin or run as part of Raven's gate.
+   explicitly. Frame tests use a local host fixture rather than an installed plugin.
 
 ## Costs
 

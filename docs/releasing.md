@@ -41,12 +41,14 @@ nor a server installed beside it. A browser displays the review.
 two jobs run: the Blood checks with Chrome and Git history, and the native build matrix. `CI passed` is the single check for branch protection. `scripts/porcelain.sh` refuses
 a changed checkout or files left untracked. Generated artifacts belong under the ignored build folders.
 
-`.github/workflows/build.yml` is shared with the release. `scripts/ci-blood.sh` pins the compiler
-archives by digest and the UI sources by commit in the runner's temporary directory. Each runner
-builds and runs its own artifact, including the CLI tests. A final job checks the notices match,
+`.github/workflows/build.yml` is shared with the release. The shared
+[setup action](../.github/actions/setup-blood/action.yml) uses `jdx/mise-action` to install Blood
+from `mise.toml`. It checks out the UI at the revision in `blood/package.lock` and installs Clang
+and the Wasm linker with the platform package manager. Each runner
+builds and runs its own artifact, including the CLI tests. Only release runs upload these artifacts
+and run **Collect binaries**. That job checks the notices match,
 combines and verifies `SHA256SUMS`, and collects the three binaries. When upgrading Blood, update
-the workspace pin, package lock, browser build, license check and runner pins together. Get fresh
-archive digests from the upstream release; do not disable the checks.
+the mise and workspace pins, package lock, browser build and license check together.
 
 ## Releasing
 

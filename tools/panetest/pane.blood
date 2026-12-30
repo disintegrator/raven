@@ -1,5 +1,4 @@
-// The review page as a build has it, in the pane of `pane`, on a real `raven host`. The frame's policy is the
-// plugin's own with blood/agent/regolith-csp.patch applied; without it the page has to say so.
+// Run the packaged page in a sandboxed frame with and without permission to compile Wasm.
 namespace panetest
 
 priv const HELLO: str = "return \"hello \""
@@ -127,7 +126,7 @@ fn keeps() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fai
     let w = world()?
     defer lab.World.close(move w)
     runs_and_reaches_nothing(w)?
-    let d = pane(w, Look { script: scripts("-")? })?
+    let d = pane(w, Look { allow_wasm: false })?
     defer Desk.close(move d)
     d.wait(d.frame.text("WebAssembly").first(), "why it doesn't run")?
     lab.has(d.browser.text(d.frame.css("#error"))?, "Update its Raven plugin", "what to do about it")?

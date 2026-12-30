@@ -14,7 +14,7 @@ review in Git, in a file someone else opens and in a pane of another program?
 
 1. **Blood 0.0.28, pinned.** The language is pre-alpha. A different compiler, standard library or
    UI source tree is not an upgrade to take by accident. `blood/workspace.blood` names the compiler,
-   `blood/package.lock` the libraries. CI checks the compiler archive and the matching UI revision.
+   `blood/package.lock` the libraries. CI installs the compiler through mise and uses the locked UI revision.
 2. **The contract has no I/O.** Its records, requests and answers build for native code and Wasm.
    `raven.engine` reads Git and code through services; pure code assembles the change. A test can
    supply a change without a checkout. `raven.host` keeps a review, decides who may do what and

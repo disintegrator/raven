@@ -20,7 +20,7 @@ pub fn main() -> u8 {
             s.case("an agent explains while the page is open", try explains())
             s.case("it looks like the program around it, and changes with it under a comment being written", try changes())
             s.case("in a narrow pane everything is in reach", try narrow())
-            s.case("the policy: with the patch the page runs and reaches nothing, without it it says why", try keeps())
+            s.case("the frame allows Wasm but no network or eval, and explains when Wasm is blocked", try keeps())
         }
         if only is "" | "together" {
             s.case("an agent asks for a review, and the reviewer answers in the browser", try together())

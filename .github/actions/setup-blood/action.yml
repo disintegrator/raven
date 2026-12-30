@@ -1,0 +1,51 @@
+name: Set up Blood
+description: Install the compiler from mise.toml and use the UI sources locked by Raven.
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      with:
+        version: 2026.11.12
+        install_args: github:anomalyco/blood
+
+    # The compiler release doesn't include pkg/ui. All Blood packages share one revision.
+    - name: Read the UI revision from the package lock
+      id: source
+      shell: bash
+      run: |
+        revision=$(awk -F '"' '/^ +commit: / {print $2}' blood/package.lock | sort -u)
+        [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected one locked Blood revision' >&2; exit 1; }
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: anomalyco/blood
+        ref: ${{ steps.source.outputs.revision }}
+        path: blood/out/blood-src
+        persist-credentials: false
+
+    - name: Set up the platform linker and fetch locked packages
+      shell: bash
+      env:
+        BLOOD_TOOLCHAIN_AUTO: '0'
+      run: |
+        if [[ $RUNNER_OS = macOS ]]; then
+          brew install llvm lld
+          cc="$(brew --prefix llvm)/bin/clang"
+          ld="$(brew --prefix lld)/bin/wasm-ld"
+        else
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18
+          cc=/usr/bin/clang-18
+          ld=/usr/bin/wasm-ld-18
+        fi
+        "$cc" --version
+        "$ld" --version
+        blood --version
+        (cd blood && blood pkg fetch)
+        {
+          echo "BLOOD_SRC=$PWD/blood/out/blood-src"
+          echo "BLOOD_CC=$cc"
+          echo "BLOOD_WASM_LD=$ld"
+          echo 'BLOOD_TOOLCHAIN_AUTO=0'
+          echo 'BLOOD_OFFLINE=1'
+        } >> "$GITHUB_ENV"

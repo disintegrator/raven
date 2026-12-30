@@ -88,10 +88,8 @@ or approval. Where the client supports MCP tasks the wait can be a background ta
 bundles the [Raven skill](skills/raven/SKILL.md). The agent tools can't approve, see unsent drafts
 or authorize a repository. This is a limit on the tools, not a sandbox for a shell running as you.
 
-**Pi Roam:** `raven host` runs a review in the foreground for a pane owned by another program. The
-Regolith Raven plugin speaks its protocol, but **its frame policy must allow Wasm**. See the
-[patch and test instructions](blood/docs/agents.md#pi-roam) before switching the pane to this binary.
-The patch adds `'wasm-unsafe-eval'`, not general JavaScript evaluation. It is not applied by Raven.
+**Embedding:** `raven host` runs a review in the foreground for a pane owned by another program.
+Its [frame policy](blood/docs/agents.md#frame-policy) must allow WebAssembly compilation.
 
 [Agents and embedding](blood/docs/agents.md) · [Direct host](blood/docs/host.md) · [Wire format](blood/docs/contract.md)
 

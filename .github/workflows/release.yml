@@ -66,6 +66,7 @@ jobs:
     uses: $/.github/workflows/build.yml
     with:
       version: ${{ needs.version.outputs.tag }}
+      release: true
 
   # Signs a packslip for the binaries: their digests, platforms and download URLs, signed keylessly with
   # this job's identity, so `packslip install github.com/disintegrator/raven` can pick and check one. It
