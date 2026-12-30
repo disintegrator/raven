@@ -1,6 +1,6 @@
 --- a/plugins/raven/test/blood.test.ts
 +++ b/plugins/raven/test/blood.test.ts
-@@ -151,3 +151,92 @@
+@@ -151,3 +151,98 @@
  const inputOf = (input: unknown) =>
  	((input as { input?: Record<string, unknown> } | undefined)?.input ?? {}) as Record<string, unknown>;
  
@@ -51,13 +51,19 @@
 +	const { x, y, width, height } = await browser.box(FRAME);
 +	const at = { x: x + width / 2, y: y + height - 90, button: "left", clickCount: 1 };
 +	await new Promise((resolve) => setTimeout(resolve, 1500));
-+	for (const type of ["mousePressed", "mouseReleased"]) await browser.call("Input.dispatchMouseEvent", { type, ...at });
-+	await browser.wait(focused);
++	const focusCode = async () => {
++		for (const type of ["mousePressed", "mouseReleased"]) await browser.call("Input.dispatchMouseEvent", { type, ...at });
++		await browser.wait(focused);
++	};
++	await focusCode();
 +	await key("c");
 +	await new Promise((resolve) => setTimeout(resolve, 300));
 +	await browser.call("Input.insertText", { text: "Why not a word?" });
 +	await key("Enter", 2);
 +	await until(() => kept().review.comments.length === 1, "the comment");
++	// The comment can be on disk before the frame has heard back. Shortcuts typed
++	// into the still-focused text area are not page shortcuts. Click the code again.
++	await focusCode();
 +	await picture(browser, "blood-commented");
 +	await key("s");
 +	await new Promise((resolve) => setTimeout(resolve, 500));
