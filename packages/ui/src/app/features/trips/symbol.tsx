@@ -13,7 +13,7 @@ import { Tag } from '../../components/tag.tsx';
 import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { lookupQuery, preciseQuery } from '../../data/queries.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { Declaration } from './code-lines.tsx';
 import { LocGroups, LocRow, MoveButton, OutsideSection, Preview, Section, Where, type From } from './locations.tsx';
 import { Notice } from './notice.tsx';
@@ -153,8 +153,8 @@ function Box({ children }: { children: ReactNode }) {
 }
 
 const styles = stylex.create({
-  about: { paddingBlock: '12px 2px', paddingInline: 14 },
-  name: { fontFamily: font.mono, fontSize: 15, fontWeight: 600, lineHeight: 1.3, wordBreak: 'break-all' },
+  about: { paddingBlock: '12px 2px', paddingInline: panel.inset },
+  name: { fontFamily: font.mono, fontSize: font.title, fontWeight: 600, lineHeight: 1.3, wordBreak: 'break-all' },
   tags: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 },
   // A tag that is still saying something: as long as it needs, cut where it must be.
   asking: {
@@ -162,14 +162,14 @@ const styles = stylex.create({
     flexGrow: 0,
     flexShrink: 1,
     minWidth: 0,
-    height: 19,
+    height: `calc(${font.tiny} + 8px)`,
     paddingInline: 6,
     overflow: 'hidden',
     boxShadow: `inset 0 0 0 1px ${color.lineStrong}`,
     color: color.textMuted,
-    fontSize: 11,
+    fontSize: font.tiny,
     fontWeight: 500,
-    lineHeight: '19px',
+    lineHeight: `calc(${font.tiny} + 8px)`,
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
@@ -189,8 +189,9 @@ const styles = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.line,
+    borderRadius: panel.radius,
     backgroundColor: color.surface1,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.5,
   },
   decide: { marginTop: 6 },
@@ -199,7 +200,7 @@ const styles = stylex.create({
     borderLeftWidth: 3,
     backgroundColor: `color-mix(in srgb, ${color.warn} 14%, transparent)`,
   },
-  faultTitle: { display: 'block', color: color.warn, fontSize: 13 },
+  faultTitle: { display: 'block', color: color.warn, fontSize: font.size },
   faultWhy: { marginTop: 4, fontFamily: font.mono, fontSize: font.codeSize, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   muted: { color: color.textMuted },
 });

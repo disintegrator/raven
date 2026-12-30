@@ -11,7 +11,7 @@ import { Sheet } from '../../components/sheet.tsx';
 import { Tag } from '../../components/tag.tsx';
 import { plural } from '../../lib/format.ts';
 import { usePending } from '../../lib/pending.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { OwnTools } from './own-tools.tsx';
 import { useServers } from './watch.ts';
 
@@ -138,21 +138,22 @@ function ServerRow({ server, status }: { server: LspServer; status: LspStatus })
 
 const styles = stylex.create({
   muted: { color: color.textMuted },
-  small: { fontSize: 12, lineHeight: 1.5 },
+  small: { fontSize: font.small, lineHeight: 1.5 },
   spaced: { maxWidth: '78ch', marginTop: 8, lineHeight: 1.55 },
   nowrap: { whiteSpace: 'nowrap' },
-  code: { fontFamily: font.mono, fontSize: 11 },
+  code: { fontFamily: font.mono, fontSize: font.tiny },
   file: { fontFamily: font.mono, fontSize: font.codeSize },
   box: {
     marginBlock: 8,
     paddingBlock: 8,
     paddingInline: 10,
+    borderRadius: panel.radius,
     backgroundColor: `color-mix(in srgb, ${color.warn} 16%, transparent)`,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.5,
   },
   problems: { marginTop: 4, paddingInlineStart: 18, listStyleType: 'disc' },
-  heading: { marginBlock: '14px 6px', fontSize: 13, fontWeight: 600 },
+  heading: { marginBlock: '14px 6px', fontSize: font.size, fontWeight: 600 },
   table: { width: '100%', marginTop: 8, borderCollapse: 'collapse' },
   cell: {
     paddingBlock: 4,
@@ -166,20 +167,20 @@ const styles = stylex.create({
   columnHead: {
     borderTopWidth: 0,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 600,
   },
   why: {
     paddingTop: 0,
     borderTopWidth: 0,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.5,
   },
   fold: {
     paddingBlock: '8px 2px',
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 600,
     outlineStyle: 'solid',
     outlineColor: color.accentText,
@@ -195,7 +196,7 @@ const styles = stylex.create({
     borderColor: color.line,
     backgroundColor: color.surface1,
     fontFamily: font.mono,
-    fontSize: 12,
+    fontSize: font.codeSize,
     lineHeight: 1.5,
     overflow: 'auto',
     whiteSpace: 'pre',

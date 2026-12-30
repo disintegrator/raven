@@ -2,7 +2,7 @@
 // about it: the base it is against, a command waiting for its answer, whose copy it is.
 import * as stylex from '@stylexjs/stylex';
 import type { ReactNode } from 'react';
-import { color } from '../theme/tokens.stylex.ts';
+import { color, font, panel } from '../theme/tokens.stylex.ts';
 
 export interface BarProps {
   /** What the band is about, for those who cannot see it. */
@@ -30,8 +30,9 @@ const styles = stylex.create({
     marginTop: 8,
     paddingBlock: 6,
     paddingInline: 10,
+    borderRadius: panel.radius,
     backgroundColor: `color-mix(in srgb, ${color.accentText} 10%, transparent)`,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.45,
   },
   warn: { backgroundColor: `color-mix(in srgb, ${color.warn} 14%, transparent)` },

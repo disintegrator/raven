@@ -1,5 +1,5 @@
-// The app's colours and fonts, as variables every part styles itself with. The values here are the
-// dark theme's and the fonts of a page that names none: a host's own are set on the app's root
+// The app's colours, fonts and measures, as variables every part styles itself with. The values here are the
+// dark theme's, and the fonts and measures of a page that names none: a host's own are set on the app's root
 // (host.ts), where each variable is given again.
 import * as stylex from '@stylexjs/stylex';
 
@@ -45,6 +45,36 @@ export const font = stylex.defineVars({
   // In Paseo, --paseo-ui-font is the interface font it sets on the page.
   ui: "var(--paseo-ui-font, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif)",
   mono: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
+  // What is read, what stands beside it, and a title. Every other size of the app's text is a step from one of these.
+  size: '13px',
+  small: '12px',
+  title: '15px',
+  // Words in the code font beside others, which look larger than the interface font at the same size:
+  // paths and the names of units; and counts.
+  label: '11.5px',
+  tiny: '11px',
+  // The text of the header's buttons, of which there are many.
+  dense: '13px',
   codeSize: '12px',
   codeLine: '19px',
+});
+
+// Buttons, fields and choices.
+export const control = stylex.defineVars({
+  height: '26px',
+  smallHeight: '22px',
+  // The header's buttons: as tall as others, unless the host's are tall.
+  denseHeight: '26px',
+  radius: '6px',
+  // Inside one, before and after its words.
+  padding: '10px',
+  // Between two side by side.
+  gap: '7px',
+});
+
+// What holds text and controls: the header, panes, sheets, notes.
+export const panel = stylex.defineVars({
+  radius: '0px',
+  // Between its edge and what it holds.
+  inset: '14px',
 });

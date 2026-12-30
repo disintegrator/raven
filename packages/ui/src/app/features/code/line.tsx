@@ -91,14 +91,16 @@ export function codeHtml(toks: readonly Tok[], names: boolean): string {
   return piecesHtml(names ? piecesOf(toks) : toks.map((t) => (t.ident ? { ...t, ident: false } : t)), tokenClass);
 }
 
+// Room for five digits (about 0.6em each) and the space after them, on each side: 44px at the app's own
+// size of code. What stands under a line is set in by the same (comments/line-comment.tsx, notes/note-card.tsx).
 const styles = stylex.create({
   line: {
     display: 'grid',
-    gridTemplateColumns: `${lane.width} 44px 44px 16px minmax(0, 1fr)`,
+    gridTemplateColumns: `${lane.width} calc(8px + 3 * ${font.codeSize}) calc(8px + 3 * ${font.codeSize}) calc(4px + ${font.codeSize}) minmax(0, 1fr)`,
     minHeight: font.codeLine,
     position: 'relative',
   },
-  oneSide: { gridTemplateColumns: `${lane.width} 52px 16px minmax(0, 1fr)` },
+  oneSide: { gridTemplateColumns: `${lane.width} calc(16px + 3 * ${font.codeSize}) calc(4px + ${font.codeSize}) minmax(0, 1fr)` },
   add: { backgroundColor: color.addedBackground },
   remove: { backgroundColor: color.removedBackground },
   hit: { backgroundColor: `color-mix(in srgb, ${color.warn} 28%, transparent)` },

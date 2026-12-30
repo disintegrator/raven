@@ -106,6 +106,26 @@ export interface HostTheme {
   codeFontSize?: number;
   /** The host's interface font stack, when it does not already apply one to the page. */
   fontUi?: string;
+  // The host's measures, in CSS pixels, for a review that is to look a part of it. Each stands on its
+  // own: one left out is the app's, which is the number given here.
+  /** What is read (13), and what stands beside it, small controls included (12). */
+  uiFontSize?: number;
+  smallFontSize?: number;
+  /** The height of a line of code (19; with a codeFontSize, 1.6 of it). */
+  codeLineHeight?: number;
+  /** A button, a field or a choice (26); and a small one (22), which the header's are too where this is given. */
+  controlHeight?: number;
+  smallControlHeight?: number;
+  /** The corners of a control (6), and of a sheet, a pane or a note (0). */
+  controlRadius?: number;
+  panelRadius?: number;
+  /** Between controls side by side (7), and inside one, beside its words (10). */
+  controlGap?: number;
+  controlPadding?: number;
+  /** Between the edge of the header, a pane or a sheet and what it holds (14). */
+  contentGap?: number;
+  /** What a sheet, a list or a passing message casts: a CSS box-shadow. */
+  shadow?: string;
 }
 
 export const DARK_THEME: HostTheme = {

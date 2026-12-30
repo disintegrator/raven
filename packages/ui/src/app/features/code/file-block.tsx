@@ -326,7 +326,7 @@ const styles = stylex.create({
     color: color.textMuted,
     textDecorationLine: 'none',
     fontFamily: font.ui,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.45,
     textAlign: 'start',
     whiteSpace: 'normal',
@@ -342,7 +342,7 @@ const styles = stylex.create({
     // Code is not wrapped finer than this: a narrower pane scrolls across instead. Room for the
     // history lane when it is shown (blamed), the line numbers, and 64 columns of code (a monospaced
     // column is about 0.6em).
-    minWidth: `calc(58px + 104px + 64 * 0.6 * ${font.codeSize})`,
+    minWidth: `calc(58px + 20px + 7 * ${font.codeSize} + 64 * 0.6 * ${font.codeSize})`,
     marginBottom: 12,
     borderWidth: 1,
     borderStyle: 'solid',
@@ -390,7 +390,7 @@ const styles = stylex.create({
     borderTopStyle: 'solid',
     borderTopColor: color.line,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
   },
   lines: {
     overflowX: 'hidden',
@@ -411,7 +411,7 @@ const styles = stylex.create({
     backgroundColor: `color-mix(in srgb, ${color.removed} 7%, ${color.surface0})`,
     color: color.textMuted,
     fontFamily: font.ui,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.5,
     whiteSpace: 'normal',
   },
@@ -439,7 +439,7 @@ const styles = stylex.create({
     borderRadius: 0,
     backgroundColor: color.surface1,
     fontFamily: font.ui,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.45,
     textAlign: 'start',
   },

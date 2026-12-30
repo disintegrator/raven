@@ -118,7 +118,9 @@ StyleX, written beside the part they style: `const styles = stylex.create({...})
 the file, and `{...stylex.props(styles.a, on && styles.b)}` on the element. Its guide for agents
 is `packages/docs/static/llm/stylex-authoring.md` in github.com/facebook/stylex. Here besides:
 
-- Colours and fonts come from `theme/tokens.stylex.ts`, never written out in a part.
+- Colours and fonts come from `theme/tokens.stylex.ts`, never written out in a part. So do the measures
+  a host may set: the sizes of text, the height, corners and padding of controls, and the corners and
+  inset of what holds them. A size between two of them is a step from one (`calc(${font.size} + 3px)`).
 - A part's state is styled from the attribute ui-sdk puts on it, as a condition of the value:
   `color: { default: color.textMuted, '[data-checked]': color.text }`.
 - Longhand properties (`paddingInline`, `borderTopWidth`), as StyleX asks.

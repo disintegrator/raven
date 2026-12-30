@@ -1,7 +1,7 @@
 // A row of choices of which one is made: the two ways of listing the files, what a rule says.
 import * as stylex from '@stylexjs/stylex';
 import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/react/segmented-control';
-import { color, font } from '../theme/tokens.stylex.ts';
+import { color, control, font } from '../theme/tokens.stylex.ts';
 
 export interface Choice<T extends string> {
   value: T;
@@ -21,9 +21,11 @@ export interface SegmentedProps<T extends string> {
   size?: 'medium' | 'small';
   /** Each choice in the code font, as a pane's widths are. */
   mono?: boolean;
+  /** The choices are long: where the app is narrow, those past its edge take another row. */
+  wraps?: boolean;
 }
 
-export function Segmented<T extends string>({ label, value, onChange, choices, size = 'medium', mono }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ label, value, onChange, choices, size = 'medium', mono, wraps }: SegmentedProps<T>) {
   return (
     <SegmentedControl
       aria-label={label}
@@ -32,10 +34,10 @@ export function Segmented<T extends string>({ label, value, onChange, choices, s
         const chosen = choices.find((c) => c.value === next);
         if (chosen) onChange(chosen.value);
       }}
-      {...stylex.props(styles.control, size === 'small' && styles.small)}
+      {...stylex.props(styles.control, size === 'small' && styles.small, wraps && styles.wraps)}
     >
       {choices.map((c, i) => (
-        <SegmentedControlItem key={c.value} value={c.value} title={c.hint} aria-label={c.name} {...stylex.props(styles.item, i > 0 && styles.following, size === 'small' && styles.smallItem, mono && styles.mono)}>
+        <SegmentedControlItem key={c.value} value={c.value} title={c.hint} aria-label={c.name} {...stylex.props(styles.item, i > 0 && styles.following, size === 'small' && styles.smallItem, mono && styles.mono, wraps && styles.wrappedItem)}>
           {c.label}
         </SegmentedControlItem>
       ))}
@@ -43,23 +45,27 @@ export function Segmented<T extends string>({ label, value, onChange, choices, s
   );
 }
 
+const NARROW = '@container (max-width: 600px)';
+
 const styles = stylex.create({
   control: {
     display: 'inline-flex',
     flexGrow: 0,
     flexShrink: 0,
-    height: 26,
+    height: control.height,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
-    borderRadius: 6,
+    borderRadius: control.radius,
     overflow: 'hidden',
   },
-  small: { height: 22, fontSize: 12 },
+  small: { height: control.smallHeight, fontSize: font.small },
+  wraps: { flexWrap: { default: 'nowrap', [NARROW]: 'wrap' }, height: { default: control.height, [NARROW]: 'auto' } },
+  wrappedItem: { minHeight: { default: 'auto', [NARROW]: `calc(${control.height} - 2px)` } },
   item: {
     display: 'inline-flex',
     alignItems: 'center',
-    paddingInline: 11,
+    paddingInline: `calc(${control.padding} + 1px)`,
     whiteSpace: 'nowrap',
     cursor: 'pointer',
     color: { default: color.textMuted, ':hover': color.text, '[data-checked]': color.text },
@@ -70,8 +76,8 @@ const styles = stylex.create({
     outlineOffset: -2,
     outlineWidth: { default: 0, ':focus-visible': 2 },
   },
-  smallItem: { paddingInline: 8 },
-  mono: { paddingInline: 7, fontFamily: font.mono, fontSize: 11.5 },
+  smallItem: { paddingInline: `calc(${control.padding} - 2px)` },
+  mono: { paddingInline: `calc(${control.padding} - 3px)`, fontFamily: font.mono, fontSize: font.label },
   following: {
     borderInlineStartWidth: 1,
     borderInlineStartStyle: 'solid',

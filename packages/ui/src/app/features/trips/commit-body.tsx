@@ -15,7 +15,7 @@ import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { commitQuery, pullRequestQuery } from '../../data/queries.ts';
 import { count } from '../../lib/format.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { Section } from './locations.tsx';
 import { Notice } from './notice.tsx';
 
@@ -132,17 +132,17 @@ function Files({ commit: c }: { commit: CommitDetail }) {
 }
 
 const styles = stylex.create({
-  about: { paddingBlock: '12px 2px', paddingInline: 14 },
-  subject: { fontSize: 15, fontWeight: 600, lineHeight: 1.35 },
+  about: { paddingBlock: '12px 2px', paddingInline: panel.inset },
+  subject: { fontSize: font.title, fontWeight: 600, lineHeight: 1.35 },
   tags: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 },
-  sub: { display: 'flex', flexWrap: 'wrap', rowGap: 4, columnGap: 14, marginTop: 6, color: color.textMuted, fontSize: 12 },
+  sub: { display: 'flex', flexWrap: 'wrap', rowGap: 4, columnGap: 14, marginTop: 6, color: color.textMuted, fontSize: font.small },
   lead: { marginBlock: '2px 8px', lineHeight: 1.5 },
   muted: { color: color.textMuted },
   summary: {
     display: 'block',
     paddingBlock: '8px 2px',
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 600,
     cursor: 'pointer',
     outlineStyle: 'solid',
@@ -151,7 +151,7 @@ const styles = stylex.create({
     outlineWidth: { default: 0, ':focus-visible': 2 },
   },
   message: { lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' },
-  file: { display: 'flex', gap: 8, minWidth: 0, paddingBlock: 2, fontSize: 12 },
+  file: { display: 'flex', gap: 8, minWidth: 0, paddingBlock: 2, fontSize: font.small },
   path: { minWidth: 0, fontFamily: font.mono },
   grow: { flexGrow: 1 },
   code: { fontFamily: font.mono, fontSize: font.codeSize },

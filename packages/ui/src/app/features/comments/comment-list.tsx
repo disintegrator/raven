@@ -6,7 +6,7 @@ import { Button } from '../../components/button.tsx';
 import { Tag } from '../../components/tag.tsx';
 import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { useRemoveComment } from './write.ts';
 
 export function CommentList() {
@@ -54,6 +54,7 @@ const styles = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
+    borderRadius: panel.radius,
   },
   where: {
     display: 'flex',
@@ -62,9 +63,9 @@ const styles = stylex.create({
     gap: 6,
     color: color.textMuted,
     fontFamily: font.mono,
-    fontSize: 11.5,
+    fontSize: font.label,
   },
-  remove: { marginInlineStart: 'auto', fontFamily: font.ui, fontSize: 12 },
+  remove: { marginInlineStart: 'auto', fontFamily: font.ui, fontSize: font.small },
   quote: {
     marginBlock: 4,
     color: color.textMuted,

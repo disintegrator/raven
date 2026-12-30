@@ -17,7 +17,7 @@ import { loadChange } from '../../data/load.ts';
 import { appHotkeys } from '../../hotkeys.ts';
 import { count, plural } from '../../lib/format.ts';
 import { usePending } from '../../lib/pending.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, control, font, panel } from '../../theme/tokens.stylex.ts';
 import { WaitingBar } from '../answer/waiting-bar.tsx';
 import { useAnswer } from '../answer/watch.ts';
 import { BaseBar } from '../bases/base-bar.tsx';
@@ -156,7 +156,7 @@ const styles = stylex.create({
   header: {
     minWidth: 0,
     paddingBlock: '10px 8px',
-    paddingInline: 14,
+    paddingInline: panel.inset,
     borderBottomWidth: 1,
     borderBottomStyle: 'solid',
     borderBottomColor: color.line,
@@ -173,7 +173,7 @@ const styles = stylex.create({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-    fontSize: 15,
+    fontSize: font.title,
     fontWeight: 600,
     lineHeight: 1.3,
   },
@@ -184,7 +184,7 @@ const styles = stylex.create({
     columnGap: 12,
     marginTop: 2,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
   },
   code: { fontFamily: font.mono, fontSize: font.codeSize },
   added: { color: color.added },
@@ -193,7 +193,9 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     justifyContent: { default: 'flex-end', [NARROW]: 'flex-start' },
-    gap: 7,
+    gap: control.gap,
+    [control.height]: control.denseHeight,
+    fontSize: font.dense,
     flexGrow: 0,
     flexShrink: 0,
     marginLeft: { default: 'auto', [NARROW]: 0 },
@@ -216,7 +218,7 @@ const styles = stylex.create({
     gap: 14,
     marginTop: 4,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
   },
   folded: { display: 'inline-flex', gap: 8, color: color.text },
   grow: { flexGrow: 1 },

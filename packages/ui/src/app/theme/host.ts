@@ -2,8 +2,11 @@
 // that the ones worked out from others are worked out there too: a variable set higher up does not
 // follow one that is changed below it.
 import type { HostTheme } from '../../client.ts';
-import { color, font } from './tokens.stylex.ts';
+import { color, control, font, panel } from './tokens.stylex.ts';
 
+const px = (n: number | undefined) => (n === undefined ? undefined : `${n}px`);
+/** A size a step from one the host gave, never too small to read. */
+const step = (n: number | undefined, by: number) => (n === undefined ? undefined : px(Math.max(Math.min(n, 10), n + by)));
 const mix = (a: string, share: number, b: string) => `color-mix(in srgb, ${a} ${share}%, ${b})`;
 
 /** Each variable and what it is under this theme. Undefined leaves the variable as tokens.stylex.ts has it. */
@@ -37,11 +40,25 @@ function values(t: HostTheme): Array<[variable: string, value: string | undefine
     [color.syntaxNumber, t.dark ? '#79c0ff' : '#0550ae'],
     [color.syntaxFunction, t.dark ? '#d2a8ff' : '#8250df'],
     [color.syntaxType, t.dark ? '#ffa657' : '#953800'],
-    [color.shadow, t.dark ? '0 10px 30px rgba(0,0,0,.45)' : '0 10px 30px rgba(0,0,0,.16)'],
+    [color.shadow, t.shadow ?? (t.dark ? '0 10px 30px rgba(0,0,0,.45)' : '0 10px 30px rgba(0,0,0,.16)')],
     [font.ui, t.fontUi],
     [font.mono, t.fontMono],
-    [font.codeSize, t.codeFontSize ? `${t.codeFontSize}px` : undefined],
-    [font.codeLine, t.codeFontSize ? `${Math.round(t.codeFontSize * 1.6)}px` : undefined],
+    [font.size, px(t.uiFontSize)],
+    [font.title, step(t.uiFontSize, 2)],
+    [font.small, px(t.smallFontSize)],
+    [font.label, step(t.smallFontSize, -0.5)],
+    [font.tiny, step(t.smallFontSize, -1)],
+    [font.dense, px(t.smallFontSize)],
+    [font.codeSize, px(t.codeFontSize)],
+    [font.codeLine, px(t.codeLineHeight ?? (t.codeFontSize && Math.round(t.codeFontSize * 1.6)))],
+    [control.height, px(t.controlHeight)],
+    [control.smallHeight, px(t.smallControlHeight)],
+    [control.denseHeight, px(t.smallControlHeight)],
+    [control.radius, px(t.controlRadius)],
+    [control.padding, px(t.controlPadding)],
+    [control.gap, px(t.controlGap)],
+    [panel.radius, px(t.panelRadius)],
+    [panel.inset, px(t.contentGap)],
   ];
 }
 

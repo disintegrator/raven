@@ -8,7 +8,7 @@ import { useSay } from '../../components/toast.tsx';
 import { useLatestChange, useReloadChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { plural } from '../../lib/format.ts';
-import { color } from '../../theme/tokens.stylex.ts';
+import { color, font } from '../../theme/tokens.stylex.ts';
 
 type Where = 'mine' | 'global';
 
@@ -82,5 +82,5 @@ const styles = stylex.create({
     alignItems: 'flex-end',
     gap: 8,
   },
-  failure: { marginTop: 6, color: color.bad, fontSize: 12 },
+  failure: { marginTop: 6, color: color.bad, fontSize: font.small },
 });

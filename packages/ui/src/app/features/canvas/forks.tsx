@@ -3,6 +3,7 @@
 import * as stylex from '@stylexjs/stylex';
 import { Button } from '../../components/button.tsx';
 import { useReviewContext } from '../../data/context.ts';
+import { font } from '../../theme/tokens.stylex.ts';
 
 /** `of` names the pane, so that each count has a name of its own. */
 export function Forks({ n, of }: { n: number; of: string }) {
@@ -16,5 +17,5 @@ export function Forks({ n, of }: { n: number; of: string }) {
 }
 
 const styles = stylex.create({
-  forks: { fontSize: 12 },
+  forks: { fontSize: font.small },
 });

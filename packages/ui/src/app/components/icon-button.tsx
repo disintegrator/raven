@@ -4,7 +4,7 @@ import * as stylex from '@stylexjs/stylex';
 import type { StyleXStyles } from '@stylexjs/stylex';
 import { Button as Base } from '@ui-sdk/react/button';
 import type { ComponentProps } from 'react';
-import { color } from '../theme/tokens.stylex.ts';
+import { color, control, font } from '../theme/tokens.stylex.ts';
 
 export interface IconButtonProps extends Omit<ComponentProps<typeof Base>, 'className' | 'style' | 'aria-label'> {
   'aria-label': string;
@@ -21,12 +21,12 @@ const styles = stylex.create({
     placeItems: 'center',
     flexGrow: 0,
     flexShrink: 0,
-    width: 22,
-    height: 22,
-    borderRadius: 6,
+    width: control.smallHeight,
+    height: control.smallHeight,
+    borderRadius: control.radius,
     color: { default: color.textMuted, ':hover': color.text },
     backgroundColor: { default: 'transparent', ':hover': color.surface2 },
-    fontSize: 16,
+    fontSize: `calc(${font.small} + 4px)`,
     lineHeight: 1,
     cursor: 'pointer',
     outlineStyle: 'solid',

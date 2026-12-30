@@ -14,7 +14,7 @@ import { useChange, useOutline } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { linesHistoryQuery } from '../../data/queries.ts';
 import { count } from '../../lib/format.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { Section } from './locations.tsx';
 import { Notice } from './notice.tsx';
 
@@ -103,10 +103,10 @@ function Entry({ entry: e, oldest }: { entry: HistoryEntry; oldest: boolean }) {
 }
 
 const styles = stylex.create({
-  about: { paddingBlock: '12px 2px', paddingInline: 14 },
-  name: { fontFamily: font.mono, fontSize: 15, fontWeight: 600, lineHeight: 1.3, wordBreak: 'break-all' },
+  about: { paddingBlock: '12px 2px', paddingInline: panel.inset },
+  name: { fontFamily: font.mono, fontSize: font.title, fontWeight: 600, lineHeight: 1.3, wordBreak: 'break-all' },
   tags: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 },
-  sub: { marginTop: 6, color: color.textMuted, fontSize: 12 },
+  sub: { marginTop: 6, color: color.textMuted, fontSize: font.small },
   entry: { paddingBlock: 6, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: color.line },
   review: { paddingLeft: 9, boxShadow: `inset 3px 0 0 ${color.accentText}` },
   line: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 },
@@ -123,7 +123,7 @@ const styles = stylex.create({
     display: 'block',
     paddingTop: 2,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     cursor: 'pointer',
     outlineStyle: 'solid',
     outlineColor: color.accentText,

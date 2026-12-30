@@ -9,7 +9,7 @@ import { Button } from '../../components/button.tsx';
 import { Markdown } from '../../components/markdown.tsx';
 import { useReviewContext } from '../../data/context.ts';
 import { useGoToFile } from '../canvas/use-canvas.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { Prose } from '../notes/note-card.tsx';
 import { useInquiries, useRemoveNote } from '../notes/notes.ts';
 import { useWalk } from '../notes/walk.tsx';
@@ -95,11 +95,11 @@ const styles = stylex.create({
     gap: 12,
     // The pane's own border, in the notes' colour, marks it (pane-frame.tsx): the text sits on the pane.
     paddingBlock: '18px 20px',
-    paddingInline: 18,
-    fontSize: 13.5,
+    paddingInline: `calc(${panel.inset} + 4px)`,
+    fontSize: `calc(${font.size} + 0.5px)`,
   },
-  title: { margin: 0, color: color.note, fontSize: 18, fontWeight: 650, lineHeight: 1.3, overflowWrap: 'anywhere' },
-  begun: { color: color.textMuted, fontFamily: font.mono, fontSize: 11.5 },
+  title: { margin: 0, color: color.note, fontSize: `calc(${font.size} + 5px)`, fontWeight: 650, lineHeight: 1.3, overflowWrap: 'anywhere' },
+  begun: { color: color.textMuted, fontFamily: font.mono, fontSize: font.label },
   group: {
     display: 'flex',
     justifyContent: 'space-between',
@@ -111,14 +111,14 @@ const styles = stylex.create({
     borderBottomColor: color.line,
     color: color.textFaint,
     fontFamily: font.mono,
-    fontSize: 11.5,
+    fontSize: font.label,
   },
   stops: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8, margin: 0, paddingInlineStart: 24, listStyleType: 'decimal' },
-  stop: { color: color.textMuted, fontFamily: font.mono, fontSize: 11.5 },
+  stop: { color: color.textMuted, fontFamily: font.mono, fontSize: font.label },
   // A path is long: it wraps anywhere, as a button would not, rather than reach past the panel.
-  where: { maxWidth: '100%', fontFamily: font.mono, fontSize: 12, textAlign: 'start', whiteSpace: 'normal', overflowWrap: 'anywhere' },
+  where: { maxWidth: '100%', fontFamily: font.mono, fontSize: font.codeSize, textAlign: 'start', whiteSpace: 'normal', overflowWrap: 'anywhere' },
   stale: { color: color.warn },
-  gist: { marginBlockStart: 2, color: color.textMuted, fontFamily: font.ui, fontSize: 12.5, lineHeight: 1.45 },
+  gist: { marginBlockStart: 2, color: color.textMuted, fontFamily: font.ui, fontSize: `calc(${font.small} + 0.5px)`, lineHeight: 1.45 },
   foot: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', rowGap: 8, columnGap: 14, marginBlockStart: 4 },
   followups: { marginBlockStart: 0 },
   goneList: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },

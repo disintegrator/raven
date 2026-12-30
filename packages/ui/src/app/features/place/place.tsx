@@ -22,7 +22,7 @@ import { useReviewContext } from '../../data/context.ts';
 import { fileQuery } from '../../data/queries.ts';
 import { appHotkeys } from '../../hotkeys.ts';
 import { usePending } from '../../lib/pending.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, control, font } from '../../theme/tokens.stylex.ts';
 import { Forks } from '../canvas/forks.tsx';
 import { useMarkNames } from '../canvas/marked.ts';
 import { PaneFrame } from '../canvas/pane-frame.tsx';
@@ -190,6 +190,7 @@ export const RootPane = memo(function RootPane({ path, current, focused, width, 
                 <Button onClick={() => step(-1)}>Previous</Button>
                 <Button
                   look="primary"
+                  style={styles.long}
                   onClick={async () => {
                     await markFile();
                     step(1);
@@ -322,8 +323,14 @@ function Code({ file, whole, focus, unit, finding, findField, scroller, onCloseF
   );
 }
 
+// In a pane beside a conversation: buttons past its edge could not be reached.
+const NARROW = '@container (max-width: 600px)';
+
 const styles = stylex.create({
+  // Where the head may wrap, its name asks for little room, and takes what is left.
   title: {
+    flexGrow: { default: 0, [NARROW]: 1 },
+    flexBasis: { default: 'auto', [NARROW]: 48 },
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -332,7 +339,7 @@ const styles = stylex.create({
     fontSize: font.codeSize,
     fontWeight: 600,
   },
-  grow: { flexGrow: 1 },
+  grow: { flexGrow: { default: 1, [NARROW]: 0 } },
   same: { opacity: 0.6 },
   body: {
     position: 'relative',
@@ -345,8 +352,10 @@ const styles = stylex.create({
     // The code runs to the pane's edges: only the lines of text above and below it are set in.
     paddingBlock: '12px 80px',
   },
-  crumb: { marginBottom: 6, paddingInline: 12, color: color.textMuted, fontSize: 12 },
-  foot: { display: 'flex', gap: 8, marginTop: 7, paddingInline: 12 },
+  crumb: { marginBottom: 6, paddingInline: 12, color: color.textMuted, fontSize: font.small },
+  foot: { display: 'flex', flexWrap: { default: 'nowrap', [NARROW]: 'wrap' }, gap: `calc(${control.gap} + 1px)`, marginTop: 7, paddingInline: 12 },
+  // Wider than a narrow pane when the text is large: it then takes two lines.
+  long: { flexShrink: { default: 0, [NARROW]: 1 }, height: { default: control.height, [NARROW]: 'auto' }, minHeight: control.height, whiteSpace: { default: 'nowrap', [NARROW]: 'normal' } },
   hint: { alignSelf: 'center', color: color.textMuted },
   empty: {
     display: 'flex',

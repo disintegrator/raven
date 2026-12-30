@@ -1,7 +1,7 @@
 // A word or two that says what something is: what a rule sets, how a file stands.
 import * as stylex from '@stylexjs/stylex';
 import type { ReactNode } from 'react';
-import { color, font } from '../theme/tokens.stylex.ts';
+import { color, font, panel } from '../theme/tokens.stylex.ts';
 
 export type TagTone = 'plain' | 'good' | 'warn' | 'bad' | 'generated' | 'note';
 
@@ -20,15 +20,16 @@ const styles = stylex.create({
     alignItems: 'center',
     flexGrow: 0,
     flexShrink: 0,
-    height: 19,
+    height: `calc(${font.tiny} + 8px)`,
+    borderRadius: `min(${panel.radius}, 3px)`,
     paddingInline: 6,
     fontFamily: font.ui,
-    fontSize: 11,
+    fontSize: font.tiny,
     fontWeight: 600,
     lineHeight: 1,
     whiteSpace: 'nowrap',
   },
-  small: { height: 17, fontSize: 10.5 },
+  small: { height: `calc(${font.tiny} + 6px)`, fontSize: `calc(${font.tiny} - 0.5px)` },
 });
 
 const tones = stylex.create({

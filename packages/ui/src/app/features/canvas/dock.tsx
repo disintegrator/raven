@@ -7,7 +7,7 @@ import { useSyncExternalStore, type ReactNode } from 'react';
 import { RAIL_W, type Dock as DockAt } from '../../../model/canvas.ts';
 import { IconButton } from '../../components/icon-button.tsx';
 import { useReviewContext } from '../../data/context.ts';
-import { color } from '../../theme/tokens.stylex.ts';
+import { color, font } from '../../theme/tokens.stylex.ts';
 
 export function Dock({ dock, height, children }: { dock: DockAt; height: number; children: ReactNode }) {
   const { canvas } = useReviewContext();
@@ -77,7 +77,7 @@ const styles = stylex.create({
     backgroundColor: { default: 'transparent', ':hover': color.surface2 },
   },
   railButton: { width: 26, height: 26, fontSize: 15 },
-  railLabel: { writingMode: 'vertical-rl', color: color.textFaint, fontSize: 12 },
+  railLabel: { writingMode: 'vertical-rl', color: color.textFaint, fontSize: font.small },
   shadow: {
     position: 'absolute',
     inset: 0,

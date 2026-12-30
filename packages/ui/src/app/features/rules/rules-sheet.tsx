@@ -14,7 +14,7 @@ import { useReviewContext } from '../../data/context.ts';
 import { rulesQuery } from '../../data/queries.ts';
 import { count, plural } from '../../lib/format.ts';
 import { usePending } from '../../lib/pending.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { RuleForm } from './rule-form.tsx';
 
 const route = getRouteApi('/');
@@ -152,11 +152,12 @@ const styles = stylex.create({
     marginBlock: 8,
     paddingBlock: 8,
     paddingInline: 10,
+    borderRadius: panel.radius,
     backgroundColor: `color-mix(in srgb, ${color.warn} 16%, transparent)`,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.5,
   },
-  heading: { marginBlock: '14px 6px', fontSize: 13, fontWeight: 600 },
+  heading: { marginBlock: '14px 6px', fontSize: font.size, fontWeight: 600 },
   table: { width: '100%', borderCollapse: 'collapse' },
   cell: {
     paddingBlock: 4,
@@ -170,7 +171,7 @@ const styles = stylex.create({
   columnHead: {
     borderTopWidth: 0,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 600,
   },
   code: { fontFamily: font.mono, fontSize: font.codeSize },

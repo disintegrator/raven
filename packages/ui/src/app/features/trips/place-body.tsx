@@ -14,7 +14,7 @@ import { Tag } from '../../components/tag.tsx';
 import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { fileQuery, textQuery } from '../../data/queries.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { FileBlock } from '../code/file-block.tsx';
 import { NoteCard } from '../notes/note-card.tsx';
 import { useInquiries, useNotesOf } from '../notes/notes.ts';
@@ -110,8 +110,8 @@ function Failed({ error, live }: { error: unknown; live: boolean }) {
 }
 
 const styles = stylex.create({
-  about: { paddingBlock: '12px 2px', paddingInline: 14 },
-  move: { paddingInline: 14 },
+  about: { paddingBlock: '12px 2px', paddingInline: panel.inset },
+  move: { paddingInline: panel.inset },
   where: {
     display: 'flex',
     flexWrap: 'wrap',
@@ -119,7 +119,7 @@ const styles = stylex.create({
     gap: 6,
     color: color.textMuted,
     fontFamily: font.mono,
-    fontSize: 11.5,
+    fontSize: font.label,
   },
   preview: {
     marginBlock: '6px 8px',
@@ -129,5 +129,5 @@ const styles = stylex.create({
     borderColor: color.line,
     backgroundColor: color.surface0,
   },
-  muted: { color: color.textMuted, fontFamily: font.mono, fontSize: 11 },
+  muted: { color: color.textMuted, fontFamily: font.mono, fontSize: font.tiny },
 });

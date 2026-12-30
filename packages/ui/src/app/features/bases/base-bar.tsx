@@ -11,7 +11,7 @@ import { useSay } from '../../components/toast.tsx';
 import { useChange, useLatestChange, useReloadChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { count, plural } from '../../lib/format.ts';
-import { color } from '../../theme/tokens.stylex.ts';
+import { color, font } from '../../theme/tokens.stylex.ts';
 
 const totals = (t: BaseOption['total']) => `${plural(t.files, 'file')}, +${count(t.additions)} −${count(t.deletions)}`;
 
@@ -54,5 +54,5 @@ export function BaseBar() {
 
 const styles = stylex.create({
   note: { flexBasis: '100%', color: color.warn },
-  totals: { color: color.textMuted, fontSize: 11 },
+  totals: { color: color.textMuted, fontSize: font.tiny },
 });
