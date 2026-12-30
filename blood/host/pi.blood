@@ -1,0 +1,356 @@
+namespace raven.host
+
+/// The version of the protocol. A program that knows no such version stops at `hello`.
+pub const PI_VERSION: u64 = 1
+/// How long a page's question for what happened is held before it is answered with nothing. Whoever carries
+/// it gives a call two minutes.
+priv const HOLD_NS: u64 = 20_000_000_000
+/// A page that asked for nothing in this long is gone.
+priv const GONE_NS: u64 = 60_000_000_000
+priv const MAX_PAGES: u64 = 8
+priv const MAX_WAITING: u64 = 256
+priv const MAX_LATE: u64 = 64
+
+/// One checkout's review inside another program's window: the reviewer's page, which that program carries
+/// to and fro, and beside it an agent's tools. They are two hosts over one store, as two processes would be,
+/// so an agent is never given what the reviewer has not sent.
+pub struct Pi {
+    priv page: str
+    priv reviewer: Host
+    priv agent: Agent
+    /// Names each command the reviewer's host is given, so an answer that comes late finds its way.
+    priv next: u64 = 1
+    priv late: Vec<Late> = []
+    priv pages: Vec<PiSeen> = []
+}
+
+/// A command that is still to be answered.
+priv struct Late { id: u64, call: u64, page: str, request: u64 }
+
+/// A page: what happened that it has not heard of, and its question for that, when it is asking.
+priv struct PiSeen {
+    name: str
+    waiting: Vec<raven.contract.Message> = []
+    held: Option<u64> = .None
+    /// When it was last heard of.
+    since: u64
+}
+
+pub fn Pi.new(move reviewer: Host, move agent: Host, move page: str) -> Pi {
+    Pi { page, reviewer, agent: Agent { host: agent } }
+}
+
+/// Whether somebody is looking at the review. Nobody else needs to hear that the checkout moved on.
+pub fn Pi.watched(p: Pi) -> bool { !p.pages.is_empty() }
+
+/// Answers one line. A question for what happened may be answered later, by `tell` or `rest`.
+pub fn Pi.line(mut p: Pi, mut nav: raven.engine.Nav, line: [u8]) -> Vec<str>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => return [] }
+    if text.trim().is_empty() { return [] }
+    let asked = match pi_request(text) {
+        .Ok(r) => r,
+        // Nobody can be told of a line that names no request.
+        .Err((id, why)) => return if id == 0 { [] } else { [pi_refusal(id, why)] },
+    }
+    match try p.carry_out(mut nav, asked) {
+        .Ok(lines) => lines,
+        .Err(why) => [pi_refusal(asked.id, why.message)],
+    }
+}
+
+priv fn Pi.carry_out(mut p: Pi, mut nav: raven.engine.Nav, r: PiRequest) -> Vec<str>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let result = match r.method {
+        "hello" => std.json.encode(PiVersion { version: PI_VERSION }),
+        "frame" => {
+            if p.page.is_empty() { fail broken("This Raven was built without its page.") }
+            std.json.encode(PiPage { html: p.page.clone() })
+        },
+        "open" => p.open(mut nav, pi_input<PiOpen>(r.input)?)?,
+        "rpc" => return p.rpc(mut nav, r.id, pi_input<PiRpc>(r.input)?)?,
+        "prepare" => p.prepare(mut nav, pi_input<PiPrepare>(r.input)?)?,
+        "ack" => {
+            p.need_open(mut nav)?
+            let review = p.reviewer.ask_review(.Ack { ticket: pi_input<PiAck>(r.input)?.ticket })?
+            std.json.encode(PiReceipt { delivered: true, closed: false, review })
+        },
+        "describe" => std.json.encode(p.agent.describe()?),
+        "inquiry" => {
+            let i = pi_input<PiInquiry>(r.input)?
+            let stops: Vec<AgentStop> = []
+            for s in i.stops { stops.push(AgentStop { path: s.path.clone(), line: s.line, end_line: s.end_line, body: s.body.clone() }) }
+            std.json.encode(p.agent.explain(i.title, i.summary, i.numbered ?? false, stops)?)
+        },
+        "remove" => titled(p.agent.remove(pi_input<PiIds>(r.input)?.ids)?),
+        "order" => titled(p.agent.order(pi_input<PiIds>(r.input)?.ids)?),
+        "focus" => {
+            let folds: Vec<raven.contract.FoldAsk> = []
+            for f in pi_input<PiFolds>(r.input)?.folds {
+                let lines = span(.Some(f.line), f.end_line)? ?? raven.contract.Lines { start: f.line, end: f.line }
+                let side: raven.contract.SideName = if f.side is .Some(.Old) { .Base } else { .Head }
+                folds.push(raven.contract.FoldAsk { path: f.path.clone(), side, lines, why: f.why.clone() })
+            }
+            let kept: Vec<PiFold> = []
+            for f in p.agent.fold(folds)? {
+                kept.push(PiFold { path: f.path.clone(), side: .Some(if f.side is .Base { .Old } else { .New }), line: f.lines.start, end_line: .Some(f.lines.end), why: f.why.clone() })
+            }
+            std.json.encode(kept)
+        },
+        "view" => {
+            let shown = pi_input<PiView>(r.input)?.shown
+            p.agent.show_as(shown)?
+            std.json.encode(PiView { shown })
+        },
+        "reply" => {
+            let replies: Vec<raven.contract.ReplyTo> = []
+            for one in pi_input<PiReplies>(r.input)?.replies { replies.push(raven.contract.ReplyTo { question: one.id.clone(), body: one.body.clone() }) }
+            p.agent.reply(replies)?
+            std.json.encode(PiReplied { replied: replies.len() })
+        },
+        "diagram" => std.json.encode(check_diagram(pi_input<PiSource>(r.input)?.source)),
+        "share" => fail Refused { code: .Unavailable, message: "A review is saved as a file with \"raven share\", in a shell." },
+        _ => fail bad("There is no method \"${r.method}\"."),
+    }
+    [pi_answer(r.id, result)]
+}
+
+priv fn titled(list: Vec<raven.contract.Inquiry>) -> str {
+    let out: Vec<PiTitled> = []
+    for q in list { out.push(PiTitled { id: q.id.clone(), title: q.title.clone() }) }
+    std.json.encode(out)
+}
+
+/// The change for whoever asks. The page is the reviewer's, and gets the review with it. Anybody else, which
+/// is an agent's tool, is told what is under review and changes nothing the reviewer looks at.
+priv fn Pi.open(mut p: Pi, mut nav: raven.engine.Nav, o: PiOpen) -> str
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let head: Option<str> = if o.head is .Some(_) { o.head.clone() } else if o.scope is .Some(.Committed) { .Some("HEAD") } else { .None }
+    let messages: Option<Vec<raven.contract.Message>> = .None
+    let change = if o.page is .Some(page) {
+        check_page(page)?
+        let _ = p.seen(page)?
+        let was = p.reviewer.open_id()
+        let answer = p.reviewer.ask_with(mut nav, .Open { base: o.base.clone(), head })?
+        p.moved_on(was)
+        let .Opened { change, .. } = answer else { fail broken("The answer was not the change.") }
+        let named = change.clone()
+        messages = .Some([.Answer { id: 0, answer }])
+        named
+    } else {
+        p.agent.open()?.0
+    }
+    let commit = if change.head.commit is .Some(c) { c.clone() } else { "" }
+    std.json.encode(PiOpened {
+        id: change.snapshot_id.clone(), key: change.snapshot_id.clone(), title: title_of(change),
+        base_ref: base_words(change), head: commit, worktree: commit.is_empty(),
+        total: PiTotal { files: change.totals.files, additions: change.totals.additions, deletions: change.totals.deletions },
+        base_note: change.base_note.clone(), messages,
+    })
+}
+
+/// The other pages are on what was open before. Each goes by the name of it, so the one that opened passes over it.
+priv fn Pi.moved_on(mut p: Pi, was: str) {
+    if was.is_empty() || was == p.reviewer.open_id() { return }
+    for i in 0..p.pages.len() { keep(mut p.pages[i].waiting, .Event { event: .ChangeStale { snapshot_id: was.clone() } }) }
+}
+
+priv fn Host.open_id(h: Host) -> str { if h.open is .Some(open) { open.id() } else { "" } }
+
+/// A program that was started again knows nothing of the page's review until something opens it.
+priv fn Pi.need_open(mut p: Pi, mut nav: raven.engine.Nav)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if p.reviewer.open is .None { let _ = p.reviewer.ask_with(mut nav, .Open { base: .None, head: .None })? }
+}
+
+/// Stages an answer. The program shows the text to the reviewer, sends it as them, and acknowledges it.
+priv fn Pi.prepare(mut p: Pi, mut nav: raven.engine.Nav, asked: PiPrepare) -> str
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    p.need_open(mut nav)?
+    let decision: raven.contract.Decision = match asked.decision { .Commented => .Comment, .Approved => .Approve, .Asked => .Ask }
+    match p.reviewer.ask_with(mut nav, .Prepare { snapshot_id: asked.change_set_id.clone(), decision, again: asked.ids.clone() })? {
+        .Prepared { ticket, text } => std.json.encode(PiPrepared { ticket: ticket.clone(), text: text.clone() }),
+        _ => fail broken("The answer was not staged."),
+    }
+}
+
+/// What the page asks through its window. Each thing that needs the reviewer's yes has a method of its own,
+/// which the program asks them about, so the page can't have it done as an ordinary command.
+priv fn Pi.rpc(mut p: Pi, mut nav: raven.engine.Nav, call: u64, r: PiRpc) -> Vec<str>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    match r.method {
+        // The second is what such a program knows to be a new change: its answer says which.
+        "raven.command" | "review.setBase" => {
+            let c = pi_input<PiCommand>(r.input)?
+            check_page(c.page)?
+            if !for_page(c.request.command) { fail Refused { code: .Unavailable, message: "Only the program around this page can do that." } }
+            let _ = p.seen(c.page)?
+            p.command(mut nav, call, c)?
+        },
+        "raven.events" => {
+            let page = pi_input<PiEvents>(r.input)?.page
+            check_page(page)?
+            p.wait(call, page)?
+        },
+        "lsp.trust" => {
+            let t = pi_input<PiTrust>(r.input)?
+            p.need_open(mut nav)?
+            if p.reviewer.open is .Some(open) && open.id() != t.change_set_id { fail Refused { code: .StaleSnapshot, message: "The change was read again since. Open it, then decide." } }
+            let answer = p.reviewer.ask_with(mut nav, .AllowTools { allow: t.allowed })?
+            [pi_answer(call, std.json.encode(PiMessages { key: .None, messages: [.Answer { id: 0, answer }] }))]
+        },
+        _ => fail bad("There is no method \"${r.method}\"."),
+    }
+}
+
+priv fn check_page(name: str) fails { Refused } {
+    if name.is_empty() || name.len() > 64 { fail bad("A page says which one it is.") }
+}
+
+/// Opening, staging, acknowledging and trust go by methods of their own. An answer goes to the conversation
+/// and is never left for whoever takes it.
+priv fn for_page(c: raven.contract.Command) -> bool {
+    match c {
+        .Open { .. } | .Prepare { .. } | .Ack { .. } | .Send { .. } | .AllowTools { .. } | .Share { .. } => false,
+        _ => for_reviewer(c),
+    }
+}
+
+/// Gives a command to the reviewer's host. What has no answer yet is remembered.
+priv fn Pi.command(mut p: Pi, mut nav: raven.engine.Nav, call: u64, c: PiCommand) -> Vec<str>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let id = p.next
+    p.next += 1
+    let command = c.request.command.clone()
+    // The page names its own request; the host knows it by another number.
+    if command is .Cancel { request } {
+        let of: u64 = 0
+        for l in p.late { if l.page == c.page && l.request == request { of = l.id } }
+        command = .Cancel { request: of }
+    }
+    if p.late.len() >= MAX_LATE { fail Refused { code: .Unavailable, message: "Too much is asked at once. Ask again." } }
+    p.late.push(Late { id, call, page: c.page.clone(), request: c.request.id })
+    let was = p.reviewer.open_id()
+    let said = p.reviewer.handle_with(mut nav, raven.contract.Request { id, command })
+    p.moved_on(was)
+    p.tell(said)
+}
+
+/// Sends what the reviewer's host said where it belongs: an answer to who asked, an event to every page.
+pub fn Pi.tell(mut p: Pi, move messages: Vec<raven.contract.Message>) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    for m in messages {
+        let id: u64 = match m { .Answer { id, .. } | .Failed { id, .. } => id, .Event { .. } => 0 }
+        if m is .Event { .. } {
+            for i in 0..p.pages.len() { keep(mut p.pages[i].waiting, m) }
+            continue
+        }
+        let .Some(at) = p.late.find_index({ l => l.id == id }) else { continue }
+        let l = p.late[at].clone()
+        p.late.retain { x => x.id != id }
+        let named: raven.contract.Message = match m {
+            .Answer { answer, .. } => .Answer { id: l.request, answer: answer.clone() },
+            .Failed { code, message, .. } => .Failed { id: l.request, code, message: message.clone() },
+            .Event { event } => .Event { event: event.clone() },
+        }
+        // What one page did to the review, the others hear of.
+        if named is .Answer { answer: .Review { review }, .. } {
+            for i in 0..p.pages.len() {
+                if p.pages[i].name != l.page { keep(mut p.pages[i].waiting, .Event { event: .ReviewChanged { review: review.clone() } }) }
+            }
+        }
+        let key: Option<str> = if named is .Answer { answer: .Opened { change, .. }, .. } { .Some(change.snapshot_id.clone()) } else { .None }
+        out.push(pi_answer(l.call, std.json.encode(PiMessages { key, messages: [named] })))
+    }
+    out.append_move(p.release())
+    out
+}
+
+/// Keeps an event for a page. Of the review as a whole only the last is of any use.
+priv fn keep(mut waiting: Vec<raven.contract.Message>, m: raven.contract.Message) {
+    if m is .Event { event: .ReviewChanged { .. } } {
+        waiting.retain { w => !(w is .Event { event: .ReviewChanged { .. } }) }
+    }
+    // A page that asks no more is let go long before this.
+    if waiting.len() < MAX_WAITING { waiting.push(m.clone()) }
+}
+
+/// The place of a page in the list, which it enters by being heard of.
+priv fn Pi.seen(mut p: Pi, name: str) -> u64 needs { std.sys.Clock } fails { Refused } {
+    let now = std.sys.Clock.now()
+    if p.pages.find_index({ s => s.name == name }) is .Some(i) {
+        if p.pages[i].held is .None { p.pages[i].since = now }
+        return i
+    }
+    if p.pages.len() >= MAX_PAGES { fail Refused { code: .Unavailable, message: "This review is open in too many places. Close one." } }
+    p.pages.push(PiSeen { name: name.clone(), since: now })
+    p.pages.len() - 1
+}
+
+/// Holds a page's question until something happened. A page has one: asking again ends the one before.
+priv fn Pi.wait(mut p: Pi, call: u64, page: str) -> Vec<str> needs { std.sys.Clock } fails { Refused } {
+    let i = p.seen(page)?
+    let out: Vec<str> = []
+    if p.pages[i].held is .Some(before) { out.push(nothing(before)) }
+    p.pages[i].held = .Some(call)
+    p.pages[i].since = std.sys.Clock.now()
+    out.append_move(p.release())
+    out
+}
+
+priv fn nothing(call: u64) -> str { pi_answer(call, "{\"messages\":[]}") }
+
+/// Answers every held question there is something for.
+priv fn Pi.release(mut p: Pi) -> Vec<str> needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    for i in 0..p.pages.len() {
+        let .Some(call) = p.pages[i].held else { continue }
+        if p.pages[i].waiting.is_empty() { continue }
+        let messages = std.mem.take(mut p.pages[i].waiting)
+        p.pages[i].held = .None
+        p.pages[i].since = std.sys.Clock.now()
+        out.push(pi_answer(call, std.json.encode(PiMessages { key: .None, messages })))
+    }
+    out
+}
+
+/// Answers what was held long enough, and forgets pages that are gone.
+pub fn Pi.rest(mut p: Pi) -> Vec<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let out: Vec<str> = []
+    for i in 0..p.pages.len() {
+        if p.pages[i].held is .Some(call) && now - p.pages[i].since >= HOLD_NS {
+            p.pages[i].held = .None
+            p.pages[i].since = now
+            out.push(nothing(call))
+        }
+    }
+    p.pages.retain { s => s.held is .Some(_) || now - s.since < GONE_NS }
+    out
+}
+
+/// The input ended: whatever is held is answered, so nobody waits for a program that is gone.
+pub fn Pi.finish(mut p: Pi) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in p.pages { if s.held is .Some(call) { out.push(nothing(call)) } }
+    p.pages.clear()
+    out
+}
+
+/// What other processes did to the review since the last look, and what was held long enough.
+pub fn Pi.look(mut p: Pi) -> Vec<str> needs { raven.engine.Code, std.sys.Fs, std.sys.Clock } {
+    let out = p.tell(p.reviewer.look())
+    out.append_move(p.rest())
+    out
+}
+
+/// Moves the language servers along, and answers what they were asked.
+pub fn Pi.step(mut p: Pi, mut nav: raven.engine.Nav) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    p.tell(p.reviewer.step(mut nav))
+}
+
+/// Whether the checkout still is what the pages show. Not asked while there are none.
+pub fn Pi.compare(mut p: Pi) -> Vec<str> needs { raven.engine.Source, std.sys.Clock } {
+    if !p.watched() { return [] }
+    p.tell(p.reviewer.compare())
+}

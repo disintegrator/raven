@@ -1,0 +1,203 @@
+namespace raven.host
+
+/// Remarks taken in from shared files, also those that were deleted since: they stay deleted.
+priv const MAX_TAKEN: u64 = 5000
+
+/// What a review keeps of being shared. In `Record`, so that it is written together with the comments.
+@derive(std.Json)
+pub struct Shared {
+    /// A random word that names this review in the files made from it. Empty until the first.
+    pub key: str = ""
+    pub taken: Vec<Taken> = []
+}
+
+/// A comment that came in a file. `origin` is its id there, and `local` the one it was given here.
+@derive(std.Json)
+pub struct Taken {
+    pub origin: str
+    pub local: str
+    /// Its writer's revision, and what it said, when it was taken.
+    pub revision: u64
+    pub said: str
+    /// The revision it had here then. With another, the reviewer reworded it.
+    pub was: u64
+}
+
+/// A comment that was reworded both here and by its writer. The review keeps its own.
+@derive(std.Json)
+pub struct ShareConflict {
+    pub id: str
+    pub author: str
+    pub path: str
+    pub line: u64
+    pub ours: str
+    pub theirs: str
+}
+
+/// What reading a file in did.
+@derive(std.Json)
+pub struct ImportReport {
+    pub title: str
+    pub by: str
+    pub added: u64 = 0
+    /// Its writer reworded it since it was last taken in. It counts as not sent again.
+    pub changed: u64 = 0
+    pub already: u64 = 0
+    /// The reviewer deleted it here, so it stays away.
+    pub removed: u64 = 0
+    /// The reviewer's own, which a file never changes.
+    pub own: u64 = 0
+    /// Of those added or changed: whose lines aren't as they were, so they stand with the code quoted in the file.
+    pub unplaced: u64 = 0
+    pub authors: Vec<str> = []
+    pub conflicts: Vec<ShareConflict> = []
+    /// The checkout isn't what the file was made of any more.
+    pub moved_on: bool = false
+}
+
+/// The id a comment has in a file: the one it came with, or its own under the review's key.
+pub fn Shared.origin_of(s: Shared, id: str) -> str {
+    for t in s.taken { if t.local == id { return t.origin.clone() } }
+    "${s.key}.$id"
+}
+
+/// A comment as the file has it: signed, and under an id no other review gives.
+pub fn Shared.sent_out(s: Shared, c: raven.contract.Comment, me: str) -> raven.contract.Comment {
+    let out = c.clone()
+    out.id = s.origin_of(c.id)
+    if c.author is .None { out.author = .Some(me.clone()) }
+    // A comment of somebody else's keeps counting by its writer's revisions, with ours on top.
+    for t in s.taken { if t.local == c.id { out.revision = t.revision + (c.revision - std.num.min(t.was, c.revision)) } }
+    out
+}
+
+/// Takes in the comments of a shared file. `open` is the checkout as it is now, and `same` says whether
+/// that is what the file was made of. Either all that can be taken is, or it fails and nothing should be kept.
+pub fn Record.take_shared(mut r: Record, open: Open, file: raven.contract.ShareFile, same: bool) -> ImportReport fails { Refused } {
+    let report = ImportReport { title: raven.contract.clean_name(file.title), by: raven.contract.clean_name(file.by), moved_on: !same }
+    let prints: Map<str, str> = Map.new()
+    for f in file.change.files { for u in f.units { prints.insert(u.key.clone(), u.fingerprint.clone()) } }
+    let own = "${r.shared.key}."
+    for c in file.review.comments {
+        if !r.shared.key.is_empty() && c.id.starts_with(own) { report.own += 1; continue }
+        check_shared(file, c)?
+        let author = raven.contract.clean_name(c.author ?? "")
+        if author.is_empty() { author = "A reader" }
+        let said = said_of(c)
+        let at = r.shared.taken.find_index { t => t.origin == c.id }
+        if at is .Some(i) {
+            let t = r.shared.taken[i].clone()
+            let .Some(k) = r.comments.find_index({ k => k.comment.id == t.local }) else { report.removed += 1; continue }
+            if c.revision < t.revision || t.said == said { report.already += 1; continue }
+            // The same revision that says something else isn't an edit by its writer.
+            // What is on its way to an agent stays as it was agreed to.
+            let waits = (try r.check_waiting(t.local)) is .Err(_)
+            if c.revision == t.revision || r.comments[k].comment.revision != t.was || waits {
+                report.conflicts.push(ShareConflict { id: t.local.clone(), author, path: c.anchor.path.clone(), line: c.anchor.lines.start, ours: r.comments[k].comment.body.clone(), theirs: c.body.clone() })
+                continue
+            }
+            let (anchor, fingerprint, placed) = place_shared(open, prints, c.anchor, same)
+            if !placed { report.unplaced += 1 }
+            r.comments[k].fingerprint = fingerprint
+            r.comments[k].comment.anchor = anchor
+            r.comments[k].comment.body = c.body.clone()
+            r.comments[k].comment.revision += 1
+            r.comments[k].comment.sent = false
+            r.shared.taken[i].revision = c.revision
+            r.shared.taken[i].said = said
+            r.shared.taken[i].was = r.comments[k].comment.revision
+            report.changed += 1
+        } else {
+            if r.shared.taken.len() >= MAX_TAKEN { fail bad("This review has taken in $MAX_TAKEN comments from shared files, which is all it can keep count of.") }
+            let (anchor, fingerprint, placed) = place_shared(open, prints, c.anchor, same)
+            if !placed { report.unplaced += 1 }
+            let id = r.new_id("c")?
+            r.comments.push(KeptComment { fingerprint, comment: raven.contract.Comment {
+                id: id.clone(), revision: 1, anchor, body: c.body.clone(), sent: false, outdated: false, at_ms: c.at_ms, author: .Some(author.clone()),
+            } })
+            r.shared.taken.push(Taken { origin: c.id.clone(), local: id, revision: c.revision, said, was: 1 })
+            report.added += 1
+        }
+        if !report.authors.contains(author) { report.authors.push(author) }
+    }
+    if report.added + report.changed > 0 { r.revision += 1 }
+    report
+}
+
+/// A file is somebody's word. What can't have been written by a page is refused, with the whole file.
+priv fn check_shared(file: raven.contract.ShareFile, c: raven.contract.Comment) fails { Refused } {
+    if c.id.is_empty() || c.id.len() > 128 { fail bad("The file has a comment with no usable id.") }
+    check_body(c.body)?
+    let a: view raven.contract.Anchor = c.anchor
+    if a.quote.len() > MAX_QUOTE_BYTES { fail bad("The file has a comment that quotes too much code.") }
+    if a.lines.end < a.lines.start || (a.lines.start == 0 && a.lines.end != 0) || a.lines.end > 100_000_000 { fail bad("The file has a comment on lines that can't be.") }
+    for f in file.change.files {
+        if f.path != a.path { continue }
+        for u in f.units { if u.key == a.unit { return } }
+    }
+    fail bad("The file has a comment on something that isn't in its change.")
+}
+
+/// Where a comment goes in the checkout, its unit's fingerprint to follow it by, and whether its lines are
+/// known to be there. Only then is the quote ours; otherwise it is the file's, and shown as such.
+priv fn place_shared(open: Open, prints: Map<str, str>, a: raven.contract.Anchor, same: bool) -> (raven.contract.Anchor, str, bool) {
+    if same {
+        if (try settle(open, a)) is .Ok((anchor, fingerprint)) { return (anchor, fingerprint, true) }
+    }
+    let out = a.clone()
+    let fingerprint = prints.lookup(a.unit) ?? ""
+    if !open.has_unit(out.unit) {
+        let .Some(key) = open.moved_to(fingerprint) else { return (out, fingerprint, false) }
+        let .Some(path) = open.path_of(key) else { return (out, fingerprint, false) }
+        out.unit = key
+        out.path = path
+    }
+    if open.unit(out.unit) is .Some(unit) { fingerprint = unit.fingerprint.clone() }
+    if a.lines.start == 0 { return (out, fingerprint, open.has_file(out.path)) }
+    let .Some(text) = open.text(out.path, out.side) else { return (out, fingerprint, false) }
+    let .Some(now) = find_quote(text, a.quote, a.lines) else { return (out, fingerprint, false) }
+    out.lines = now
+    (out, fingerprint, true)
+}
+
+/// What a comment says and where, to tell whether it changed.
+priv fn said_of(c: raven.contract.Comment) -> str {
+    let all = "${std.json.encode(c.anchor)}/${c.body}"
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(all)))
+}
+
+/// The summary for a person: what came, from whom, and what to look at.
+pub fn ImportReport.sentences(r: ImportReport) -> str {
+    let out = ""
+    let from = if r.authors.is_empty() { "" } else { ", from ${std.text.join(r.authors, " and ")}" }
+    if r.added + r.changed == 0 {
+        out.push("Nothing new in it.")
+    } else {
+        let parts: Vec<str> = []
+        if r.added > 0 { parts.push(if r.added == 1 { "1 new comment" } else { "${r.added} new comments" }) }
+        if r.changed > 0 { parts.push(if r.changed == 1 { "1 that was reworded" } else { "${r.changed} that were reworded" }) }
+        out.push("Took in ${std.text.join(parts, " and ")}$from. Not sent yet.")
+    }
+    out.push("\n")
+    if r.already > 0 { out.push("${n_of(r.already)} here already.\n") }
+    if r.removed > 0 { out.push("${n_of(r.removed)} deleted here before, and stayed away.\n") }
+    if r.moved_on { out.push("The checkout has changed since the file was made.\n") }
+    if r.unplaced > 0 { out.push("${if r.unplaced == 1 { "1 comment is" } else { "${r.unplaced} comments are" }} about lines that read otherwise now, and shown with the code as the file quotes it.\n") }
+    for c in r.conflicts {
+        out.push("Kept yours: the comment by ${c.author} on ${plain_line(c.path)}${if c.line > 0 { ", line ${c.line}" } else { "" }} was reworded in both places. Theirs now reads:\n")
+        for line in c.theirs.split("\n") { out.push("  > ${plain_line(line)}\n") }
+    }
+    out
+}
+
+priv fn n_of(n: u64) -> str { if n == 1 { "1 was" } else { "$n were" } }
+
+/// Without what a terminal would obey: the words are somebody else's.
+priv fn plain_line(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let n: u32 = c
+        if n == 9 { out.push(" ") } else if n < 32 || (n >= 127 && n < 160) { out.push("?") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}

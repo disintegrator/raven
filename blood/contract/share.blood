@@ -1,0 +1,146 @@
+namespace raven.contract
+
+/// The form of a shared review. A reader refuses any other.
+pub const SHARE_FORMAT: str = "raven.share"
+pub const SHARE_VERSION: u64 = 1
+
+/// The most a shared review may hold, as JSON. A page of 32-bit Wasm has to read it whole.
+pub const MAX_SHARE_BYTES: u64 = 67_108_864
+/// The most a shared file may be: what it holds, and the page.
+pub const MAX_SHARED_FILE_BYTES: u64 = 100_663_296
+pub const MAX_NAME_BYTES: u64 = 80
+
+/// Where the page takes what it is to show, once: the marker in `page.html`, and the element that takes
+/// its place. The browser runs nothing in it.
+pub const DATA_MARKER: str = "<!--raven:data-->"
+pub const DATA_START: str = "<script type=\"application/json\" id=\"raven-data\">"
+pub const DATA_END: str = "</script>"
+
+/// A review as one file holds it: the answers to what the page asks to show it, and no repository.
+/// Decision 0009. Nothing in it says where the checkout is.
+@derive(std.Json)
+pub struct ShareFile {
+    pub format: str
+    pub version: u64
+    /// This file's own. A copy that somebody saves is another.
+    pub id: str
+    /// Names the review it was made from, by a random word. A copy keeps it, and so finds its way back.
+    pub key: str
+    pub title: str
+    /// Who shared it.
+    pub by: str
+    pub at_ms: u64
+    /// Who saved this copy of it, with comments of their own.
+    @std.Json(omit_empty) pub copied_by: Option<str>
+    /// `root` is only the folder's name, and `review_id` is `key`.
+    pub change: Change
+    /// Every comment says whose it is, and has an id that no other review gives: `key.c1`.
+    pub review: Review
+    /// What `SavePage` kept.
+    @std.Json(omit_empty) pub page: Option<str>
+    pub contents: Vec<FileContent>
+    pub known: Vec<Known>
+    /// Lines of files that aren't part of the change, where a note or an open panel shows them.
+    pub excerpts: Vec<Excerpt>
+}
+
+/// The answer to one question the page asks. `asked` is `asked_as` of its command.
+@derive(std.Json)
+pub struct Known { pub asked: str, pub answer: Answer }
+
+/// What a page has to know of the file it is in. A host with a checkout doesn't send it.
+@derive(std.Json)
+pub struct SharedBy {
+    pub title: str
+    pub by: str
+    pub at_ms: u64
+    @std.Json(omit_empty) pub copied_by: Option<str>
+    /// The reader's name, or empty before they give one.
+    pub name: str
+    /// What the ids of the reader's own comments start with. Any other comment is somebody else's.
+    pub mine: str
+}
+
+/// A command as text to find its answer by, whichever snapshot it names.
+pub fn asked_as(command: Command, snapshot_id: str) -> str {
+    let text = std.json.encode(command)
+    if snapshot_id.is_empty() { text } else { text.replace("\"snapshot_id\":\"$snapshot_id\"", "\"snapshot_id\":\"\"") }
+}
+
+/// The data as it can stand in the page: no `<` is left that could end its element or open another.
+pub fn data_element(json: str) -> str { "$DATA_START${json.replace("<", "\\u003c")}$DATA_END" }
+
+/// The page with the data in it. `.None` when it has no place for any.
+pub fn share_html(page: str, json: str) -> Option<str> {
+    let at = page.find(DATA_MARKER) catch { std.NotFound { .. } => return .None }
+    let out = page[..at].clone()
+    out.push(data_element(json))
+    out.push(page[at + DATA_MARKER.len()..])
+    .Some(out)
+}
+
+/// What a shared file holds, as JSON. `.None` when it isn't one. Only text is looked at.
+pub fn share_json(html: str) -> Option<str> {
+    let at = html.find(DATA_START) catch { std.NotFound { .. } => return .None }
+    let from = at + DATA_START.len()
+    let end = html.find_from(DATA_END, from) catch { std.NotFound { .. } => return .None }
+    .Some(html[from..end].clone())
+}
+
+/// A name as it may stand in the review: one line, with nothing that can't be seen. Empty when nothing is left.
+pub fn clean_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        let n: u32 = c
+        // Controls, and what turns the direction of the text around it or hides in it.
+        if n < 32 || (n >= 127 && n < 160) || (n >= 0x200b && n <= 0x200f) || (n >= 0x2028 && n <= 0x202e) || (n >= 0x2060 && n <= 0x206f) || n == 0xfeff { continue }
+        let one = ""
+        std.text.push_char(mut one, c)
+        if out.len() + one.len() > MAX_NAME_BYTES { break }
+        out.push(one)
+    }
+    out.trim().clone()
+}
+
+/// A name for the file, from the review's title.
+pub fn share_name(title: str) -> str {
+    let out = ""
+    let gap = false
+    for b in std.bytes.of_str(std.text.ascii_lower_str(title)) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')) { gap = !out.is_empty(); continue }
+        if out.len() >= 60 { break }
+        if gap { out.push("-"); gap = false }
+        out.push(std.text.from_utf8([b]) ?? "")
+    }
+    if out.is_empty() { out = "review" }
+    "$out.raven.html"
+}
+
+test "data goes into the page and comes out as it went in, and can't leave its element" {
+    let page = "<!doctype html><head>$DATA_MARKER</head><script>run()</script>"
+    let hard = std.json.encode("</script><!--<SCRIPT>\u{2028} \"é\" \\u003c")
+    let html = share_html(page, hard) ?? ""
+    assert html.starts_with("<!doctype html><head>$DATA_START")
+    assert html.ends_with("$DATA_END</head><script>run()</script>")
+    assert std.json.decode<str>(share_json(html) ?? "")? == std.json.decode<str>(hard)?
+    assert !(share_json(html) ?? "").contains("<")
+    assert share_html("<html>", hard) is .None
+    assert share_json(page) is .None
+    assert share_json("$DATA_START{}") is .None
+}
+
+test "a question is the same one in another snapshot" {
+    let a: Command = .ReadFile { snapshot_id: "aa", path: "snapshot_id" }
+    let b: Command = .ReadFile { snapshot_id: "bb", path: "snapshot_id" }
+    assert asked_as(a, "aa") == asked_as(b, "bb")
+    assert asked_as(a, "aa") != asked_as(.ReadFile { snapshot_id: "aa", path: "b" }, "aa")
+}
+
+test "names are one line, and files are called what they are about" {
+    assert clean_name("  Rae\n\u{202E} Reader\u{0} ") == "Rae Reader"
+    assert clean_name("\t \u{200B}") == ""
+    assert clean_name("é".repeat(60)).len() == 80
+    assert share_name("Add Widgets: v2!") == "add-widgets-v2.raven.html"
+    assert share_name("../../été") == "t.raven.html"
+    assert share_name("漢字") == "review.raven.html"
+}

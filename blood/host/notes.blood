@@ -1,0 +1,311 @@
+namespace raven.host
+
+priv const MAX_TITLE_BYTES: u64 = 800
+priv const MAX_SUMMARY_BYTES: u64 = 49_152
+priv const MAX_NOTE_BYTES: u64 = 16_384
+priv const MAX_WHY_BYTES: u64 = 1200
+priv const MAX_STOPS: u64 = 40
+priv const MAX_INQUIRIES: u64 = 200
+priv const MAX_FOLDS: u64 = 400
+/// Where the reviewer's notes go when they name no line of inquiry.
+priv const OWN_TITLE: str = "Notes"
+
+@derive(std.Json)
+pub struct KeptFocus {
+    pub folds: Vec<KeptFold> = []
+    @std.Json(omit_empty) pub author: Option<raven.contract.Author> = .None
+    @std.Json(omit_empty) pub view: Option<raven.contract.View> = .None
+    pub asked: u64 = 0
+}
+
+/// `stale` when its lines read otherwise in the snapshot the record was carried to, or are no change there.
+@derive(std.Json)
+pub struct KeptFold { pub fold: raven.contract.Fold, pub quote: str, pub stale: bool }
+
+/// The files notes are about.
+pub fn Record.noted_paths(r: Record) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    for q in r.inquiries { for n in q.stops { seen.insert(n.path.clone()) } }
+    seen.items_view().to_vec()
+}
+
+/// What a note or a summary says now. `.None` when it is not there.
+pub fn Record.note_text(r: Record, on: raven.contract.NoteRef) -> Option<raven.contract.NoteText> {
+    for q in r.inquiries {
+        if q.id != on.inquiry { continue }
+        let .Some(id) = on.note else {
+            let said = q.summary.clone() ?? ""
+            return .Some(raven.contract.NoteText { title: q.title.clone(), text: said, author: q.author.clone(), path: .None, lines: .None, quote: "" })
+        }
+        for n in q.stops {
+            if n.id == id {
+                return .Some(raven.contract.NoteText { title: q.title.clone(), text: n.body.clone(), author: n.author.clone(), path: .Some(n.path.clone()), lines: n.lines, quote: n.quote.clone() })
+            }
+        }
+    }
+    .None
+}
+
+/// A note's lines follow the code they quote. Where that is gone, they stay and the note says so.
+pub fn Record.carry_notes(mut r: Record, open: Open, others: Others) -> bool {
+    let visible = false
+    for q in 0..r.inquiries.len() {
+        for i in 0..r.inquiries[q].stops.len() {
+            let text = open.head_text(others, r.inquiries[q].stops[i].path)
+            let lines = r.inquiries[q].stops[i].lines
+            let now = lines
+            let gone = true
+            if text is .Some(t) {
+                if lines is .Some(was) {
+                    if find_quote(t, r.inquiries[q].stops[i].quote, was) is .Some(found) {
+                        now = .Some(found)
+                        gone = false
+                    }
+                } else {
+                    gone = false
+                }
+            }
+            if gone != r.inquiries[q].stops[i].outdated || now != lines { visible = true }
+            r.inquiries[q].stops[i].outdated = gone
+            r.inquiries[q].stops[i].lines = now
+        }
+    }
+    visible
+}
+
+/// A fold holds only while its lines read as they did, and are still lines the change adds or removes.
+pub fn Record.carry_folds(mut r: Record, open: Open) -> bool {
+    let visible = false
+    let known: Map<str, Set<u64>> = Map.new()
+    for i in 0..r.focus.folds.len() {
+        let fold = r.focus.folds[i].fold.clone()
+        let stale = true
+        if open.text(fold.path, fold.side) is .Some(text) && find_quote(text, r.focus.folds[i].quote, fold.lines) is .Some(now) {
+            if open.changes(mut known, fold.path, fold.side, now) is .None {
+                stale = false
+                if now != fold.lines { visible = true }
+                r.focus.folds[i].fold.lines = now
+            }
+        }
+        if stale != r.focus.folds[i].stale { visible = true }
+        r.focus.folds[i].stale = stale
+    }
+    visible
+}
+
+/// The first of those lines that is no change, or `.None` when all are. `known` is kept from one call to the next.
+priv fn Open.changes(open: Open, mut known: Map<str, Set<u64>>, path: str, side: raven.contract.SideName, lines: raven.contract.Lines) -> Option<u64> {
+    let key = "${std.text.show(side)} $path"
+    if !known.contains(key) { known.insert(key.clone(), open.changed(path, side)) }
+    let .Some(changed) = known.get_view(key) else { return .Some(lines.start) }
+    for n in lines.start..=lines.end { if !changed.contains(n) { return .Some(n) } }
+    .None
+}
+
+/// Without `all`, an agent's view: the reviewer's own notes are theirs, and only their lines of inquiry are named.
+pub fn Record.shown_inquiries(r: Record, all: bool) -> Vec<raven.contract.Inquiry> {
+    let out = r.inquiries.clone()
+    if !all { for q in 0..out.len() { out[q].stops.retain { n => n.author.by is .Agent } } }
+    out
+}
+
+/// The folds that hold. What has something said about it is there to be read, so its fold is let go. An
+/// agent is not told of a draft that way: without `all`, only what it may know of counts.
+pub fn Record.shown_focus(r: Record, all: bool) -> raven.contract.Focus {
+    let folds: Vec<raven.contract.Fold> = []
+    for k in r.focus.folds {
+        if !k.stale && r.said_on(k.fold.path, k.fold.side, k.fold.lines, all) is .None { folds.push(k.fold.clone()) }
+    }
+    raven.contract.Focus { folds, author: r.focus.author.clone(), view: r.focus.view, asked: r.focus.asked }
+}
+
+/// What is said about some of those lines, as a word for it.
+priv fn Record.said_on(r: Record, path: str, side: raven.contract.SideName, lines: raven.contract.Lines, all: bool) -> Option<str> {
+    for k in r.comments {
+        if (all || k.comment.sent) && on_lines(k.comment.anchor, path, side, lines) { return .Some("a comment") }
+    }
+    for k in r.questions {
+        if (all || k.question.sent) && k.question.about is .Code { anchor } && on_lines(anchor, path, side, lines) { return .Some("a question") }
+    }
+    if side is .Base { return .None }
+    for q in r.inquiries {
+        for n in q.stops {
+            if n.path == path && !n.outdated && (all || n.author.by is .Agent) && n.lines is .Some(at) && meet(at, lines) { return .Some("a note") }
+        }
+    }
+    .None
+}
+
+priv fn on_lines(a: raven.contract.Anchor, path: str, side: raven.contract.SideName, lines: raven.contract.Lines) -> bool {
+    a.path == path && a.side == side && meet(a.lines, lines)
+}
+
+priv fn meet(a: raven.contract.Lines, b: raven.contract.Lines) -> bool { a.start <= b.end && b.start <= a.end }
+
+/// Checks where a note is, and quotes its lines. `name` is what to call it if that is wrong.
+priv fn place_note(open: Open, others: Others, stop: raven.contract.Stop, name: str) -> raven.contract.Note fails { Refused } {
+    let path = plain_path(stop.path)
+    if stop.body.trim().is_empty() { fail bad("$name says nothing.") }
+    if stop.body.len() > MAX_NOTE_BYTES { fail bad("$name is longer than $MAX_NOTE_BYTES bytes.") }
+    let .Some(text) = open.head_text(others, path) else { fail not_found("$name: there is no text of a file $path at head. Paths are from the root of the checkout.") }
+    let quote = ""
+    if stop.lines is .Some(at) {
+        let .Some(found) = lines_of(text, at.start, at.end) else { fail bad("$name: $path has no lines ${at.start} to ${at.end}.") }
+        if found.len() > MAX_QUOTE_BYTES { fail bad("$name is about too much code. Name fewer lines.") }
+        quote = found
+    }
+    raven.contract.Note { id: "", path, lines: stop.lines, body: stop.body.trim().clone(), author: raven.contract.Author { by: .Agent, name: "" }, quote, outdated: false }
+}
+
+/// Writes a line of inquiry, or one of the same title again. That keeps its id and place, and the ids of
+/// notes on the same lines, so what was asked under them stays. The reviewer's own notes on it stay too.
+pub fn Record.put_inquiry(mut r: Record, open: Open, others: Others, title: str, summary: str, numbered: bool, stops: Vec<raven.contract.Stop>, author: raven.contract.Author, now_ms: u64) -> str fails { Refused } {
+    let name = title.trim().clone()
+    if name.is_empty() || name.len() > MAX_TITLE_BYTES { fail bad("A line of inquiry has a title, of at most $MAX_TITLE_BYTES bytes.") }
+    if summary.trim().is_empty() { fail bad("A line of inquiry has a summary: it opens with it.") }
+    if summary.len() > MAX_SUMMARY_BYTES { fail bad("The summary is longer than $MAX_SUMMARY_BYTES bytes.") }
+    if raven.engine.check_markdown(summary) is .Some(why) { fail bad("In the summary: $why Nothing was written.") }
+    if stops.is_empty() || stops.len() > MAX_STOPS { fail bad("A line of inquiry has 1 to $MAX_STOPS stops.") }
+    let notes: Vec<raven.contract.Note> = []
+    for i in 0..stops.len() {
+        let n = place_note(open, others, stops[i], "Stop ${i + 1}")?
+        n.author = author.clone()
+        notes.push(n)
+    }
+    let at = r.inquiries.find_index { q => q.title == name }
+    let id = ""
+    let old: Vec<raven.contract.Note> = []
+    if at is .Some(k) {
+        if r.inquiries[k].author.by != author.by { fail conflict("The reviewer has notes called \"$name\". Choose another title.") }
+        id = r.inquiries[k].id.clone()
+        old = r.inquiries[k].stops.clone()
+    } else {
+        if r.inquiries.len() >= MAX_INQUIRIES { fail bad("This review has $MAX_INQUIRIES lines of inquiry, which is all it can hold.") }
+        id = r.next_id("i")
+    }
+    let kept: Set<str> = Set.new()
+    for i in 0..notes.len() {
+        for o in old {
+            if o.author.by == author.by && o.path == notes[i].path && o.lines == notes[i].lines && !kept.contains(o.id) {
+                notes[i].id = o.id.clone()
+                kept.insert(o.id.clone())
+                break
+            }
+        }
+        if notes[i].id.is_empty() { notes[i].id = r.next_id("n") }
+    }
+    for o in old { if o.author.by != author.by { notes.push(o.clone()) } }
+    let whole = raven.contract.Inquiry { id: id.clone(), title: name, summary: .Some(summary.trim().clone()), numbered, author: author.clone(), at_ms: now_ms, stops: notes }
+    if at is .Some(k) { r.inquiries[k] = whole } else { r.inquiries.push(whole) }
+    r.revision += 1
+    id
+}
+
+/// Adds the reviewer's note to a line of inquiry, or to their own.
+pub fn Record.add_note(mut r: Record, open: Open, others: Others, inquiry: Option<str>, stop: raven.contract.Stop, author: raven.contract.Author, now_ms: u64) fails { Refused } {
+    let note = place_note(open, others, stop, "The note")?
+    note.author = author.clone()
+    let at: Option<u64> = if inquiry is .Some(id) {
+        let .Some(k) = r.inquiries.find_index({ q => q.id == id }) else { fail not_found("That line of inquiry is not in the review any more.") }
+        .Some(k)
+    } else {
+        r.inquiries.find_index({ q => q.title == OWN_TITLE && q.author.by is .Reviewer })
+    }
+    note.id = r.next_id("n")
+    if at is .Some(k) {
+        if r.inquiries[k].stops.len() >= MAX_STOPS * 5 { fail bad("That line of inquiry can hold no more notes.") }
+        r.inquiries[k].stops.push(note)
+    } else {
+        if r.inquiries.len() >= MAX_INQUIRIES { fail bad("This review has $MAX_INQUIRIES lines of inquiry, which is all it can hold.") }
+        let id = r.next_id("i")
+        r.inquiries.push(raven.contract.Inquiry { id, title: OWN_TITLE, summary: .None, numbered: false, author: author.clone(), at_ms: now_ms, stops: [note] })
+    }
+    r.revision += 1
+}
+
+pub fn Record.remove_note(mut r: Record, inquiry: str, note: str) fails { Refused } {
+    let .Some(k) = r.inquiries.find_index({ q => q.id == inquiry }) else { fail not_found("That line of inquiry is not in the review any more.") }
+    let before = r.inquiries[k].stops.len()
+    r.inquiries[k].stops.retain { n => n.id != note }
+    if r.inquiries[k].stops.len() == before { fail not_found("That note is not in the review any more.") }
+    if r.inquiries[k].stops.is_empty() && r.inquiries[k].summary is .None { r.inquiries.retain { q => q.id != inquiry } }
+    r.revision += 1
+}
+
+pub fn Record.remove_inquiries(mut r: Record, ids: Vec<str>) fails { Refused } {
+    r.check_inquiries(ids)?
+    r.inquiries.retain { q => !ids.contains(q.id) }
+    r.revision += 1
+}
+
+pub fn Record.order_inquiries(mut r: Record, ids: Vec<str>) fails { Refused } {
+    r.check_inquiries(ids)?
+    let out: Vec<raven.contract.Inquiry> = []
+    for id in ids { for q in r.inquiries { if q.id == id { out.push(q.clone()) } } }
+    for q in r.inquiries { if !ids.contains(q.id) { out.push(q.clone()) } }
+    r.inquiries = out
+    r.revision += 1
+}
+
+priv fn Record.check_inquiries(r: Record, ids: Vec<str>) fails { Refused } {
+    if ids.is_empty() { fail bad("Name at least one line of inquiry.") }
+    let named: Set<str> = Set.new()
+    for id in ids {
+        if !named.insert(id.clone()) { fail bad("The line of inquiry $id is named twice. Nothing was changed.") }
+        if r.inquiries.find_index({ q => q.id == id }) is .None {
+            let there: Vec<str> = []
+            for q in r.inquiries { there.push(q.id.clone()) }
+            fail not_found("There is no line of inquiry $id. There are: ${std.text.join(there, ", ")}. Nothing was changed.")
+        }
+    }
+}
+
+/// Folds away runs of changed lines, in place of those before. Decision 0016: an agent hides lines, with a
+/// reason, and never changes any; and never all of a file, which is for the reviewer's rules.
+pub fn Record.fold(mut r: Record, open: Open, folds: Vec<raven.contract.FoldAsk>, author: raven.contract.Author) fails { Refused } {
+    if folds.len() > MAX_FOLDS { fail bad("A review has at most $MAX_FOLDS folds.") }
+    let known: Map<str, Set<u64>> = Map.new()
+    let taken: Map<str, Set<u64>> = Map.new()
+    let hidden: Map<str, u64> = Map.new()
+    let out: Vec<KeptFold> = []
+    for i in 0..folds.len() {
+        let f = folds[i].clone()
+        let name = "Fold ${i + 1} (${f.path}, lines ${f.lines.start} to ${f.lines.end})"
+        if f.why.trim().is_empty() || f.why.len() > MAX_WHY_BYTES { fail bad("$name says why, in at most $MAX_WHY_BYTES bytes.") }
+        let .Some(text) = open.text(f.path, f.side) else { fail not_found("$name: the change shows no such file on that side.") }
+        let .Some(quote) = lines_of(text, f.lines.start, f.lines.end) else { fail bad("$name: the file has no such lines on that side.") }
+        if open.changes(mut known, f.path, f.side, f.lines) is .Some(line) {
+            fail bad("$name: line $line is not one the change ${if f.side is .Head { "adds" } else { "removes" }}. A fold takes changed lines only.")
+        }
+        let key = "${std.text.show(f.side)} ${f.path}"
+        let mine = taken.lookup(key) ?? Set.new()
+        for n in f.lines.start..=f.lines.end { if !mine.insert(n) { fail bad("$name: line $n is on another fold.") } }
+        taken.insert(key, mine)
+        // Only what an agent may know of is named. A draft lets the fold go without a word.
+        if r.said_on(f.path, f.side, f.lines, false) is .Some(what) { fail conflict("$name: there is $what on those lines, so they are to be read.") }
+        hidden.insert(f.path.clone(), (hidden.lookup(f.path) ?? 0) + (f.lines.end - f.lines.start + 1))
+        let id = r.next_id("f")
+        out.push(KeptFold { fold: raven.contract.Fold { id, path: f.path, side: f.side, lines: f.lines, why: f.why.trim().clone() }, quote, stale: false })
+    }
+    for file in open.snapshot.change.files {
+        if hidden.lookup(file.path) is .Some(n) && n >= file.additions + file.deletions {
+            fail bad("The folds on ${file.path} take every line it changes. Leaving a file out is for the reviewer's rules: leave its telling lines unfolded.")
+        }
+    }
+    r.focus.author = if out.is_empty() { .None } else { .Some(author.clone()) }
+    r.focus.folds = out
+    r.revision += 1
+}
+
+pub fn Record.show_as(mut r: Record, view: raven.contract.View) {
+    r.focus.view = .Some(view)
+    r.focus.asked += 1
+    r.revision += 1
+}
+
+/// An id that was never used in this review.
+priv fn Record.next_id(mut r: Record, letter: str) -> str {
+    let n = r.next
+    r.next += 1
+    "$letter$n"
+}

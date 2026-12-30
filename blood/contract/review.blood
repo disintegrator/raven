@@ -10,6 +10,11 @@ pub struct Review {
     pub marks: Vec<Mark>
     pub comments: Vec<Comment>
     pub questions: Vec<Question>
+    /// In the order to list them.
+    pub inquiries: Vec<Inquiry>
+    pub focus: Focus
+    /// Sent, and not taken by an agent yet. Empty for an agent, which asks for it with `take`.
+    pub outgoing: Vec<Outgoing>
     /// Where the reviewer was.
     @std.Json(omit_empty) pub at: Option<Place>
 }
@@ -49,12 +54,13 @@ pub struct Place {
     pub column: u64 = 0
 }
 
-/// What a comment or a question is about.
+/// Lines of the change that are commented on or asked about.
 @derive(std.Json)
 pub struct Anchor {
     pub unit: str
     pub path: str
     pub side: SideName
+    /// 0 to 0 for a file with no text.
     pub lines: Lines
     /// Those lines as they read when it was written, to show once they are gone.
     pub quote: str
@@ -71,6 +77,8 @@ pub struct Comment {
     /// Its unit is gone.
     pub outdated: bool
     pub at_ms: u64
+    /// Who wrote it, when it was not the reviewer here: somebody the review was shared with.
+    @std.Json(omit_empty) pub author: Option<str>
 }
 
 /// A follow-up for the agent.
@@ -78,16 +86,53 @@ pub struct Comment {
 pub struct Question {
     pub id: str
     pub revision: u64
-    pub anchor: Anchor
+    pub about: About
     pub body: str
     pub sent: bool
+    /// What it is about is gone: the unit, the note, or the line of inquiry. `about` has it as it read.
     pub outdated: bool
     pub at_ms: u64
-    pub replies: Vec<Reply>
+    /// One. To say more, the reviewer asks another.
+    @std.Json(omit_empty) pub reply: Option<Reply>
 }
 
+/// What a question is about.
 @derive(std.Json)
-pub struct Reply { pub body: str, pub at_ms: u64 }
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum About {
+    Code { anchor: Anchor }
+    /// A note or a summary. Those on the same one are a thread: one at a time, in the order they come.
+    Note { on: NoteRef, was: NoteText }
+}
+
+/// What a note or a summary said. As it is now, or as it was when it went.
+@derive(std.Json)
+pub struct NoteText {
+    /// The title of its line of inquiry.
+    pub title: str
+    /// The note's, or the summary's.
+    pub text: str
+    pub author: Author
+    /// Where the note is. `.None` for a summary, and `lines` also for a note on a whole file.
+    @std.Json(omit_empty) pub path: Option<str>
+    @std.Json(omit_empty) pub lines: Option<Lines>
+    pub quote: str
+}
+
+/// In Markdown.
+@derive(std.Json)
+pub struct Reply { pub body: str, pub at_ms: u64, pub author: Author }
+
+/// An answer the reviewer agreed to, waiting for an agent to take it.
+@derive(std.Json)
+pub struct Outgoing {
+    pub ticket: str
+    pub decision: Decision
+    pub text: str
+    pub at_ms: u64
+    /// An approval of what is no longer there. No agent is given it: review again, or `Withdraw` it.
+    pub stale: bool
+}
 
 test "a mark stays through an unrelated edit and reopens when its unit changes" {
     let unit = Unit { key: "a#", kind: .Rest, name: "", fingerprint: "head:1", base: .None, head: .None, additions: 1, deletions: 0 }

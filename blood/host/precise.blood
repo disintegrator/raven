@@ -1,0 +1,77 @@
+// What a host does with language servers. The loop that runs it owns them, since they are processes to be
+// ended, and a host without them stays a plain value.
+namespace raven.host
+
+/// As `Host.handle`, with language servers to ask. A precise lookup has no answer here: it comes from `step`,
+/// under the same id.
+pub fn Host.handle_with(mut h: Host, mut nav: raven.engine.Nav, request: raven.contract.Request) -> Vec<raven.contract.Message>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match try h.ask_servers(mut nav, request) {
+        .Err(why) => return [.Failed { id: request.id, code: why.code, message: why.message }],
+        .Ok(.Some(answered)) => return answered,
+        .Ok(.None) => (),
+    }
+    let out = h.handle(request)
+    // Every answer that opened something else: `Open`, another base, a file shown.
+    if !out.is_empty() && out[0] is .Answer { answer: .Opened { .. }, .. } && h.open is .Some(open) { nav.review(open.snapshot) }
+    out
+}
+
+/// The messages for a request that is the servers' to answer, or `.None` for any other.
+priv fn Host.ask_servers(h: Host, mut nav: raven.engine.Nav, request: raven.contract.Request) -> Option<Vec<raven.contract.Message>>
+    needs { raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let answer: raven.contract.Answer = match request.command {
+        .LookUpPrecisely { from, name, .. } => {
+            h.admit(request.command)?
+            let .Some(open) = h.open else { fail broken("Nothing is open.") }
+            check_name(name)?
+            check_place(open, from)?
+            nav.look_up(request.id, from, name)
+            return .Some([])
+        },
+        .Cancel { request: which } => {
+            h.admit(request.command)?
+            nav.cancel(which)
+            .Done
+        },
+        .Servers => {
+            h.admit(request.command)?
+            .Servers { servers: nav.status() }
+        },
+        .AllowTools { allow } => {
+            h.admit(request.command)?
+            nav.allow_tools(allow) catch { f => fail broken(f.message()) }
+            .Servers { servers: nav.status() }
+        },
+        .RetryServers => {
+            h.admit(request.command)?
+            nav.retry()
+            .Servers { servers: nav.status() }
+        },
+        .Share { .. } => {
+            h.admit(request.command)?
+            // What the open panels show of the servers goes in the file. That takes at most ten seconds.
+            if !h.wants_servers() { return .None }
+            let (file, others) = h.share_with(mut nav, .None, 10_000_000_000)?
+            let out: Vec<raven.contract.Message> = [.Answer { id: request.id, answer: .Shared { name: file.name, data: file.data } }]
+            out.append_move(move others)
+            return .Some(out)
+        },
+        _ => return .None,
+    }
+    .Some([.Answer { id: request.id, answer }])
+}
+
+/// Moves the servers along, and gives what became of earlier lookups. Call it often while `nav.busy()`.
+pub fn Host.step(h: Host, mut nav: raven.engine.Nav) -> Vec<raven.contract.Message> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let out: Vec<raven.contract.Message> = []
+    let changed = false
+    for event in nav.step() {
+        match event {
+            .Answered { request, precise } => out.push(.Answer { id: request, answer: .Precise { precise: precise.clone() } }),
+            .Changed => { changed = true },
+        }
+    }
+    if changed && !h.options.agent && h.open is .Some(_) { out.push(.Event { event: .ServersChanged { servers: nav.status() } }) }
+    out
+}

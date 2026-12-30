@@ -2,7 +2,7 @@
   "snapshot": {
     "change": {
       "version": 1,
-      "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+      "review_id": "b849cd8f35cf442620f2bf919de9de28e036ba0aeefd78a2df97b454cfec9859",
       "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
       "root": "/home/me/a",
       "base": {
@@ -19,7 +19,9 @@
         "skipped": 1,
         "units": 2,
         "additions": 1,
-        "deletions": 1
+        "deletions": 1,
+        "skipped_additions": 0,
+        "skipped_deletions": 0
       },
       "files": [
         {
@@ -31,6 +33,12 @@
           "head_blob": "22bb",
           "additions": 1,
           "deletions": 1,
+          "language": "go",
+          "class": "source",
+          "generated": false,
+          "decided": {
+            "by": "default"
+          },
           "units": [
             {
               "key": "hi.go#Hi",
@@ -58,6 +66,12 @@
           "head_blob": "33cc",
           "additions": 0,
           "deletions": 0,
+          "language": "sql",
+          "class": "sql",
+          "generated": false,
+          "decided": {
+            "by": "default"
+          },
           "skipped": "too_large",
           "units": [
             {
@@ -180,15 +194,18 @@
         "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
         "id": null,
         "revision": null,
-        "anchor": {
-          "unit": "hi.go#Hi",
-          "path": "hi.go",
-          "side": "head",
-          "lines": {
-            "start": 4,
-            "end": 4
-          },
-          "quote": "\treturn \"hello\""
+        "on": {
+          "type": "code",
+          "anchor": {
+            "unit": "hi.go#Hi",
+            "path": "hi.go",
+            "side": "head",
+            "lines": {
+              "start": 4,
+              "end": 4
+            },
+            "quote": "\treturn \"hello\""
+          }
         },
         "body": "Who calls this?"
       }
@@ -196,13 +213,30 @@
     {
       "id": 6,
       "command": {
+        "type": "ask",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "id": null,
+        "revision": null,
+        "on": {
+          "type": "note",
+          "on": {
+            "inquiry": "i4",
+            "note": "n5"
+          }
+        },
+        "body": "Is it translated?"
+      }
+    },
+    {
+      "id": 7,
+      "command": {
         "type": "delete",
         "id": "c1",
         "revision": 1
       }
     },
     {
-      "id": 7,
+      "id": 8,
       "command": {
         "type": "look_up",
         "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
@@ -216,7 +250,7 @@
       }
     },
     {
-      "id": 8,
+      "id": 9,
       "command": {
         "type": "go_to",
         "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
@@ -229,26 +263,344 @@
       }
     },
     {
-      "id": 9,
+      "id": 10,
       "command": {
         "type": "prepare",
         "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
-        "decision": "comment"
+        "decision": "comment",
+        "again": null
       }
     },
     {
-      "id": 10,
+      "id": 11,
       "command": {
         "type": "ack",
         "ticket": "t1"
       }
     },
     {
-      "id": 11,
+      "id": 12,
+      "command": {
+        "type": "send",
+        "ticket": "t1"
+      }
+    },
+    {
+      "id": 13,
+      "command": {
+        "type": "withdraw",
+        "ticket": "t1"
+      }
+    },
+    {
+      "id": 14,
+      "command": {
+        "type": "take"
+      }
+    },
+    {
+      "id": 15,
+      "command": {
+        "type": "took",
+        "ticket": "t1"
+      }
+    },
+    {
+      "id": 16,
       "command": {
         "type": "reply",
-        "question": "q1",
-        "body": "Only `main`."
+        "replies": [
+          {
+            "question": "q1",
+            "body": "Only `main`."
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "command": {
+        "type": "put_inquiry",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "title": "What changed for callers",
+        "summary": "They get **hello**.",
+        "numbered": true,
+        "stops": [
+          {
+            "path": "hi.go",
+            "lines": {
+              "start": 4,
+              "end": 4
+            },
+            "body": "What `Hi` answers."
+          }
+        ]
+      }
+    },
+    {
+      "id": 18,
+      "command": {
+        "type": "add_note",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "inquiry": null,
+        "stop": {
+          "path": "hi.go",
+          "lines": {
+            "start": 4,
+            "end": 4
+          },
+          "body": "What `Hi` answers."
+        }
+      }
+    },
+    {
+      "id": 19,
+      "command": {
+        "type": "remove_note",
+        "inquiry": "i4",
+        "note": "n5"
+      }
+    },
+    {
+      "id": 20,
+      "command": {
+        "type": "remove_inquiries",
+        "ids": [
+          "i4"
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "command": {
+        "type": "order_inquiries",
+        "ids": [
+          "i4"
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "command": {
+        "type": "fold",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "folds": [
+          {
+            "path": "hi.go",
+            "side": "base",
+            "lines": {
+              "start": 4,
+              "end": 4
+            },
+            "why": "the old greeting"
+          }
+        ]
+      }
+    },
+    {
+      "id": 23,
+      "command": {
+        "type": "show_as",
+        "view": "focus"
+      }
+    },
+    {
+      "id": 24,
+      "command": {
+        "type": "set_base",
+        "base": "main"
+      }
+    },
+    {
+      "id": 25,
+      "command": {
+        "type": "bases"
+      }
+    },
+    {
+      "id": 26,
+      "command": {
+        "type": "show_file",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "path": "dump.sql",
+        "show": true
+      }
+    },
+    {
+      "id": 27,
+      "command": {
+        "type": "rules",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a"
+      }
+    },
+    {
+      "id": 28,
+      "command": {
+        "type": "add_rule",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "scope": "mine",
+        "pattern": "*.sql",
+        "show": false
+      }
+    },
+    {
+      "id": 29,
+      "command": {
+        "type": "remove_rule",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "scope": "mine",
+        "line": 1,
+        "pattern": "*.sql"
+      }
+    },
+    {
+      "id": 30,
+      "command": {
+        "type": "read_lines",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "path": "go.mod",
+        "side": null,
+        "start": 1,
+        "end": 40
+      }
+    },
+    {
+      "id": 31,
+      "command": {
+        "type": "look_everywhere",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "from": {
+          "path": "hi.go",
+          "side": "head",
+          "line": 3,
+          "column": 5
+        },
+        "name": "Hi"
+      }
+    },
+    {
+      "id": 32,
+      "command": {
+        "type": "look_up_precisely",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "from": {
+          "path": "hi.go",
+          "side": "head",
+          "line": 3,
+          "column": 5
+        },
+        "name": "Hi"
+      }
+    },
+    {
+      "id": 33,
+      "command": {
+        "type": "cancel",
+        "request": 7
+      }
+    },
+    {
+      "id": 34,
+      "command": {
+        "type": "servers"
+      }
+    },
+    {
+      "id": 35,
+      "command": {
+        "type": "allow_tools",
+        "allow": true
+      }
+    },
+    {
+      "id": 36,
+      "command": {
+        "type": "retry_servers"
+      }
+    },
+    {
+      "id": 37,
+      "command": {
+        "type": "render",
+        "text": "They get **hello**."
+      }
+    },
+    {
+      "id": 38,
+      "command": {
+        "type": "draw",
+        "source": "flowchart LR\n  a --> b"
+      }
+    },
+    {
+      "id": 39,
+      "command": {
+        "type": "blame",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "path": "hi.go"
+      }
+    },
+    {
+      "id": 40,
+      "command": {
+        "type": "history",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "path": "hi.go",
+        "lines": {
+          "start": 3,
+          "end": 5
+        }
+      }
+    },
+    {
+      "id": 41,
+      "command": {
+        "type": "commit",
+        "sha": "c0c0c0c0"
+      }
+    },
+    {
+      "id": 42,
+      "command": {
+        "type": "commit_file",
+        "sha": "c0c0c0c0",
+        "path": "hi.go"
+      }
+    },
+    {
+      "id": 43,
+      "command": {
+        "type": "pull_request",
+        "number": null
+      }
+    },
+    {
+      "id": 44,
+      "command": {
+        "type": "since_viewed",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "unit": "hi.go#Hi"
+      }
+    },
+    {
+      "id": 45,
+      "command": {
+        "type": "save_page",
+        "page": "{}"
+      }
+    },
+    {
+      "id": 46,
+      "command": {
+        "type": "share",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a"
+      }
+    },
+    {
+      "id": 47,
+      "command": {
+        "type": "sign_as",
+        "name": "Bo"
       }
     }
   ],
@@ -260,7 +612,7 @@
         "type": "opened",
         "change": {
           "version": 1,
-          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "review_id": "b849cd8f35cf442620f2bf919de9de28e036ba0aeefd78a2df97b454cfec9859",
           "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
           "root": "/home/me/a",
           "base": {
@@ -277,7 +629,9 @@
             "skipped": 1,
             "units": 2,
             "additions": 1,
-            "deletions": 1
+            "deletions": 1,
+            "skipped_additions": 0,
+            "skipped_deletions": 0
           },
           "files": [
             {
@@ -289,6 +643,12 @@
               "head_blob": "22bb",
               "additions": 1,
               "deletions": 1,
+              "language": "go",
+              "class": "source",
+              "generated": false,
+              "decided": {
+                "by": "default"
+              },
               "units": [
                 {
                   "key": "hi.go#Hi",
@@ -316,6 +676,12 @@
               "head_blob": "33cc",
               "additions": 0,
               "deletions": 0,
+              "language": "sql",
+              "class": "sql",
+              "generated": false,
+              "decided": {
+                "by": "default"
+              },
               "skipped": "too_large",
               "units": [
                 {
@@ -331,7 +697,7 @@
           ]
         },
         "review": {
-          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "review_id": "b849cd8f35cf442620f2bf919de9de28e036ba0aeefd78a2df97b454cfec9859",
           "revision": 7,
           "marks": [
             {
@@ -364,26 +730,119 @@
             {
               "id": "q1",
               "revision": 1,
-              "anchor": {
-                "unit": "hi.go#Hi",
-                "path": "hi.go",
-                "side": "head",
-                "lines": {
-                  "start": 4,
-                  "end": 4
-                },
-                "quote": "\treturn \"hello\""
+              "about": {
+                "type": "code",
+                "anchor": {
+                  "unit": "hi.go#Hi",
+                  "path": "hi.go",
+                  "side": "head",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "quote": "\treturn \"hello\""
+                }
               },
               "body": "Who calls this?",
               "sent": true,
               "outdated": false,
               "at_ms": 1798000000000,
-              "replies": [
+              "reply": {
+                "body": "Only `main`.",
+                "at_ms": 1798000060000,
+                "author": {
+                  "by": "agent",
+                  "name": "An agent"
+                }
+              }
+            },
+            {
+              "id": "q6",
+              "revision": 1,
+              "about": {
+                "type": "note",
+                "on": {
+                  "inquiry": "i4",
+                  "note": "n5"
+                },
+                "was": {
+                  "title": "What changed for callers",
+                  "text": "What `Hi` answers.",
+                  "author": {
+                    "by": "agent",
+                    "name": "An agent"
+                  },
+                  "path": "hi.go",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "quote": "\treturn \"hello\""
+                }
+              },
+              "body": "Is it translated?",
+              "sent": false,
+              "outdated": false,
+              "at_ms": 1798000070000
+            }
+          ],
+          "inquiries": [
+            {
+              "id": "i4",
+              "title": "What changed for callers",
+              "summary": "They get **hello**.",
+              "numbered": true,
+              "author": {
+                "by": "agent",
+                "name": "An agent"
+              },
+              "at_ms": 1798000050000,
+              "stops": [
                 {
-                  "body": "Only `main`.",
-                  "at_ms": 1798000060000
+                  "id": "n5",
+                  "path": "hi.go",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "body": "What `Hi` answers.",
+                  "author": {
+                    "by": "agent",
+                    "name": "An agent"
+                  },
+                  "quote": "\treturn \"hello\"",
+                  "outdated": false
                 }
               ]
+            }
+          ],
+          "focus": {
+            "folds": [
+              {
+                "id": "f7",
+                "path": "hi.go",
+                "side": "base",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "why": "the old greeting"
+              }
+            ],
+            "author": {
+              "by": "agent",
+              "name": "An agent"
+            },
+            "view": "focus",
+            "asked": 1
+          },
+          "outgoing": [
+            {
+              "ticket": "t1",
+              "decision": "comment",
+              "text": "I reviewed …",
+              "at_ms": 1798000080000,
+              "stale": false
             }
           ],
           "at": {
@@ -392,7 +851,8 @@
             "line": 3,
             "column": 5
           }
-        }
+        },
+        "page": "{}"
       }
     },
     {
@@ -460,7 +920,7 @@
       "answer": {
         "type": "review",
         "review": {
-          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "review_id": "b849cd8f35cf442620f2bf919de9de28e036ba0aeefd78a2df97b454cfec9859",
           "revision": 7,
           "marks": [
             {
@@ -493,26 +953,119 @@
             {
               "id": "q1",
               "revision": 1,
-              "anchor": {
-                "unit": "hi.go#Hi",
-                "path": "hi.go",
-                "side": "head",
-                "lines": {
-                  "start": 4,
-                  "end": 4
-                },
-                "quote": "\treturn \"hello\""
+              "about": {
+                "type": "code",
+                "anchor": {
+                  "unit": "hi.go#Hi",
+                  "path": "hi.go",
+                  "side": "head",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "quote": "\treturn \"hello\""
+                }
               },
               "body": "Who calls this?",
               "sent": true,
               "outdated": false,
               "at_ms": 1798000000000,
-              "replies": [
+              "reply": {
+                "body": "Only `main`.",
+                "at_ms": 1798000060000,
+                "author": {
+                  "by": "agent",
+                  "name": "An agent"
+                }
+              }
+            },
+            {
+              "id": "q6",
+              "revision": 1,
+              "about": {
+                "type": "note",
+                "on": {
+                  "inquiry": "i4",
+                  "note": "n5"
+                },
+                "was": {
+                  "title": "What changed for callers",
+                  "text": "What `Hi` answers.",
+                  "author": {
+                    "by": "agent",
+                    "name": "An agent"
+                  },
+                  "path": "hi.go",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "quote": "\treturn \"hello\""
+                }
+              },
+              "body": "Is it translated?",
+              "sent": false,
+              "outdated": false,
+              "at_ms": 1798000070000
+            }
+          ],
+          "inquiries": [
+            {
+              "id": "i4",
+              "title": "What changed for callers",
+              "summary": "They get **hello**.",
+              "numbered": true,
+              "author": {
+                "by": "agent",
+                "name": "An agent"
+              },
+              "at_ms": 1798000050000,
+              "stops": [
                 {
-                  "body": "Only `main`.",
-                  "at_ms": 1798000060000
+                  "id": "n5",
+                  "path": "hi.go",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "body": "What `Hi` answers.",
+                  "author": {
+                    "by": "agent",
+                    "name": "An agent"
+                  },
+                  "quote": "\treturn \"hello\"",
+                  "outdated": false
                 }
               ]
+            }
+          ],
+          "focus": {
+            "folds": [
+              {
+                "id": "f7",
+                "path": "hi.go",
+                "side": "base",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "why": "the old greeting"
+              }
+            ],
+            "author": {
+              "by": "agent",
+              "name": "An agent"
+            },
+            "view": "focus",
+            "asked": 1
+          },
+          "outgoing": [
+            {
+              "ticket": "t1",
+              "decision": "comment",
+              "text": "I reviewed …",
+              "at_ms": 1798000080000,
+              "stale": false
             }
           ],
           "at": {
@@ -554,6 +1107,64 @@
       }
     },
     {
+      "type": "answer",
+      "id": 14,
+      "answer": {
+        "type": "taken",
+        "answer": {
+          "ticket": "t1",
+          "decision": "comment",
+          "text": "I reviewed …",
+          "comments": [
+            {
+              "id": "c1",
+              "revision": 1,
+              "anchor": {
+                "unit": "hi.go#Hi",
+                "path": "hi.go",
+                "side": "head",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "quote": "\treturn \"hello\""
+              },
+              "body": "Why not `Hi, there`?",
+              "sent": false,
+              "outdated": false,
+              "at_ms": 1798000000000
+            }
+          ],
+          "questions": []
+        }
+      }
+    },
+    {
+      "type": "answer",
+      "id": 47,
+      "answer": {
+        "type": "since",
+        "unit": "hi.go#Hi",
+        "hunks": []
+      }
+    },
+    {
+      "type": "answer",
+      "id": 48,
+      "answer": {
+        "type": "done"
+      }
+    },
+    {
+      "type": "answer",
+      "id": 49,
+      "answer": {
+        "type": "shared",
+        "name": "a-review.html",
+        "data": "{}"
+      }
+    },
+    {
       "type": "failed",
       "id": 3,
       "code": "stale_snapshot",
@@ -571,7 +1182,7 @@
       "event": {
         "type": "review_changed",
         "review": {
-          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "review_id": "b849cd8f35cf442620f2bf919de9de28e036ba0aeefd78a2df97b454cfec9859",
           "revision": 7,
           "marks": [
             {
@@ -604,26 +1215,119 @@
             {
               "id": "q1",
               "revision": 1,
-              "anchor": {
-                "unit": "hi.go#Hi",
-                "path": "hi.go",
-                "side": "head",
-                "lines": {
-                  "start": 4,
-                  "end": 4
-                },
-                "quote": "\treturn \"hello\""
+              "about": {
+                "type": "code",
+                "anchor": {
+                  "unit": "hi.go#Hi",
+                  "path": "hi.go",
+                  "side": "head",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "quote": "\treturn \"hello\""
+                }
               },
               "body": "Who calls this?",
               "sent": true,
               "outdated": false,
               "at_ms": 1798000000000,
-              "replies": [
+              "reply": {
+                "body": "Only `main`.",
+                "at_ms": 1798000060000,
+                "author": {
+                  "by": "agent",
+                  "name": "An agent"
+                }
+              }
+            },
+            {
+              "id": "q6",
+              "revision": 1,
+              "about": {
+                "type": "note",
+                "on": {
+                  "inquiry": "i4",
+                  "note": "n5"
+                },
+                "was": {
+                  "title": "What changed for callers",
+                  "text": "What `Hi` answers.",
+                  "author": {
+                    "by": "agent",
+                    "name": "An agent"
+                  },
+                  "path": "hi.go",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "quote": "\treturn \"hello\""
+                }
+              },
+              "body": "Is it translated?",
+              "sent": false,
+              "outdated": false,
+              "at_ms": 1798000070000
+            }
+          ],
+          "inquiries": [
+            {
+              "id": "i4",
+              "title": "What changed for callers",
+              "summary": "They get **hello**.",
+              "numbered": true,
+              "author": {
+                "by": "agent",
+                "name": "An agent"
+              },
+              "at_ms": 1798000050000,
+              "stops": [
                 {
-                  "body": "Only `main`.",
-                  "at_ms": 1798000060000
+                  "id": "n5",
+                  "path": "hi.go",
+                  "lines": {
+                    "start": 4,
+                    "end": 4
+                  },
+                  "body": "What `Hi` answers.",
+                  "author": {
+                    "by": "agent",
+                    "name": "An agent"
+                  },
+                  "quote": "\treturn \"hello\"",
+                  "outdated": false
                 }
               ]
+            }
+          ],
+          "focus": {
+            "folds": [
+              {
+                "id": "f7",
+                "path": "hi.go",
+                "side": "base",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "why": "the old greeting"
+              }
+            ],
+            "author": {
+              "by": "agent",
+              "name": "An agent"
+            },
+            "view": "focus",
+            "asked": 1
+          },
+          "outgoing": [
+            {
+              "ticket": "t1",
+              "decision": "comment",
+              "text": "I reviewed …",
+              "at_ms": 1798000080000,
+              "stale": false
             }
           ],
           "at": {
@@ -645,6 +1349,13 @@
           "line": 3,
           "column": 5
         }
+      }
+    },
+    {
+      "type": "event",
+      "event": {
+        "type": "agent_waits",
+        "waits": true
       }
     }
   ]

@@ -1,0 +1,43 @@
+namespace raven.host
+
+/// Only what tells one form of the file from another.
+@derive(std.Json)
+priv struct ShareHead { format: str = "", version: u64 = 0 }
+
+/// What a shared file holds. The file is text to look through: nothing in it runs, and none of its markup is read.
+pub fn read_share(bytes: std.bytes.Bytes) -> raven.contract.ShareFile fails { Refused } {
+    let html = bytes.to_str() catch { std.Malformed { .. } => fail bad("That is no shared review: it isn't text.") }
+    let .Some(json) = raven.contract.share_json(html) else { fail bad("That is no shared review.") }
+    if json.len() > raven.contract.MAX_SHARE_BYTES { fail bad("That shared review is too large to read.") }
+    let head = std.json.decode<ShareHead>(json) catch { std.json.Bad { .. } => fail bad("That shared review is damaged: it can't be read.") }
+    if head.format != raven.contract.SHARE_FORMAT { fail bad("That is no shared review.") }
+    if head.version > raven.contract.SHARE_VERSION { fail bad("That review was shared by a newer Raven. Update this one to read it.") }
+    if head.version != raven.contract.SHARE_VERSION { fail bad("That review was shared by an older Raven, in a form this one doesn't read.") }
+    std.json.decode<raven.contract.ShareFile>(json) catch { std.json.Bad { .. } => fail bad("That shared review is damaged: part of it is missing or unreadable.") }
+}
+
+/// Takes the comments of a shared file into the review of a checkout. It has to be the review the file was
+/// made from, or a checkout with the very same change; any other is refused, and nothing is written.
+pub fn import_share(options: Options, bytes: std.bytes.Bytes) -> ImportReport
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let file = read_share(bytes)?
+    let h = Host.new(options.clone())
+    let events: Vec<raven.contract.Message> = []
+    let _ = h.answer(.Open { base: .None, head: .None }, mut events)?
+    let .Some(open) = h.open else { fail broken("Nothing is open.") }
+    let id = open.snapshot.change.review_id.clone()
+    let now: view raven.contract.Change = open.snapshot.change
+    let same = file.change.base.tree == now.base.tree && file.change.head.tree == now.head.tree && !now.head.tree.is_empty()
+    let shelf = h.shelf()
+    let lock = shelf.lock(id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let r = shelf.load(id)?
+    learn_into(mut h.others, open, r.noted_paths())?
+    let _ = r.carry(open, h.others)
+    if !same && (r.shared.key.is_empty() || file.key != r.shared.key) {
+        fail conflict("That file is of another change than this checkout has. Go to the checkout it is about, or to the same commits, and name its base with --base if it has another.")
+    }
+    let report = r.take_shared(open, file, same)?
+    if report.added + report.changed > 0 { shelf.save(r)? }
+    report
+}

@@ -6,7 +6,6 @@ priv const MAX_BODY_BYTES: u64 = 65_536
 priv const MAX_QUOTE_BYTES: u64 = 65_536
 /// Comments and questions together.
 priv const MAX_REMARKS: u64 = 2000
-priv const MAX_REPLIES: u64 = 200
 
 /// What is kept of a review on disk. The page gets a `raven.contract.Review` made from it.
 @derive(std.Json)
@@ -21,11 +20,19 @@ pub struct Record {
     pub marks: Vec<KeptMark> = []
     pub comments: Vec<KeptComment> = []
     pub questions: Vec<KeptQuestion> = []
+    pub inquiries: Vec<raven.contract.Inquiry> = []
+    pub focus: KeptFocus = KeptFocus {}
+    /// Files shown or skipped for this review only.
+    pub overrides: Vec<raven.contract.Override> = []
+    @std.Json(omit_empty) pub base: Option<KeptBase> = .None
+    /// What the reviewer last opened, so that another process can open the same.
+    @std.Json(omit_empty) pub target: Option<KeptTarget> = .None
     @std.Json(omit_empty) pub at: Option<raven.contract.Place> = .None
     /// How often an agent showed something, and what it was last.
     pub shows: u64 = 0
     @std.Json(omit_empty) pub shown: Option<raven.contract.Place> = .None
     pub staged: Vec<Staged> = []
+    pub shared: Shared = Shared {}
 }
 
 @derive(std.Json)
@@ -40,8 +47,21 @@ pub struct KeptMark {
 @derive(std.Json)
 pub struct KeptComment { pub fingerprint: str, pub comment: raven.contract.Comment }
 
+/// For one on a note, `about.was` is what the note said when the question was written, and `fingerprint` is empty.
 @derive(std.Json)
-pub struct KeptQuestion { pub fingerprint: str, pub question: raven.contract.Question }
+pub struct KeptQuestion {
+    pub fingerprint: str
+    pub question: raven.contract.Question
+    /// How often it was sent.
+    pub asked: u64 = 0
+}
+
+/// A base the reviewer chose, in place of the one `suggested` to the host.
+@derive(std.Json)
+pub struct KeptBase { pub rev: str, pub suggested: Option<str> }
+
+@derive(std.Json)
+pub struct KeptTarget { pub dir: str, pub base: Option<str>, pub head: Option<str> }
 
 /// What a ticket stands for: these remarks as they read then.
 @derive(std.Json)
@@ -51,6 +71,14 @@ pub struct Staged {
     pub snapshot_id: str
     pub pieces: Vec<Piece>
     pub acknowledged: bool
+    /// These questions were sent before, and are asked again.
+    pub again: bool = false
+    /// When the reviewer sent it to wait for an agent, in milliseconds. 0 when they did not.
+    pub sent_ms: u64 = 0
+    /// What the agent is given. Kept only while it waits.
+    pub text: str = ""
+    /// An approval that no longer holds.
+    pub stale: bool = false
 }
 
 @derive(std.Json)
@@ -62,7 +90,7 @@ pub fn Record.empty(review_id: str) -> Record {
 
 /// Brings marks, comments and questions along to `open`: a unit that moved keeps them, and lines
 /// follow the code they quote. Says whether the page would see a difference.
-pub fn Record.carry(mut r: Record, open: Open) -> bool {
+pub fn Record.carry(mut r: Record, open: Open, others: Others) -> bool {
     if r.carried == open.id() { return false }
     let visible = false
     let marked: Set<str> = Set.new()
@@ -81,10 +109,17 @@ pub fn Record.carry(mut r: Record, open: Open) -> bool {
         r.comments[i].fingerprint = print
     }
     for i in 0..r.questions.len() {
+        let .Code { anchor } = r.questions[i].question.about else { continue }
         let print = r.questions[i].fingerprint.clone()
-        if carry_anchor(mut r.questions[i].question.anchor, mut print, open) { visible = true }
+        let moved = anchor.clone()
+        if carry_anchor(mut moved, mut print, open) {
+            visible = true
+            r.questions[i].question.about = .Code { anchor: moved }
+        }
         r.questions[i].fingerprint = print
     }
+    if r.carry_notes(open, others) { visible = true }
+    if r.carry_folds(open) { visible = true }
     r.carried = open.id()
     if visible { r.revision += 1 }
     visible
@@ -112,7 +147,8 @@ priv fn carry_anchor(mut a: raven.contract.Anchor, mut fingerprint: str, open: O
     visible
 }
 
-/// The review as `open` shows it. Without `drafts` it has only what was sent.
+/// The review as `open` shows it. Without `drafts` it has only what was sent, and none of the notes the
+/// reviewer keeps for themselves: that is what an agent is given.
 pub fn Record.review(r: Record, open: Open, drafts: bool) -> raven.contract.Review {
     let marks: Vec<raven.contract.Mark> = []
     for m in r.marks {
@@ -130,11 +166,42 @@ pub fn Record.review(r: Record, open: Open, drafts: bool) -> raven.contract.Revi
     let questions: Vec<raven.contract.Question> = []
     for k in r.questions {
         if !drafts && !k.question.sent { continue }
-        let q = k.question.clone()
-        q.outdated = !open.has_unit(q.anchor.unit)
-        questions.push(q)
+        questions.push(r.shown_question(k.question, open))
     }
-    raven.contract.Review { review_id: r.review_id.clone(), revision: r.revision, marks, comments, questions, at: r.at.clone() }
+    let outgoing: Vec<raven.contract.Outgoing> = []
+    if drafts {
+        for s in r.staged {
+            if s.waits() { outgoing.push(raven.contract.Outgoing { ticket: s.ticket.clone(), decision: s.decision, text: s.text.clone(), at_ms: s.sent_ms, stale: s.stale }) }
+        }
+    }
+    raven.contract.Review {
+        review_id: r.review_id.clone(),
+        revision: r.revision,
+        marks,
+        comments,
+        questions,
+        inquiries: r.shown_inquiries(drafts),
+        focus: r.shown_focus(drafts),
+        outgoing,
+        at: r.at.clone(),
+    }
+}
+
+/// A question with what it is about as that is now, or as it was if it has gone.
+pub fn Record.shown_question(r: Record, q: raven.contract.Question, open: Open) -> raven.contract.Question {
+    let out = q.clone()
+    match q.about {
+        .Code { anchor } => { out.outdated = !open.has_unit(anchor.unit) },
+        .Note { on, .. } => {
+            if r.note_text(on) is .Some(now) {
+                out.outdated = false
+                out.about = .Note { on: on.clone(), was: now }
+            } else {
+                out.outdated = true
+            }
+        },
+    }
+    out
 }
 
 /// Marks a unit or takes its mark away. Says whether anything changed.
@@ -160,7 +227,7 @@ pub fn Record.set_viewed(mut r: Record, open: Open, key: str, fingerprint: str, 
 
 /// Checks an anchor against the snapshot, and quotes the lines as they are there. The lines may be outside
 /// the unit: those around a change are on screen too, and may belong to none.
-priv fn settle(open: Open, a: raven.contract.Anchor) -> (raven.contract.Anchor, str) fails { Refused } {
+pub fn settle(open: Open, a: raven.contract.Anchor) -> (raven.contract.Anchor, str) fails { Refused } {
     let .Some(unit) = open.unit(a.unit) else { fail not_found("The change has no unit \"${a.unit}\".") }
     if (open.path_of(a.unit) ?? "") != a.path { fail bad("The unit \"${a.unit}\" is not in ${a.path}.") }
     let out = a.clone()
@@ -177,9 +244,17 @@ priv fn settle(open: Open, a: raven.contract.Anchor) -> (raven.contract.Anchor, 
     (out, unit.fingerprint.clone())
 }
 
-priv fn check_body(body: str) fails { Refused } {
+pub fn check_body(body: str) fails { Refused } {
     if body.trim().is_empty() { fail bad("There is no text.") }
     if body.len() > MAX_BODY_BYTES { fail bad("The text is longer than $MAX_BODY_BYTES bytes.") }
+}
+
+/// What is on its way to an agent stays as it was agreed to.
+pub fn Record.check_waiting(r: Record, id: str) fails { Refused } {
+    for s in r.staged {
+        if !s.waits() { continue }
+        for p in s.pieces { if p.id == id { fail conflict("It is waiting for an agent. Take the answer back to change it.") } }
+    }
 }
 
 /// The remark to change, or `.None` for a new one.
@@ -196,7 +271,7 @@ priv fn check_draft(revision: u64, asked: u64, sent: bool) fails { Refused } {
     if revision != asked { fail conflict("It was changed somewhere else since.") }
 }
 
-priv fn Record.new_id(mut r: Record, letter: str) -> str fails { Refused } {
+pub fn Record.new_id(mut r: Record, letter: str) -> str fails { Refused } {
     if r.comments.len() + r.questions.len() >= MAX_REMARKS { fail bad("This review has $MAX_REMARKS comments and questions, which is all it can hold.") }
     let n = r.next
     r.next += 1
@@ -211,6 +286,7 @@ pub fn Record.save_comment(mut r: Record, open: Open, id: Option<str>, revision:
     if edit is .Some(e) {
         let .Some(i) = r.comments.find_index({ k => k.comment.id == e.id }) else { fail not_found("There is no comment ${e.id}.") }
         check_draft(r.comments[i].comment.revision, e.revision, r.comments[i].comment.sent)?
+        r.check_waiting(e.id)?
         if r.comments[i].comment.body == body && same_anchor(r.comments[i].comment.anchor, a) { return false }
         r.comments[i].fingerprint = fingerprint
         r.comments[i].comment.anchor = a
@@ -218,29 +294,59 @@ pub fn Record.save_comment(mut r: Record, open: Open, id: Option<str>, revision:
         r.comments[i].comment.revision += 1
     } else {
         let new_id = r.new_id("c")?
-        r.comments.push(KeptComment { fingerprint, comment: raven.contract.Comment { id: new_id, revision: 1, anchor: a, body: body.clone(), sent: false, outdated: false, at_ms: now_ms } })
+        r.comments.push(KeptComment { fingerprint, comment: raven.contract.Comment { id: new_id, revision: 1, anchor: a, body: body.clone(), sent: false, outdated: false, at_ms: now_ms, author: .None } })
     }
     r.revision += 1
     true
 }
 
-/// As `save_comment`, for a question.
-pub fn Record.ask(mut r: Record, open: Open, id: Option<str>, revision: Option<u64>, anchor: raven.contract.Anchor, body: str, now_ms: u64) -> bool fails { Refused } {
+/// Writes a question on some code or on a note, or an edit to one. Says whether anything changed. A note
+/// takes one at a time: the next once the last has its reply. Decision 0026.
+pub fn Record.ask(mut r: Record, open: Open, id: Option<str>, revision: Option<u64>, on: Option<raven.contract.AskOn>, body: str, now_ms: u64) -> bool fails { Refused } {
     check_body(body)?
-    let edit = edited(id, revision)?
-    let (a, fingerprint) = settle(open, anchor)?
-    if edit is .Some(e) {
+    if edited(id, revision)? is .Some(e) {
         let .Some(i) = r.questions.find_index({ k => k.question.id == e.id }) else { fail not_found("There is no question ${e.id}.") }
         check_draft(r.questions[i].question.revision, e.revision, r.questions[i].question.sent)?
-        if r.questions[i].question.body == body && same_anchor(r.questions[i].question.anchor, a) { return false }
-        r.questions[i].fingerprint = fingerprint
-        r.questions[i].question.anchor = a
+        r.check_waiting(e.id)?
+        let changed = r.questions[i].question.body != body
+        if on is .Some(place) {
+            match (place, r.questions[i].question.about) {
+                (.Code { anchor }, .Code { anchor: was }) => {
+                    let (a, fingerprint) = settle(open, anchor)?
+                    if !same_anchor(was, a) {
+                        changed = true
+                        r.questions[i].fingerprint = fingerprint
+                        r.questions[i].question.about = .Code { anchor: a }
+                    }
+                },
+                (.Note { on: ref }, .Note { on: was, .. }) => if ref != was { fail bad("A question stays on the note it was written on.") },
+                _ => fail bad("A question stays on what it was written on."),
+            }
+        }
+        if !changed { return false }
         r.questions[i].question.body = body.clone()
         r.questions[i].question.revision += 1
-    } else {
-        let new_id = r.new_id("q")?
-        r.questions.push(KeptQuestion { fingerprint, question: raven.contract.Question { id: new_id, revision: 1, anchor: a, body: body.clone(), sent: false, outdated: false, at_ms: now_ms, replies: [] } })
+        r.revision += 1
+        return true
     }
+    let .Some(place) = on else { fail bad("A new question says what it is on.") }
+    let (about, fingerprint): (raven.contract.About, str) = match place {
+        .Code { anchor } => {
+            let (a, print) = settle(open, anchor)?
+            (.Code { anchor: a }, print)
+        },
+        .Note { on: ref } => {
+            let .Some(was) = r.note_text(ref) else { fail not_found("That note is not in the review any more.") }
+            for k in r.questions {
+                if k.question.about is .Note { on: other, .. } && other == ref && k.question.reply is .None {
+                    fail conflict("A question here waits for its reply. Change that one, or ask the next once it is answered.")
+                }
+            }
+            (.Note { on: ref.clone(), was }, "")
+        },
+    }
+    let new_id = r.new_id("q")?
+    r.questions.push(KeptQuestion { fingerprint, question: raven.contract.Question { id: new_id, revision: 1, about, body: body.clone(), sent: false, outdated: false, at_ms: now_ms, reply: .None } })
     r.revision += 1
     true
 }
@@ -252,9 +358,11 @@ priv fn same_anchor(a: raven.contract.Anchor, b: raven.contract.Anchor) -> bool 
 pub fn Record.delete(mut r: Record, id: str, revision: u64) fails { Refused } {
     if r.comments.find_index({ k => k.comment.id == id }) is .Some(i) {
         check_draft(r.comments[i].comment.revision, revision, r.comments[i].comment.sent)?
+        r.check_waiting(id)?
         r.comments.retain { k => k.comment.id != id }
     } else if r.questions.find_index({ k => k.question.id == id }) is .Some(i) {
         check_draft(r.questions[i].question.revision, revision, r.questions[i].question.sent)?
+        r.check_waiting(id)?
         r.questions.retain { k => k.question.id != id }
     } else {
         fail not_found("There is no comment or question $id.")
@@ -262,19 +370,32 @@ pub fn Record.delete(mut r: Record, id: str, revision: u64) fails { Refused } {
     r.revision += 1
 }
 
-/// Puts an agent's answer under a question. The same answer twice in a row is one: it was tried again.
-pub fn Record.reply(mut r: Record, question: str, body: str, now_ms: u64) -> bool fails { Refused } {
-    check_body(body)?
-    // One answer for what is not there and what was not asked: an agent is not told of drafts.
-    let .Some(i) = r.questions.find_index({ k => k.question.id == question && k.question.sent }) else {
-        fail not_found("No question $question is waiting for a reply. It was not asked, or was changed since and not asked again.")
+/// Puts an agent's answers under questions: all of them, or none. One that is there already in the same
+/// words is passed over: it was tried again. Says whether anything changed.
+pub fn Record.reply(mut r: Record, replies: Vec<raven.contract.ReplyTo>, author: raven.contract.Author, now_ms: u64) -> bool fails { Refused } {
+    if replies.is_empty() { fail bad("There are no replies.") }
+    let named: Set<str> = Set.new()
+    let at: Vec<u64> = []
+    for one in replies {
+        if !named.insert(one.question.clone()) { fail bad("Question ${one.question} is answered twice. Nothing was written.") }
+        check_body(one.body)?
+        if raven.engine.check_markdown(one.body) is .Some(why) { fail bad("In the reply to ${one.question}: $why Nothing was written.") }
+        // One answer for what is not there and what was not asked: an agent is not told of drafts.
+        let .Some(i) = r.questions.find_index({ k => k.question.id == one.question && k.question.sent }) else {
+            fail not_found("No question ${one.question} is waiting for a reply. It was not asked, or was changed since and not asked again. Nothing was written.")
+        }
+        if r.questions[i].question.reply is .Some(was) && was.body != one.body { fail conflict("Question ${one.question} has its reply already. Nothing was written.") }
+        at.push(i)
     }
-    let n = r.questions[i].question.replies.len()
-    if n > 0 && r.questions[i].question.replies[n - 1].body == body { return false }
-    if n >= MAX_REPLIES { fail bad("Question $question has $MAX_REPLIES replies, which is all it can hold.") }
-    r.questions[i].question.replies.push(raven.contract.Reply { body: body.clone(), at_ms: now_ms })
-    r.revision += 1
-    true
+    let changed = false
+    for n in 0..replies.len() {
+        let i = at[n]
+        if r.questions[i].question.reply is .Some(_) { continue }
+        r.questions[i].question.reply = .Some(raven.contract.Reply { body: replies[n].body.clone(), at_ms: now_ms, author: author.clone() })
+        changed = true
+    }
+    if changed { r.revision += 1 }
+    changed
 }
 
 /// Remembers where the reviewer is. With `show`, an agent sent them there.

@@ -1,0 +1,334 @@
+namespace raven.host
+
+/// An agent's tools on one review, whoever carries them: `raven host` for a program that shows the review,
+/// or `raven mcp`. Its host is `agent: true`, so nothing here can mark, comment, approve or read a draft.
+/// Whatever is written goes to the checkout as it stands: each call reads it again.
+pub struct Agent { pub host: Host }
+
+/// A stop as an agent gives it. No `line` is a note on the whole file; no `end_line` is one line.
+pub struct AgentStop { pub path: str, pub line: Option<u64>, pub end_line: Option<u64>, pub body: str }
+
+/// What an agent is told a review holds.
+@derive(std.Json)
+pub struct Described {
+    pub base: str
+    pub head: str
+    pub files: Vec<DescribedFile>
+    pub inquiries: Vec<DescribedInquiry>
+    pub focus: DescribedFocus
+}
+
+@derive(std.Json)
+pub struct DescribedFile {
+    pub path: str
+    pub status: raven.contract.Status
+    pub additions: u64
+    pub deletions: u64
+    /// There is no text of it in the review: generated, binary, too large.
+    @std.Json(omit_empty) pub skipped: Option<bool>
+    pub units: Vec<DescribedUnit>
+    /// The first and last of each run of added lines at head, and of removed ones at base: what can be folded.
+    @std.Json(omit_empty) pub added: Option<Vec<Vec<u64>>>
+    @std.Json(omit_empty) pub removed: Option<Vec<Vec<u64>>>
+}
+
+@derive(std.Json)
+pub struct DescribedUnit {
+    pub name: str
+    pub kind: raven.contract.UnitKind
+    /// First and last line at head. `.None` for one that was removed.
+    @std.Json(omit_empty) pub lines: Option<Vec<u64>>
+}
+
+@derive(std.Json)
+pub struct DescribedInquiry { pub id: str, pub title: str, pub author: str, pub stops: u64 }
+
+@derive(std.Json, Copy)
+pub struct DescribedFocus { pub folds: u64, pub view: raven.contract.View, pub by: ViewBy }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum ViewBy { Agent, Settings }
+
+/// One command, and its answer or why there is none.
+pub fn Host.ask(mut h: Host, move command: raven.contract.Command) -> raven.contract.Answer
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    settled(h.handle(raven.contract.Request { id: 0, command }))?
+}
+
+/// The one answer among what a host said.
+priv fn settled(messages: Vec<raven.contract.Message>) -> raven.contract.Answer fails { Refused } {
+    for m in messages {
+        match m {
+            .Answer { answer, .. } => return answer.clone(),
+            .Failed { code, message, .. } => fail Refused { code, message: message.clone() },
+            .Event { .. } => (),
+        }
+    }
+    fail broken("There was no answer.")
+}
+
+/// The same, for a host with language servers.
+pub fn Host.ask_with(mut h: Host, mut nav: raven.engine.Nav, move command: raven.contract.Command) -> raven.contract.Answer
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    settled(h.handle_with(mut nav, raven.contract.Request { id: 0, command }))?
+}
+
+/// The same, for a command that answers with the review.
+pub fn Host.ask_review(mut h: Host, move command: raven.contract.Command) -> raven.contract.Review
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    match h.ask(command)? {
+        .Review { review } => review.clone(),
+        _ => fail broken("The answer was not the review."),
+    }
+}
+
+/// Reads the checkout and the review afresh.
+pub fn Agent.open(mut a: Agent) -> (raven.contract.Change, raven.contract.Review)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    match a.host.ask(.Open { base: .None, head: .None })? {
+        .Opened { change, review, .. } => (change.clone(), review.clone()),
+        _ => fail broken("The answer was not the change."),
+    }
+}
+
+pub fn Agent.describe(mut a: Agent) -> Described
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let (change, review) = a.open()?
+    let .Some(open) = a.host.open else { fail broken("Nothing is open.") }
+    let files: Vec<DescribedFile> = []
+    for f in change.files {
+        let units: Vec<DescribedUnit> = []
+        for u in f.units {
+            // What no declaration holds has no lines of its own to name.
+            if u.kind is .Rest { continue }
+            units.push(DescribedUnit { name: u.name.clone(), kind: u.kind, lines: if u.head is .Some(l) { .Some([l.start, l.end]) } else { .None } })
+        }
+        let (added, removed): (Option<Vec<Vec<u64>>>, Option<Vec<Vec<u64>>>) = match open.file(f.path) {
+            .Some(c) => (.Some(runs(c.hunks, .Head)), .Some(runs(c.hunks, .Base))),
+            .None => (.None, .None),
+        }
+        files.push(DescribedFile {
+            path: f.path.clone(), status: f.status, additions: f.additions, deletions: f.deletions,
+            skipped: if f.skipped is .Some(_) { .Some(true) } else { .None }, units, added, removed,
+        })
+    }
+    let inquiries: Vec<DescribedInquiry> = []
+    for q in review.inquiries { inquiries.push(DescribedInquiry { id: q.id.clone(), title: q.title.clone(), author: q.author.name.clone(), stops: q.stops.len() }) }
+    let by: ViewBy = if review.focus.asked > 0 { .Agent } else { .Settings }
+    let view: raven.contract.View = if review.focus.view is .Some(v) { v } else { .Focus }
+    Described { base: base_words(change), head: head_words(change), files, inquiries, focus: DescribedFocus { folds: review.focus.folds.len(), view, by } }
+}
+
+/// What is reviewed, in words: the base by the name it was asked for.
+pub fn base_words(c: raven.contract.Change) -> str { c.base.rev.clone() }
+
+pub fn head_words(c: raven.contract.Change) -> str {
+    if c.head.commit is .Some(id) { return "${c.head.rev} (${id[..std.num.min(id.len(), 10)]})" }
+    if c.head.rev.contains("staged") { "what is staged" } else { "the working tree" }
+}
+
+/// What to call the review.
+pub fn title_of(c: raven.contract.Change) -> str {
+    if c.branch is .Some(b) { b.clone() } else { "${head_words(c)} against ${base_words(c)}" }
+}
+
+/// Runs of changed lines on one side, each with its first and last.
+priv fn runs(hunks: Vec<raven.contract.Hunk>, side: raven.contract.SideName) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let from: u64 = 0
+    let to: u64 = 0
+    for h in hunks {
+        for r in h.rows {
+            let n: Option<u64> = match (r.kind, side) {
+                (.Add, .Head) => r.head,
+                (.Delete, .Base) => r.base,
+                _ => .None,
+            }
+            let .Some(line) = n else { continue }
+            if from > 0 && line == to + 1 { to = line; continue }
+            if from > 0 { out.push([from, to]) }
+            from = line
+            to = line
+        }
+    }
+    if from > 0 { out.push([from, to]) }
+    out
+}
+
+/// Writes a line of inquiry, and gives it as it was kept.
+pub fn Agent.explain(mut a: Agent, title: str, summary: str, numbered: bool, stops: Vec<AgentStop>) -> raven.contract.Inquiry
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let (change, _) = a.open()?
+    let list: Vec<raven.contract.Stop> = []
+    for s in stops { list.push(raven.contract.Stop { path: s.path.clone(), lines: span(s.line, s.end_line)?, body: s.body.clone() }) }
+    let review = a.host.ask_review(.PutInquiry { snapshot_id: change.snapshot_id.clone(), title: title.clone(), summary: summary.clone(), numbered: .Some(numbered), stops: list })?
+    for q in review.inquiries { if q.title == title.trim() || q.title == title { return q.clone() } }
+    fail broken("The line of inquiry was not kept.")
+}
+
+pub fn span(line: Option<u64>, end_line: Option<u64>) -> Option<raven.contract.Lines> fails { Refused } {
+    let .Some(start) = line else {
+        if end_line is .Some(_) { fail bad("A last line needs a first one.") }
+        return .None
+    }
+    let end = end_line ?? start
+    if start == 0 || end < start { fail bad("Lines $start to $end are not lines of a file: they count from 1, and the last comes after the first.") }
+    .Some(raven.contract.Lines { start, end })
+}
+
+/// Takes lines of inquiry out, and gives those left.
+pub fn Agent.remove(mut a: Agent, ids: Vec<str>) -> Vec<raven.contract.Inquiry>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let _ = a.open()?
+    a.host.ask_review(.RemoveInquiries { ids: ids.clone() })?.inquiries.clone()
+}
+
+/// Puts those first, as named, and gives all of them.
+pub fn Agent.order(mut a: Agent, ids: Vec<str>) -> Vec<raven.contract.Inquiry>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let _ = a.open()?
+    a.host.ask_review(.OrderInquiries { ids: ids.clone() })?.inquiries.clone()
+}
+
+/// Folds these in place of all before, and gives them as kept.
+pub fn Agent.fold(mut a: Agent, folds: Vec<raven.contract.FoldAsk>) -> Vec<raven.contract.Fold>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let (change, _) = a.open()?
+    a.host.ask_review(.Fold { snapshot_id: change.snapshot_id.clone(), folds: folds.clone() })?.focus.folds.clone()
+}
+
+pub fn Agent.show_as(mut a: Agent, view: raven.contract.View)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let _ = a.open()?
+    let _ = a.host.ask_review(.ShowAs { view })?
+}
+
+pub fn Agent.reply(mut a: Agent, replies: Vec<raven.contract.ReplyTo>)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let _ = a.open()?
+    let _ = a.host.ask_review(.Reply { replies: replies.clone() })?
+}
+
+/// The next answer the reviewer sent, which stays theirs until `took`. Asking tells their page that an agent waits.
+pub fn Agent.take(mut a: Agent) -> Option<raven.contract.Delivery>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if a.host.open is .None { let _ = a.open()? }
+    match a.host.ask(.Take)? {
+        .Taken { answer } => answer.clone(),
+        _ => fail broken("The answer was not what the reviewer sent."),
+    }
+}
+
+/// The agent has it for good.
+pub fn Agent.took(mut a: Agent, ticket: str)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let _ = a.host.ask(.Took { ticket: ticket.clone() })?
+}
+
+/// A question as an agent is given it: with what it is about, and what was said there before.
+@derive(std.Json)
+pub struct Followup {
+    pub followup_id: str
+    pub asks: str
+    /// The title of its line of inquiry. `.None` for one on the code itself.
+    @std.Json(omit_empty) pub inquiry: Option<str> = .None
+    @std.Json(omit_empty) pub path: Option<str> = .None
+    @std.Json(omit_empty) pub line: Option<u64> = .None
+    @std.Json(omit_empty) pub end_line: Option<u64> = .None
+    /// For one on the code itself, `old` for lines the change removed.
+    @std.Json(omit_empty) pub side: Option<PiSide> = .None
+    @std.Json(omit_empty) pub note: Option<str> = .None
+    @std.Json(omit_empty) pub note_author: Option<str> = .None
+    @std.Json(omit_empty) pub code: Option<str> = .None
+    @std.Json(omit_empty) pub summary: Option<str> = .None
+    @std.Json(omit_empty) pub gone: Option<bool> = .None
+    pub earlier: Vec<Earlier> = []
+}
+
+@derive(std.Json)
+pub struct Earlier { pub asked: str, @std.Json(omit_empty) pub reply: Option<str> }
+
+/// The questions of a delivery, each with the thread it is in as the review has it.
+pub fn followups(questions: Vec<raven.contract.Question>, review: raven.contract.Review) -> Vec<Followup> {
+    let out: Vec<Followup> = []
+    for q in questions {
+        let f = Followup { followup_id: q.id.clone(), asks: q.body.clone(), gone: if q.outdated { .Some(true) } else { .None } }
+        match q.about {
+            .Code { anchor } => {
+                f.path = .Some(anchor.path.clone())
+                f.line = .Some(anchor.lines.start)
+                if anchor.lines.end != anchor.lines.start { f.end_line = .Some(anchor.lines.end) }
+                f.side = .Some(if anchor.side is .Base { .Old } else { .New })
+                if !anchor.quote.is_empty() { f.code = .Some(anchor.quote.clone()) }
+            },
+            .Note { on, was } => {
+                f.inquiry = .Some(was.title.clone())
+                f.path = was.path.clone()
+                if was.lines is .Some(l) {
+                    f.line = .Some(l.start)
+                    if l.end != l.start { f.end_line = .Some(l.end) }
+                }
+                if on.note is .Some(_) { f.note = .Some(was.text.clone()) } else { f.summary = .Some(was.text.clone()) }
+                f.note_author = .Some(was.author.name.clone())
+                if !was.quote.is_empty() { f.code = .Some(was.quote.clone()) }
+                for before in review.questions {
+                    if before.id == q.id { break }
+                    if before.about is .Note { on: other, .. } && other == on && before.reply is .Some(r) {
+                        f.earlier.push(Earlier { asked: before.body.clone(), reply: .Some(r.body.clone()) })
+                    }
+                }
+            },
+        }
+        out.push(f)
+    }
+    out
+}
+
+pub fn Agent.followups(mut a: Agent, questions: Vec<raven.contract.Question>) -> Vec<Followup>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if questions.is_empty() { return [] }
+    followups(questions, a.open()?.1)
+}
+
+/// Whether a Mermaid diagram draws, or why it does not. A fence around it is passed over.
+@derive(std.Json)
+pub struct Drawn {
+    pub drawn: bool
+    @std.Json(omit_empty) pub kind: Option<str> = .None
+    @std.Json(omit_empty) pub width: Option<u64> = .None
+    @std.Json(omit_empty) pub height: Option<u64> = .None
+    @std.Json(omit_empty) pub error: Option<str> = .None
+}
+
+/// What is inside a fence, when the text is one fenced block.
+priv fn unfenced(source: str) -> str {
+    let t = source.trim()
+    if !t.starts_with("```") { return source.clone() }
+    let first = t.find("\n") ?? t.len()
+    if first == t.len() || !t.ends_with("```") || t.len() < first + 4 { return source.clone() }
+    t[first + 1..t.len() - 3].clone()
+}
+
+/// Draws it to find out, and keeps nothing.
+pub fn check_diagram(source: str) -> Drawn {
+    let d = raven.engine.diagram(unfenced(source)) catch { fault => return Drawn { drawn: false, error: .Some(fault.message()) } }
+    Drawn { drawn: true, kind: .Some(d.kind.clone()), width: .Some(d.width.ceil().to_u64()), height: .Some(d.height.ceil().to_u64()) }
+}
+
+priv fn row(kind: raven.contract.RowKind, base: u64, head: u64) -> raven.contract.Row {
+    raven.contract.Row { kind, base: if base == 0 { .None } else { .Some(base) }, head: if head == 0 { .None } else { .Some(head) }, text: "" }
+}
+
+test "changed lines come as runs of one side" {
+    let hunks: Vec<raven.contract.Hunk> = [raven.contract.Hunk { section: "", base_start: 1, base_count: 4, head_start: 1, head_count: 5, rows: [
+        row(.Context, 1, 1), row(.Delete, 2, 0), row(.Add, 0, 2), row(.Add, 0, 3), row(.Context, 3, 4), row(.Add, 0, 5),
+    ] }]
+    assert std.json.encode(runs(hunks, .Head)) == "[[2,3],[5,5]]"
+    assert std.json.encode(runs(hunks, .Base)) == "[[2,2]]"
+}
+
+test "a diagram is taken out of its fence" {
+    assert unfenced("```mermaid\nflowchart LR\n  a --> b\n```") == "flowchart LR\n  a --> b\n"
+    assert unfenced("flowchart LR") == "flowchart LR"
+}

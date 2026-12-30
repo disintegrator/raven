@@ -1,7 +1,7 @@
 // The built `out/raven host`, spoken to as a pane does, on repositories made for it.
 //   blood build raven.main -o out/raven && bun test ./host/e2e.ts
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,7 +15,8 @@ afterAll(() => {
 });
 
 type Json = any;
-const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+// Nothing of the person's own: neither their settings, nor what they allowed, nor their Git's.
+const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", RAVEN_CONFIG: join(trash, "no-config.toml"), XDG_STATE_HOME: join(trash, "state") };
 
 function git(dir: string, ...args: string[]) {
   const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, env });
@@ -56,7 +57,10 @@ class Host {
       rest = lines.pop()!;
       for (const line of lines) {
         const m = JSON.parse(line); // Anything else on standard output fails here.
-        if (m.type === "event") this.events.push(m.event);
+        if (m.type === "event") {
+          // Language servers have tests of their own, in nav/.
+          if (m.event.type !== "servers_changed") this.events.push(m.event);
+        }
         else this.waiting.get(m.id)?.(m);
         for (const f of this.hear.splice(0)) f();
       }
@@ -118,7 +122,7 @@ const anchorAt = (change: Json, path: string, line: number, end = line) => ({ un
 const comment = (h: Host, change: Json, path: string, line: number, body: string, more: Json = {}) =>
   h.ok({ type: "save_comment", snapshot_id: h.snapshot, anchor: anchorAt(change, path, line), body, ...more }).then((a) => a.review);
 const ask = (h: Host, change: Json, path: string, line: number, body: string, more: Json = {}) =>
-  h.ok({ type: "ask", snapshot_id: h.snapshot, anchor: anchorAt(change, path, line), body, ...more }).then((a) => a.review);
+  h.ok({ type: "ask", snapshot_id: h.snapshot, on: { type: "code", anchor: anchorAt(change, path, line) }, body, ...more }).then((a) => a.review);
 const prepare = (h: Host, decision: string) => h.ok({ type: "prepare", snapshot_id: h.snapshot, decision });
 const view = (h: Host, unit: Json, viewed = true) => h.ok({ type: "set_viewed", snapshot_id: h.snapshot, unit: unit.key, fingerprint: unit.fingerprint, viewed }).then((a) => a.review);
 
@@ -129,7 +133,7 @@ test("opens, reads files, and refuses before it is open and what is not there", 
   expect(await h.no({ type: "ack", ticket: "x" })).toBe("stale_snapshot");
   const { change, review } = await h.open();
   expect(change.files.map((f: Json) => f.path)).toEqual(["a.go", "b.go"]);
-  expect(review).toEqual({ review_id: change.review_id, revision: 0, marks: [], comments: [], questions: [] });
+  expect(review).toEqual({ review_id: change.review_id, revision: 0, marks: [], comments: [], questions: [], inquiries: [], focus: { folds: [], view: "focus", asked: 0 }, outgoing: [] });
   const { file } = await h.ok({ type: "read_file", snapshot_id: h.snapshot, path: "a.go" });
   expect(file.head).toContain("new()");
   expect(await h.no({ type: "read_file", snapshot_id: h.snapshot, path: "../../etc/passwd" })).toBe("not_found");
@@ -165,7 +169,7 @@ test("ends with its input, says nothing but messages, and answers what is no req
   const input = join(s.repo, "../input");
   writeFileSync(input, '{"id":1,"command":{"type":"open"}}\n{"id":2,"command":{"type":"ack","ticket":"x"}}');
   const r = Bun.spawnSync([raven, "host", "--repo", s.repo, "--state", s.state], { stdin: Bun.file(input), env });
-  expect(r.stdout.toString().trim().split("\n").map((l) => JSON.parse(l).id)).toEqual([1, 2]);
+  expect(r.stdout.toString().trim().split("\n").map((l) => JSON.parse(l)).filter((m) => m.type !== "event").map((m) => m.id)).toEqual([1, 2]);
   expect(r.exitCode).toBe(0);
 });
 
@@ -380,7 +384,7 @@ test("a question: asked, sent, answered by an agent in its own process", async (
   const agent = new Host(s, "--agent");
   let seen = await agent.open();
   expect(seen.review).toMatchObject({ comments: [], questions: [] });
-  expect(await agent.no({ type: "reply", question: "q2", body: "Nobody" })).toBe("not_found");
+  expect(await agent.no({ type: "reply", replies: [{ question: "q2", body: "Nobody" }] })).toBe("not_found");
   const staged = await prepare(page, "ask");
   expect(staged.text).toContain("q2");
   expect(staged.text).not.toContain("A draft");
@@ -392,19 +396,19 @@ test("a question: asked, sent, answered by an agent in its own process", async (
     { type: "prepare", snapshot_id: agent.snapshot, decision: "approve" },
     { type: "set_viewed", snapshot_id: agent.snapshot, unit: unit.key, fingerprint: unit.fingerprint, viewed: true },
     { type: "save_comment", snapshot_id: agent.snapshot, anchor: anchorAt(change, "a.go", 4), body: "x" },
-    { type: "ask", snapshot_id: agent.snapshot, anchor: anchorAt(change, "a.go", 4), body: "x" },
+    { type: "ask", snapshot_id: agent.snapshot, on: { type: "code", anchor: anchorAt(change, "a.go", 4) }, body: "x" },
     { type: "delete", id: "c1", revision: 1 },
   ])
     expect(await agent.no(command)).toBe("unavailable");
 
   await page.ok({ type: "ack", ticket: staged.ticket });
-  await agent.ok({ type: "reply", question: "q2", body: "Only `main`." });
+  await agent.ok({ type: "reply", replies: [{ question: "q2", body: "Only `main`." }] });
   const heard = await page.event("review_changed");
-  expect(heard.review.questions[0].replies.map((r: Json) => r.body)).toEqual(["Only `main`."]);
+  expect(heard.review.questions[0].reply.body).toBe("Only `main`.");
   expect(heard.review.comments.length).toBe(1);
   // Tried again, it is still one reply.
-  const again = await agent.ok({ type: "reply", question: "q2", body: "Only `main`." });
-  expect(again.review.questions[0].replies.length).toBe(1);
+  const again = await agent.ok({ type: "reply", replies: [{ question: "q2", body: "Only `main`." }] });
+  expect(again.review.questions[0].reply.body).toBe("Only `main`.");
 
   await agent.ok({ type: "go_to", snapshot_id: agent.snapshot, place: { path: "a.go", side: "head", line: 3, column: 5 } });
   expect(await page.event("go_to")).toEqual({ type: "go_to", place: { path: "a.go", side: "head", line: 3, column: 5 } });
@@ -433,9 +437,9 @@ test("an agent is given no draft and no ticket, whatever it asks", async () => {
     { type: "read_file", snapshot_id, path: "a.go" },
     { type: "look_up", snapshot_id, from: at, name: "A" },
     { type: "go_to", snapshot_id, place: at },
-    { type: "reply", question: "q2", body: "Yes" },
-    { type: "reply", question: "q3", body: "A draft's id" },
-    { type: "reply", question: "q9", body: "No such id" },
+    { type: "reply", replies: [{ question: "q2", body: "Yes" }] },
+    { type: "reply", replies: [{ question: "q3", body: "A draft's id" }] },
+    { type: "reply", replies: [{ question: "q9", body: "No such id" }] },
     ...tickets.map((t) => ({ type: "ack", ticket: t })),
     { type: "prepare", snapshot_id, decision: "comment" },
     { type: "delete", id: "c1", revision: 1 },
@@ -463,31 +467,30 @@ test("an agent replies while the reviewer edits, writes and opens again: each se
   const s = scene();
   const page = new Host(s);
   let { change } = await page.open();
-  await ask(page, change, "a.go", 4, "Why?");
+  for (let i = 0; i < 20; i++) await ask(page, change, "a.go", 4, `Why ${i}?`);
   await page.ok({ type: "ack", ticket: (await prepare(page, "ask")).ticket });
   const agent = new Host(s, "--agent");
   await agent.open();
   // The agent stays at the first snapshot and replies; the page moves to a new one each time.
   const replies = (async () => {
-    for (let i = 0; i < 20; i++) await agent.ok({ type: "reply", question: "q1", body: `reply ${i}` });
+    for (let i = 0; i < 19; i++) await agent.ok({ type: "reply", replies: [{ question: `q${i + 1}`, body: `reply ${i}` }] });
   })();
-  let last: Json;
   for (let i = 0; i < 10; i++) {
     writeFileSync(join(s.repo, "a.go"), `package a\n${"// more\n".repeat(i)}\nfunc A() {\n\tnew()\n}\n`);
-    ({ change, review: last } = await page.open());
-    last = await comment(page, change, "a.go", 1, `draft ${i}`);
+    ({ change } = await page.open());
+    await comment(page, change, "a.go", 1, `draft ${i}`);
   }
   await replies;
   const { review } = await page.open();
   expect(review.comments.map((c: Json) => c.body)).toEqual(Array.from({ length: 10 }, (_, i) => `draft ${i}`));
-  expect(review.questions[0].replies.map((r: Json) => r.body)).toEqual(Array.from({ length: 20 }, (_, i) => `reply ${i}`));
-  expect(review.questions[0].anchor.lines.start).toBe(13);
+  expect(review.questions.slice(0, 19).map((q: Json) => q.reply.body)).toEqual(Array.from({ length: 19 }, (_, i) => `reply ${i}`));
+  expect(review.questions[0].about.anchor.lines.start).toBe(13);
   // Then the page sends its comments, and the agent sees them, at its old snapshot and at a new one.
   await page.ok({ type: "ack", ticket: (await prepare(page, "comment")).ticket });
-  const told = await agent.ok({ type: "reply", question: "q1", body: "after" });
+  const told = await agent.ok({ type: "reply", replies: [{ question: "q20", body: "after" }] });
   expect(told.review.comments.length).toBe(10);
   expect((await agent.open()).review.comments.length).toBe(10);
-  while ((await page.event("review_changed")).review.questions[0].replies.at(-1).body !== "after");
+  while ((await page.event("review_changed")).review.questions[19].reply?.body !== "after");
   await agent.end();
   await page.end();
 });
@@ -688,6 +691,291 @@ test("a function moved, one edited and one dropped, over a restart: viewed, chan
   h = new Host(s);
   check((await h.open()).review);
   await h.end();
+});
+
+const inquiry = (h: Host, title: string, stops: Json[], more: Json = {}) =>
+  h.ok({ type: "put_inquiry", snapshot_id: h.snapshot, title, summary: "It **does**.", stops, ...more }).then((a) => a.review);
+
+test("a line of inquiry: written by an agent, followed by the page, asked about, answered, asked again", async () => {
+  const s = scene();
+  mkdirSync(join(s.repo, "lib"));
+  writeFileSync(join(s.repo, "lib/same.go"), "package lib\n\nfunc Same() {}\n");
+  git(s.repo, "add", "lib");
+  git(s.repo, "commit", "-qm", "lib");
+  const page = new Host(s);
+  const { change } = await page.open();
+  const agent = new Host(s, "--agent");
+  await agent.open();
+  // A file the change leaves alone is a stop like any other; one that is not there is named.
+  const stops = [{ path: "a.go", lines: { start: 4, end: 4 }, body: "It calls `new`." }, { path: "lib/same.go", lines: { start: 3, end: 3 }, body: "Unchanged." }, { path: "b.go", body: "All of it." }];
+  const wrong = await agent.raw({ type: "put_inquiry", snapshot_id: agent.snapshot, title: "How A works", summary: "x", stops: [...stops, { path: "lib/none.go", body: "?" }] });
+  expect([wrong.code, wrong.message]).toEqual(["not_found", expect.stringContaining("Stop 4: ")]);
+  let review = await inquiry(agent, "How A works", stops, { numbered: true });
+  expect(review.inquiries[0]).toMatchObject({ title: "How A works", numbered: true, author: { by: "agent" }, stops: [{ quote: "\tnew()", outdated: false }, { quote: "func Same() {}" }, { quote: "" }] });
+  const heard = (await page.event("review_changed")).review;
+  expect(heard.inquiries).toEqual(review.inquiries);
+  const [i, note] = [review.inquiries[0].id, review.inquiries[0].stops[1].id];
+
+  // Under a note and under the summary, and the note of the reviewer's own.
+  const followup = (on: Json, body: string) => page.ok({ type: "ask", snapshot_id: page.snapshot, on: { type: "note", on }, body }).then((a) => a.review);
+  review = await followup({ inquiry: i, note }, "SECRET until asked");
+  expect(review.questions[0].about).toMatchObject({ type: "note", was: { path: "lib/same.go", text: "Unchanged.", quote: "func Same() {}" } });
+  expect(await page.no({ type: "ask", snapshot_id: page.snapshot, on: { type: "note", on: { inquiry: i, note } }, body: "Another" })).toBe("conflict");
+  await followup({ inquiry: i }, "And the summary?");
+  await page.ok({ type: "add_note", snapshot_id: page.snapshot, stop: { path: "a.go", lines: { start: 1, end: 1 }, body: "SECRET note" } });
+  expect(JSON.stringify(await agent.ok({ type: "open" }))).not.toContain("SECRET");
+  const asked = await prepare(page, "ask");
+  for (const word of ["lib/same.go, line 3", "> func Same() {}", "> It **does**.", "And the summary?"]) expect(asked.text).toContain(word);
+  await page.ok({ type: "ack", ticket: asked.ticket });
+  const ids = (await page.open()).review.questions.map((q: Json) => q.id);
+
+  // Lost by the agent, so asked again; then all answered at once, or none.
+  const again = await page.ok({ type: "prepare", snapshot_id: page.snapshot, decision: "ask", again: [ids[1]] });
+  expect(again.ticket).not.toBe(asked.ticket);
+  await page.ok({ type: "ack", ticket: again.ticket });
+  expect(await agent.no({ type: "reply", replies: [{ question: ids[0], body: "Yes" }, { question: "q99", body: "?" }] })).toBe("not_found");
+  await agent.ok({ type: "reply", replies: ids.map((question: string) => ({ question, body: `Re ${question}` })) });
+  expect((await page.open()).review.questions.map((q: Json) => q.reply.body)).toEqual(ids.map((q: string) => `Re ${q}`));
+  expect(await agent.no({ type: "reply", replies: [{ question: ids[0], body: "Changed my mind" }] })).toBe("conflict");
+
+  // Written again without the note, with the code moved on, over a restart.
+  await inquiry(agent, "How A works", [stops[0]!]);
+  writeFileSync(join(s.repo, "a.go"), "package a\n\n// More.\nfunc A() {\n\tnew()\n}\n");
+  await page.end();
+  const next = new Host(s);
+  ({ review } = await next.open());
+  expect(review.inquiries[0]).toMatchObject({ id: i, stops: [{ lines: { start: 5, end: 5 }, outdated: false }] });
+  expect(review.questions[0]).toMatchObject({ outdated: true, about: { was: { text: "Unchanged." } } });
+  expect(review.inquiries[1]).toMatchObject({ title: "Notes", author: { by: "reviewer" }, stops: [{ body: "SECRET note" }] });
+
+  // In another order, and out.
+  const own = review.inquiries[1].id;
+  expect(await agent.no({ type: "order_inquiries", ids: ["i99"] })).toBe("not_found");
+  await agent.ok({ type: "order_inquiries", ids: [own] });
+  expect((await next.event("review_changed")).review.inquiries.map((q: Json) => q.id)).toEqual([own, i]);
+  await next.ok({ type: "remove_note", inquiry: own, note: review.inquiries[1].stops[0].id });
+  review = (await next.ok({ type: "remove_inquiries", ids: [i] })).review;
+  expect(review.inquiries).toEqual([]);
+  expect(change.files.length).toBe(2);
+  await next.end();
+  await agent.end();
+});
+
+test("an agent folds lines and asks for a view; a comment lets the fold go", async () => {
+  const s = scene({ "a.go": "package a\n\nimport \"x\"\n\nfunc A() {\n\tnew()\n}\n" });
+  const page = new Host(s);
+  const { change } = await page.open();
+  const agent = new Host(s, "--agent");
+  await agent.open();
+  const fold = (start: number, end: number, side = "head") => ({ path: "a.go", side, lines: { start, end }, why: "an import" });
+  const ask = (folds: Json[]) => ({ type: "fold", snapshot_id: agent.snapshot, folds });
+  expect(await agent.no(ask([fold(1, 3)]))).toBe("bad_request");
+  expect(await agent.no(ask([{ ...fold(1, 1), path: "zz.go" }]))).toBe("not_found");
+  await agent.ok(ask([fold(3, 3)]));
+  await agent.ok({ type: "show_as", view: "focus" });
+  const { review } = await page.open();
+  expect(review.focus).toMatchObject({ folds: [{ path: "a.go", lines: { start: 3, end: 3 }, why: "an import" }], author: { by: "agent" }, view: "focus", asked: 1 });
+  expect((await comment(page, change, "a.go", 3, "Why this one?")).focus.folds).toEqual([]);
+  // Which the agent is not told: it would know of the draft.
+  expect((await agent.open()).review.focus.folds.length).toBe(1);
+  await page.end();
+  await agent.end();
+});
+
+test("an answer waits for an agent: sent, taken back, taken once, over restarts, and an approval only while it holds", async () => {
+  const s = scene();
+  let page = new Host(s);
+  const { change } = await page.open();
+  await comment(page, change, "a.go", 4, "Please rename");
+  const agreed = await prepare(page, "comment");
+  let agent = new Host(s, "--agent");
+  await agent.open();
+  expect((await agent.ok({ type: "take" })).answer).toBeUndefined();
+  expect(await page.event("agent_waits")).toEqual({ type: "agent_waits", waits: true });
+  // An agent can take only what was sent, whatever ticket it names.
+  expect(await agent.no({ type: "took", ticket: agreed.ticket })).toBe("not_found");
+  let { review } = await page.ok({ type: "send", ticket: agreed.ticket });
+  expect(review.outgoing).toMatchObject([{ ticket: agreed.ticket, decision: "comment", text: agreed.text, stale: false }]);
+  expect(review.comments[0].sent).toBe(false);
+  await page.end();
+  expect((await agent.ok({ type: "take" })).answer).toMatchObject({ ticket: agreed.ticket, text: agreed.text, comments: [{ body: "Please rename" }] });
+  // Killed before it said that it has it: the next one is given it.
+  agent.child.kill("SIGKILL");
+  await agent.child.exited;
+  page = new Host(s);
+  await page.open();
+  expect(await page.no({ type: "delete", id: "c1", revision: 1 })).toBe("conflict");
+  agent = new Host(s, "--agent");
+  await agent.open();
+  expect((await agent.ok({ type: "take" })).answer.ticket).toBe(agreed.ticket);
+  await agent.ok({ type: "took", ticket: agreed.ticket });
+  await agent.ok({ type: "took", ticket: agreed.ticket });
+  expect((await agent.ok({ type: "take" })).answer).toBeUndefined();
+  ({ review } = await page.open());
+  expect([review.comments[0].sent, review.outgoing]).toEqual([true, []]);
+
+  // Approved, taken back, approved again; then the checkout changes before the agent comes.
+  const yes = await prepare(page, "approve");
+  await page.ok({ type: "send", ticket: yes.ticket });
+  await page.ok({ type: "withdraw", ticket: yes.ticket });
+  expect((await agent.ok({ type: "take" })).answer).toBeUndefined();
+  await page.ok({ type: "send", ticket: yes.ticket });
+  const before = readFileSync(join(s.repo, "a.go"), "utf8");
+  writeFileSync(join(s.repo, "a.go"), before + "// not reviewed\n");
+  expect((await agent.ok({ type: "take" })).answer).toBeUndefined();
+  expect(await agent.no({ type: "took", ticket: yes.ticket })).toBe("conflict");
+  for (;;) if ((await page.event("review_changed")).review.outgoing[0]?.stale) break;
+  expect(await page.no({ type: "send", ticket: yes.ticket })).toBe("stale_snapshot");
+  await page.open();
+  const now = await prepare(page, "approve");
+  expect(now.ticket).not.toBe(yes.ticket);
+  review = (await page.ok({ type: "send", ticket: now.ticket })).review;
+  expect(review.outgoing.map((o: Json) => o.ticket)).toEqual([now.ticket]);
+  expect((await agent.ok({ type: "take" })).answer).toMatchObject({ ticket: now.ticket, decision: "approve" });
+  await agent.ok({ type: "took", ticket: now.ticket });
+  await page.end();
+  await agent.end();
+});
+
+test("what changed since it was viewed, any file's lines, and what the page keeps", async () => {
+  const s = scene();
+  writeFileSync(join(s.repo, "c.txt"), "1\n2\n3\n");
+  git(s.repo, "add", "c.txt");
+  git(s.repo, "commit", "-qm", "c");
+  let h = new Host(s);
+  let { change } = await h.open();
+  const unit = unitAt(change, "a.go", 4);
+  const since = () => h.raw({ type: "since_viewed", snapshot_id: h.snapshot, unit: unit.key });
+  expect((await since()).code).toBe("not_found");
+  await view(h, unit);
+  expect((await since()).answer.hunks).toEqual([]);
+  writeFileSync(join(s.repo, "a.go"), "package a\n\n// Moved.\n\nfunc A() {\n\tnewer()\n}\n");
+  await h.end();
+  h = new Host(s);
+  ({ change } = await h.open());
+  const rows = (await since()).answer.hunks.flatMap((k: Json) => k.rows).filter((r: Json) => r.kind !== "context" && r.text);
+  expect(rows).toEqual([{ kind: "delete", base: 2, text: "\tnew()" }, { kind: "add", head: 6, text: "\tnewer()" }]);
+
+  const lines = (path: string, start: number, end: number) => h.raw({ type: "read_lines", snapshot_id: h.snapshot, path, start, end });
+  expect((await lines("c.txt", 2, 99)).answer.excerpt).toMatchObject({ start: 2, lines: ["2", "3"], total: 3, changed: false });
+  expect((await lines("../input", 1, 2)).code).toBe("bad_request");
+  expect((await lines("none.txt", 1, 2)).code).toBe("not_found");
+  expect((await lines("c.txt", 0, 2)).code).toBe("bad_request");
+
+  const { revision } = (await h.open()).review;
+  expect(await h.no({ type: "save_page", page: "{not json" })).toBe("bad_request");
+  expect(await h.no({ type: "save_page", page: JSON.stringify("x".repeat(300_000)) })).toBe("bad_request");
+  await h.ok({ type: "save_page", page: '{"at":1}' });
+  await h.end();
+  h = new Host(s);
+  const opened = await h.open();
+  expect([opened.page, opened.review.revision]).toEqual(['{"at":1}', revision]);
+  await h.end();
+});
+
+test("another base and a file shown or skipped are kept with the review, and an agent follows them", async () => {
+  const s = scene();
+  git(s.repo, "add", ".");
+  git(s.repo, "commit", "-qm", "two");
+  writeFileSync(join(s.repo, "gen.go"), "// Code generated by x. DO NOT EDIT.\npackage g\n");
+  let h = new Host(s);
+  let { change } = await h.open();
+  expect(change.files.map((f: Json) => [f.path, f.skipped])).toEqual([["gen.go", "rule"]]);
+  ({ change } = await h.ok({ type: "show_file", snapshot_id: h.snapshot, path: "gen.go", show: true }));
+  expect(change.files[0].skipped).toBeUndefined();
+  ({ change } = await h.ok({ type: "set_base", base: "HEAD~1" }));
+  expect(change.files.map((f: Json) => f.path)).toEqual(["a.go", "b.go", "gen.go"]);
+  expect(await h.no({ type: "set_base", base: "nowhere" })).toBe("not_found");
+  const id = change.review_id;
+  await h.end();
+  h = new Host(s);
+  const again = (await h.open()).change;
+  expect([again.review_id, again.snapshot_id]).toEqual([id, change.snapshot_id]);
+  const agent = new Host(s, "--agent");
+  expect((await agent.open()).change.snapshot_id).toBe(change.snapshot_id);
+  // Whoever starts it with a base of their own is heard first again.
+  const other = new Host(s, "--base", "HEAD");
+  expect((await other.open()).change.files.map((f: Json) => f.path)).toEqual(["gen.go"]);
+  await other.end();
+  ({ change } = await h.ok({ type: "set_base" }));
+  expect(change.files.map((f: Json) => f.path)).toEqual(["gen.go"]);
+  await h.end();
+  await agent.end();
+});
+
+test("rules, blame, a declaration's history and a commit", async () => {
+  const s = scene();
+  const h = new Host(s);
+  let { change } = await h.open();
+  const of = (type: string, more: Json = {}) => ({ type, snapshot_id: h.snapshot, ...more });
+  const { blame } = await h.ok(of("blame", { path: "a.go" }));
+  const { sha } = blame.commits[blame.runs[0].commit];
+  expect([blame.runs[0].start, blame.runs.at(-1).end, blame.commits.length]).toEqual([1, 5, 1]);
+  const { history } = await h.ok(of("history", { path: "a.go", lines: { start: 3, end: 5 } }));
+  expect(history.entries.map((e: Json) => e.commit.subject)).toEqual(["one"]);
+  const { commit } = await h.ok({ type: "commit", sha });
+  expect(commit.files.map((f: Json) => f.path)).toEqual(["a.go", "b.go"]);
+  expect((await h.ok({ type: "commit_file", sha, path: "b.go" })).file.head).toBe("package b\n");
+  expect(await h.no({ type: "commit", sha: "--output=x" })).toBe("bad_request");
+  expect(await h.no({ type: "commit_file", sha, path: "../b.go" })).toBe("bad_request");
+  expect(await h.no(of("blame", { path: "zz.go" }))).toBe("not_found");
+
+  const { rules } = await h.ok(of("add_rule", { scope: "mine", pattern: "b.go", show: false }));
+  const mine = rules.find((r: Json) => r.scope === "mine");
+  expect(mine).toMatchObject({ pattern: "b.go", value: "skip" });
+  ({ change } = await h.open());
+  expect(change.files.find((f: Json) => f.path === "b.go")).toMatchObject({ skipped: "rule", decided: { by: "rule" } });
+  expect((await h.raw(of("remove_rule", { scope: "mine", line: mine.line, pattern: "other" }))).type).toBe("failed");
+  await h.ok(of("remove_rule", { scope: "mine", line: mine.line, pattern: "b.go" }));
+  ({ change } = await h.open());
+  expect(change.files.find((f: Json) => f.path === "b.go").skipped).toBeUndefined();
+  await h.end();
+});
+
+test("Markdown and diagrams are read by the host, and one that can't be drawn is refused where it is written", async () => {
+  const s = scene();
+  const page = new Host(s);
+  await page.open();
+  const { markdown } = await page.ok({ type: "render", text: "# Hi\n\n<img src=x onerror=alert(1)> **b** [l](javascript:alert(1))\n\n```mermaid\nflowchart LR\n  a --> b\n```\n" });
+  const kinds = markdown.pieces.map((p: Json) => p.is);
+  expect(kinds).toContain("diagram");
+  expect(JSON.stringify(markdown.pieces.filter((p: Json) => p.is === "link"))).not.toContain("javascript:");
+  const { source } = markdown.pieces.find((p: Json) => p.is === "diagram");
+  expect((await page.ok({ type: "draw", source })).diagram.kind).toBe("flowchart");
+  expect(await page.no({ type: "draw", source: "flowchart LR\n  a -->" })).toBe("bad_request");
+
+  const agent = new Host(s, "--agent");
+  await agent.open();
+  const summary = "Fine.\n\n```mermaid\nflowchart LR\n  a -->\n```\n";
+  const wrong = await agent.raw({ type: "put_inquiry", snapshot_id: agent.snapshot, title: "T", summary, stops: [{ path: "a.go", body: "x" }] });
+  expect([wrong.code, wrong.message]).toEqual(["bad_request", expect.stringContaining("In the summary: ")]);
+  expect((await page.open()).review.inquiries).toEqual([]);
+  await page.end();
+  await agent.end();
+});
+
+test("each side's process refuses what is the other's to say", async () => {
+  const s = scene();
+  const page = new Host(s);
+  const agent = new Host(s, "--agent");
+  await page.open();
+  await agent.open();
+  const agents = [
+    { type: "take" }, { type: "took", ticket: "t" }, { type: "reply", replies: [] }, { type: "show_as", view: "diff" },
+    { type: "put_inquiry", snapshot_id: page.snapshot, title: "x", summary: "x", stops: [] }, { type: "fold", snapshot_id: page.snapshot, folds: [] },
+  ];
+  for (const command of agents) expect(await page.no(command)).toBe("unavailable");
+  const stop = { path: "a.go", body: "x" };
+  const reviewers = [
+    { type: "send", ticket: "t" }, { type: "withdraw", ticket: "t" }, { type: "ack", ticket: "t" }, { type: "prepare", snapshot_id: agent.snapshot, decision: "ask" },
+    { type: "add_note", snapshot_id: agent.snapshot, stop }, { type: "remove_note", inquiry: "i", note: "n" }, { type: "set_base", base: "HEAD" },
+    { type: "show_file", snapshot_id: agent.snapshot, path: "a.go", show: false }, { type: "add_rule", snapshot_id: agent.snapshot, scope: "mine", pattern: "*", show: false },
+    { type: "remove_rule", snapshot_id: agent.snapshot, scope: "mine", line: 1, pattern: "*" }, { type: "allow_tools", allow: true }, { type: "retry_servers" },
+    { type: "since_viewed", snapshot_id: agent.snapshot, unit: "a.go#A" }, { type: "pull_request" }, { type: "save_page", page: "{}" }, { type: "share", snapshot_id: agent.snapshot },
+  ];
+  for (const command of reviewers) expect(await agent.no(command)).toBe("unavailable");
+  await page.end();
+  await agent.end();
 });
 
 test("reviews go to XDG_STATE_HOME, away from the other Raven's", async () => {

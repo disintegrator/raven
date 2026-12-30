@@ -2,6 +2,9 @@ namespace raven.host
 
 /// The largest record that is written or read.
 priv const MAX_RECORD_BYTES: u64 = 33_554_432
+/// What a page may keep for itself.
+pub const MAX_PAGE_BYTES: u64 = 262_144
+priv const WAIT_NS: i64 = 5_000_000_000
 priv const LOCK_WAIT_MS: i64 = 5000
 /// 0700 and 0600: what a reviewer wrote is theirs to read.
 priv const DIR_MODE: u32 = 448
@@ -74,6 +77,52 @@ pub fn Shelf.keep_seen(s: Shelf, id: str, text: str) -> str needs { std.sys.Fs }
     name
 }
 
+/// What was on screen when a mark was made. `.None` when it was not kept.
+pub fn Shelf.read_seen(s: Shelf, id: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if !plain(name) { return .None }
+    let bytes = match try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(s.seen(id), name), MAX_RECORD_BYTES) {
+        .Ok(b) => b,
+        .Err(_) => return .None,
+    }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// What the page keeps for itself. It is no part of the record: the last to write it wins.
+pub fn Shelf.save_page(s: Shelf, id: str, page: str) needs { std.sys.Fs } fails { Refused } {
+    put(s.page_file(id), page) catch { std.sys.IoError { path, .. } => fail broken("Could not write $path.") }
+}
+
+pub fn Shelf.load_page(s: Shelf, id: str) -> Option<str> needs { std.sys.Fs } {
+    match try std.sys.Fs.read_regular_bounded_nofollow(s.page_file(id), MAX_PAGE_BYTES) {
+        .Ok(b) => .Some(std.text.from_utf8_lossy(b)),
+        .Err(_) => .None,
+    }
+}
+
+/// An agent waits for an answer. Said again and again, for as long as it does.
+pub fn Shelf.wait_here(s: Shelf, id: str) needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.write_atomic(s.waiting_file(id), std.bytes.of_str("")) catch { std.sys.IoError { path, .. } => fail broken("Could not write $path.") }
+}
+
+/// Whether one said so in the last few seconds. One that was killed is missed soon after.
+pub fn Shelf.waited_for(s: Shelf, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    match try std.sys.Fs.stat(s.waiting_file(id)) {
+        .Ok(st) => {
+            let age = std.sys.Clock.wall().ns - st.modified.ns
+            age < WAIT_NS && age > -WAIT_NS
+        },
+        .Err(_) => false,
+    }
+}
+
+/// What the reviewer last opened in this review.
+pub fn Shelf.target(s: Shelf, id: str) -> Option<raven.engine.Target> needs { std.sys.Fs } {
+    if !plain(id) { return .None }
+    let r = match try s.load(id) { .Ok(found) => found, .Err(_) => return .None }
+    let .Some(t) = r.target else { return .None }
+    .Some(raven.engine.Target { dir: t.dir.clone(), base: t.base.clone(), head: t.head.clone(), overrides: r.overrides.clone() })
+}
+
 /// Removes what no mark names any more. Hold the lock. What cannot be removed is no harm.
 pub fn Shelf.sweep(s: Shelf, r: Record) needs { std.sys.Fs } {
     let used: Set<str> = Set.new()
@@ -105,6 +154,9 @@ priv fn Shelf.reviews(s: Shelf) -> str { std.path.join(s.dir, "reviews") }
 priv fn Shelf.folder(s: Shelf, id: str) -> str { std.path.join(s.reviews(), id) }
 priv fn Shelf.seen(s: Shelf, id: str) -> str { std.path.join(s.folder(id), "seen") }
 pub fn Shelf.file(s: Shelf, id: str) -> str { std.path.join(s.folder(id), "review.json") }
+
+priv fn Shelf.page_file(s: Shelf, id: str) -> str { std.path.join(s.folder(id), "page.json") }
+priv fn Shelf.waiting_file(s: Shelf, id: str) -> str { std.path.join(s.folder(id), "waiting") }
 
 /// An id is a digest. Anything else would name a path.
 priv fn plain(id: str) -> bool {

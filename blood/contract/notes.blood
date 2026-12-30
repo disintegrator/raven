@@ -1,0 +1,99 @@
+namespace raven.contract
+
+/// Who wrote something. The host says which by the process that asked, so an agent can't pass for the reviewer.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum By { Reviewer, Agent }
+
+@derive(std.Json, std.Eq)
+pub struct Author {
+    pub by: By
+    /// To show: the name Git signs the reviewer's commits with, or what the agent is called.
+    pub name: str
+}
+
+/// A question about the change, its answer, and the places that show it, in the order to read them. It
+/// explains: it is never sent, never counts as viewed, and is no part of an answer. Decision 0014.
+@derive(std.Json)
+pub struct Inquiry {
+    /// Stays when one of the same title is written again.
+    pub id: str
+    pub title: str
+    /// The answer, in Markdown: what the stops add up to. The reviewer's own notes have none.
+    @std.Json(omit_empty) pub summary: Option<str>
+    /// The stops are steps, and show their numbers.
+    pub numbered: bool
+    pub author: Author
+    pub at_ms: u64
+    pub stops: Vec<Note>
+}
+
+/// A note about some lines of a file at head, or about the file. Any file, changed or not. Plain text, with
+/// `code` in backticks.
+@derive(std.Json)
+pub struct Note {
+    /// Stays when its line of inquiry is written again with a note on the same lines.
+    pub id: str
+    pub path: str
+    /// `.None` for the file as a whole.
+    @std.Json(omit_empty) pub lines: Option<Lines>
+    pub body: str
+    pub author: Author
+    /// The lines as they read when it was written. Empty for the file as a whole.
+    pub quote: str
+    /// They no longer read so anywhere, or the file is gone. The lines are then where they were.
+    pub outdated: bool
+}
+
+/// A stop as it is written.
+@derive(std.Json)
+pub struct Stop {
+    pub path: str
+    pub lines: Option<Lines>
+    pub body: str
+}
+
+/// A note, or with no `note` the summary of a line of inquiry.
+@derive(std.Json, std.Eq)
+pub struct NoteRef {
+    pub inquiry: str
+    @std.Json(omit_empty) pub note: Option<str>
+}
+
+/// How a file's code is shown: its changes less what an agent folded, its changes, or every line.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum View { Focus, Diff, File }
+
+/// What an agent did to spare the reviewer reading. Decision 0016.
+@derive(std.Json)
+pub struct Focus {
+    /// Only those that still hold. One whose lines changed, or that has a comment or a note on it since,
+    /// is let go.
+    pub folds: Vec<Fold>
+    @std.Json(omit_empty) pub author: Option<Author>
+    /// The view an agent asked for, or with `asked` 0 the one the person's settings name. `asked` goes up
+    /// each time: a page that sees a higher one shows it, whatever was chosen there.
+    @std.Json(omit_empty) pub view: Option<View>
+    pub asked: u64
+}
+
+/// A run of changed lines of one side: added ones at head, removed ones at base. Never all of a file's.
+@derive(std.Json)
+pub struct Fold {
+    pub id: str
+    pub path: str
+    pub side: SideName
+    pub lines: Lines
+    /// Why they need no reading, with `code` in backticks.
+    pub why: str
+}
+
+/// A fold as it is asked for.
+@derive(std.Json)
+pub struct FoldAsk {
+    pub path: str
+    pub side: SideName
+    pub lines: Lines
+    pub why: str
+}

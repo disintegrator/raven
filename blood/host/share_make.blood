@@ -1,0 +1,266 @@
+namespace raven.host
+
+/// Panels whose answers go into a file. The page keeps no more open.
+priv const MAX_ASKED: u64 = 500
+/// Lines around a note in a file that isn't part of the change.
+priv const AROUND: u64 = 60
+/// Ids of its own lookups, which no page reaches.
+priv const FIRST_OWN: u64 = 1_000_000_000_000
+priv const MAX_PRECISE: u64 = 50
+/// Reading who last changed each line takes a Git process a file. After this long, the rest go without.
+priv const BLAME_NS: u64 = 5_000_000_000
+
+pub struct SharedReview {
+    pub file: raven.contract.ShareFile
+    /// A name for the file, and what it holds as JSON.
+    pub name: str
+    pub data: str
+}
+
+/// The review as it stands, with the answer to each question the page asks to show it. Nothing is changed but
+/// that the review gets its key, the first time. What is open has to be the reviewer's.
+pub fn Host.share(h: Host, title: Option<str>) -> SharedReview
+    needs { raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } { h.shared_with(title, [])? }
+
+/// As `share`, with what the language servers say to the lookups in open panels. They get `wait_ns` in all; what
+/// has no answer by then is left to the text lookup. The messages are for the page: what became of its own lookups meanwhile.
+pub fn Host.share_with(h: Host, mut nav: raven.engine.Nav, title: Option<str>, wait_ns: u64) -> (SharedReview, Vec<raven.contract.Message>)
+    needs { raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let others: Vec<raven.contract.Message> = []
+    let known: Vec<raven.contract.Known> = []
+    let asked = h.asked_precisely()
+    for i in 0..asked.len() { if asked[i] is .LookUpPrecisely { from, name, .. } { nav.look_up(FIRST_OWN + i, from, name) } }
+    let began = std.sys.Clock.now()
+    let left = asked.len()
+    while left > 0 && std.sys.Clock.now() - began < wait_ns {
+        for m in h.step(mut nav) {
+            if m is .Answer { id, answer } && id >= FIRST_OWN {
+                left -= 1
+                let useful = answer is .Precise { precise } && !(precise is .NoServer { .. })
+                if useful && id - FIRST_OWN < asked.len() { known.push(raven.contract.Known { asked: raven.contract.asked_as(asked[id - FIRST_OWN], ""), answer: answer.clone() }) }
+            } else { others.push(m.clone()) }
+        }
+        if left > 0 { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+    for i in 0..asked.len() { nav.cancel(FIRST_OWN + i) }
+    // What was cut off says so once, and to nobody.
+    for m in h.step(mut nav) { if !(m is .Answer { id, .. } && id >= FIRST_OWN) { others.push(m.clone()) } }
+    (h.shared_with(title, known)?, others)
+}
+
+/// Whether an open panel shows what a language server said.
+pub fn Host.wants_servers(h: Host) -> bool needs { std.sys.Fs } { !h.asked_precisely().is_empty() }
+
+/// The precise lookups behind open panels, as questions about no snapshot in particular.
+priv fn Host.asked_precisely(h: Host) -> Vec<raven.contract.Command> needs { std.sys.Fs } {
+    let out: Vec<raven.contract.Command> = []
+    let .Some(open) = h.open else { return out }
+    for c in asked_by(kept_page(h.shelf().load_page(open.snapshot.change.review_id))) {
+        if c is .LookUpPrecisely { from, name, .. } && out.len() < MAX_PRECISE { out.push(.LookUpPrecisely { snapshot_id: "", from: from.clone(), name: name.clone() }) }
+    }
+    out
+}
+
+priv fn Host.shared_with(h: Host, title: Option<str>, precise: Vec<raven.contract.Known>) -> SharedReview
+    needs { raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if h.options.agent { fail Refused { code: .Unavailable, message: "Only the reviewer can share a review." } }
+    let .Some(open) = h.open else { fail Refused { code: .StaleSnapshot, message: "Nothing is open. Open the change first." } }
+    let change = open.snapshot.change.clone()
+    let root = change.root.clone()
+    let snapshot_id = open.id()
+    let shelf = h.shelf()
+    let r = shelf.named(change.review_id)?
+    let _ = r.carry(open, h.others)
+    // The name Git signs with, and never the address.
+    let me = raven.contract.clean_name(h.signed)
+    if me.is_empty() { me = "The reviewer" }
+    let review = r.review(open, true)
+    review.outgoing = []
+    for i in 0..review.comments.len() { review.comments[i] = r.shared.sent_out(review.comments[i], me) }
+
+    let known: Vec<raven.contract.Known> = []
+    for k in precise { if !std.json.encode(k.answer).contains(root) { known.push(k.clone()) } }
+    let excerpts: Vec<raven.contract.Excerpt> = []
+    let had: Set<str> = Set.new()
+    let contents: Vec<raven.contract.FileContent> = []
+    for c in open.snapshot.contents {
+        let .Ok(.File { file, .. }) = h.read_for_share(.ReadFile { snapshot_id: snapshot_id.clone(), path: c.path.clone() }) else { fail broken("Could not read ${c.path} for the file.") }
+        contents.push(file)
+    }
+    for text in written(review) {
+        let ask: raven.contract.Command = .Render { text: text.clone() }
+        if !had.insert(raven.contract.asked_as(ask, "")) { continue }
+        let .Ok(answer) = h.read_for_share(ask) else { continue }
+        if answer is .Rendered { markdown } {
+            for p in markdown.pieces {
+                if p is .Diagram { source } { h.keep(.Draw { source: source.clone() }, root, mut had, mut known, mut excerpts) }
+            }
+        }
+        known.push(raven.contract.Known { asked: raven.contract.asked_as(ask, ""), answer })
+    }
+    for q in review.inquiries {
+        for n in q.stops {
+            if n.path.is_empty() || open.has_file(n.path) { continue }
+            let (from, to): (u64, u64) = if n.lines is .Some(l) { (if l.start > AROUND { l.start - AROUND } else { 1 }, l.end + AROUND) } else { (1, 2 * AROUND) }
+            h.keep(.ReadLines { snapshot_id: snapshot_id.clone(), path: n.path.clone(), side: .None, start: from, end: to }, root, mut had, mut known, mut excerpts)
+        }
+    }
+    for m in review.marks {
+        if m.state is .Changed { h.keep(.SinceViewed { snapshot_id: snapshot_id.clone(), unit: m.unit.clone() }, root, mut had, mut known, mut excerpts) }
+    }
+    let kept = kept_page(shelf.load_page(change.review_id))
+    for command in asked_by(kept) { h.keep(command, root, mut had, mut known, mut excerpts) }
+    let began = std.sys.Clock.now()
+    for f in change.files {
+        if f.skipped is .Some(_) || f.status is .Added { continue }
+        if std.sys.Clock.now() - began > BLAME_NS { break }
+        h.keep(.Blame { snapshot_id: snapshot_id.clone(), path: f.path.clone() }, root, mut had, mut known, mut excerpts)
+    }
+
+    let folder = last_part(root)
+    change.root = folder.clone()
+    change.review_id = r.shared.key.clone()
+    review.review_id = r.shared.key.clone()
+    let called = raven.contract.clean_name(title ?? "")
+    if called.is_empty() { called = raven.contract.clean_name(if change.branch is .Some(b) { "$folder: $b" } else { folder }) }
+    let file = raven.contract.ShareFile {
+        format: raven.contract.SHARE_FORMAT, version: raven.contract.SHARE_VERSION, id: nonce()?, key: r.shared.key.clone(), title: called.clone(), by: me,
+        at_ms: now_ms(), copied_by: .None, change, review, page: kept, contents, known, excerpts,
+    }
+    let data = std.json.encode(file)
+    if data.len() > raven.contract.MAX_SHARE_BYTES { fail bad("This review is ${data.len() / 1_048_576} MiB, and a shared file holds ${raven.contract.MAX_SHARE_BYTES / 1_048_576}. Skip the largest files with a rule first.") }
+    SharedReview { file, name: raven.contract.share_name(called), data }
+}
+
+/// The review's record, with a key to share it under.
+priv fn Shelf.named(s: Shelf, id: str) -> Record needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let lock = s.lock(id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let r = s.load(id)?
+    if r.shared.key.is_empty() {
+        r.shared.key = nonce()?
+        s.save(r)?
+    }
+    r
+}
+
+/// What only reads. Anything else is not asked for a file, whoever wrote it down.
+priv fn reads(c: raven.contract.Command) -> bool {
+    match c {
+        .LookUp { .. } | .LookEverywhere { .. } | .ReadLines { .. } | .Render { .. } | .Draw { .. } | .Blame { .. } | .History { .. }
+        | .Commit { .. } | .CommitFile { .. } | .SinceViewed { .. } => true,
+        _ => false,
+    }
+}
+
+/// Bounded as when the page asks (`Host.answer`).
+priv fn Host.read_for_share(h: Host, command: raven.contract.Command) -> Result<raven.contract.Answer, Refused>
+    needs { raven.engine.Code, std.sys.Fs } {
+    try {
+        match command {
+            .Render { text } => {
+                if text.len() > MAX_RENDER_BYTES { fail bad("That is too much text to read.") }
+                .Rendered { markdown: raven.engine.markdown(text) }
+            },
+            .Draw { source } => {
+                if source.len() > MAX_DIAGRAM_BYTES { fail bad("That diagram is too long to draw.") }
+                .Drawn { diagram: raven.engine.diagram(source) catch { f => fail faulty(f) } }
+            },
+            _ => h.read(command)? ?? fail bad("That can't be shared."),
+        }
+    }
+}
+
+/// Asks once and keeps the answer. What can't be answered now can't be shown in the file either.
+priv fn Host.keep(h: Host, command: raven.contract.Command, root: str, mut had: Set<str>, mut known: Vec<raven.contract.Known>, mut excerpts: Vec<raven.contract.Excerpt>)
+    needs { raven.engine.Code, std.sys.Fs } {
+    if !reads(command) { return }
+    let .Some(open) = h.open else { return }
+    let now = at_snapshot(command, open.id())
+    let asked = raven.contract.asked_as(now, open.id())
+    if had.contains(asked) { return }
+    had.insert(asked.clone())
+    let .Ok(answer) = h.read_for_share(now) else { return }
+    match answer {
+        .Excerpt { excerpt } => excerpts.push(excerpt.clone()),
+        .Commit { commit } => {
+            let c = commit.clone()
+            c.author_email = ""
+            known.push(raven.contract.Known { asked, answer: .Commit { commit: c } })
+        },
+        // It names files of the change, whose text the file has. Anything else that names the checkout's folder stays here.
+        _ => if !std.json.encode(answer).contains(root) { known.push(raven.contract.Known { asked, answer }) },
+    }
+}
+
+/// The command about the snapshot that is open: it was written down about whichever was then.
+priv fn at_snapshot(c: raven.contract.Command, id: str) -> raven.contract.Command {
+    match c {
+        .LookUp { from, name, .. } => .LookUp { snapshot_id: id.clone(), from: from.clone(), name: name.clone() },
+        .LookEverywhere { from, name, .. } => .LookEverywhere { snapshot_id: id.clone(), from: from.clone(), name: name.clone() },
+        .ReadLines { path, side, start, end, .. } => .ReadLines { snapshot_id: id.clone(), path: path.clone(), side, start, end },
+        .Blame { path, .. } => .Blame { snapshot_id: id.clone(), path: path.clone() },
+        .History { path, lines, .. } => .History { snapshot_id: id.clone(), path: path.clone(), lines },
+        .SinceViewed { unit, .. } => .SinceViewed { snapshot_id: id.clone(), unit: unit.clone() },
+        _ => c.clone(),
+    }
+}
+
+/// Everything in Markdown that the page draws of a review. Notes and comments are plain text.
+priv fn written(r: raven.contract.Review) -> Vec<str> {
+    let out: Vec<str> = []
+    for q in r.inquiries {
+        if q.summary is .Some(s) { out.push(s.clone()) }
+    }
+    for q in r.questions {
+        out.push(q.body.clone())
+        if q.reply is .Some(a) { out.push(a.body.clone()) }
+        if q.about is .Note { was, .. } { out.push(was.text.clone()) }
+    }
+    out
+}
+
+/// What the page kept, without words the reviewer hasn't saved. Those aren't part of the review yet.
+priv fn kept_page(page: Option<str>) -> Option<str> {
+    let .Some(text) = page else { return .None }
+    try {
+        let cursor = std.json.Cursor.new(std.bytes.of_str(text))
+        let out = "{"
+        while cursor.next_field()? is .Some(f) {
+            let key = f.key_str()?
+            if key == "drafts" { continue }
+            if out.len() > 1 { out.push(",") }
+            out.push("${std.json.encode(key)}:${std.text.from_utf8_slice(f.value.raw()?) ?? "null"}")
+        }
+        out.push("}")
+        .Some(out)
+    } catch { std.json.Bad { .. } => .None }
+}
+
+/// The questions behind the page's open panels: its `asked_for`.
+priv fn asked_by(page: Option<str>) -> Vec<raven.contract.Command> {
+    let out: Vec<raven.contract.Command> = []
+    let .Some(text) = page else { return out }
+    let bytes = std.bytes.of_str(text)
+    let .Some(list) = std.json.Cursor.new(bytes).opt_field("asked_for") ?? .None else { return out }
+    while (list.next_elem() ?? .None) is .Some(c) {
+        if out.len() >= MAX_ASKED { break }
+        // One from another version is passed over.
+        if (try c.decode<raven.contract.Command>()) is .Ok(command) { out.push(command) }
+    }
+    out
+}
+
+priv fn last_part(path: str) -> str {
+    let parts = path.split("/")
+    for i in 0..parts.len() { let p = parts[parts.len() - 1 - i]; if !p.is_empty() { return p.clone() } }
+    "review"
+}
+
+/// Where the open checkout is.
+pub fn Host.root(h: Host) -> Option<str> { if h.open is .Some(o) { .Some(o.snapshot.change.root.clone()) } else { .None } }
+
+/// Tells servers opened after the change what is open.
+pub fn Host.review_with(h: Host, mut nav: raven.engine.Nav) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if h.open is .Some(open) { nav.review(open.snapshot) }
+}

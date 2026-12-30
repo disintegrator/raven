@@ -9,11 +9,37 @@ priv const LOOK_NS: u64 = 500_000_000
 /// How often the checkout is compared at most, and how much longer than the last comparison took to wait.
 priv const COMPARE_NS: u64 = 2_000_000_000
 priv const COMPARE_REST: u64 = 20
+/// How often language servers are looked at while they are at work.
+priv const STEP_NS: u64 = 20_000_000
 
-/// Answers requests from standard input until it ends, or until nobody reads the answers.
-pub fn serve(move options: Options)
-    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
-    let host = Host.new(move options)
+/// Who is on the other side, as its first line says.
+@derive(Copy, std.Eq)
+priv enum Speaks {
+    /// Nobody said anything yet.
+    Unknown
+    /// The contract's own lines (docs/host.md).
+    Direct
+    /// A program that shows the review in its own window: its first line is `hello` (docs/agents.md).
+    Pi
+}
+
+priv struct Talk {
+    speaks: Speaks
+    agent: bool
+    /// Holds the one host of the direct lines too.
+    pi: Pi
+}
+
+/// Answers requests from standard input until it ends, or until nobody reads the answers. `page` is the
+/// review's page, for a program that shows it in a window of its own.
+pub fn serve(move options: Options, page: str = "")
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    let agent = options.clone()
+    agent.agent = true
+    let talk = Talk { speaks: .Unknown, agent: options.agent, pi: Pi.new(Host.new(move options), Host.new(move agent), page.clone()) }
+    // They stay in this program's process group: whoever started it ends them with it, however it ends.
+    let nav = raven.engine.Nav.open(raven.engine.NavOptions { trust_dir: raven.engine.trust_folder(), own_group: false, prewarm: !talk.agent })
+    defer raven.engine.Nav.close(move nav)
     let poller = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poller)?
     // A file on standard input cannot be waited for, and need not be.
@@ -26,14 +52,16 @@ pub fn serve(move options: Options)
     let rest = COMPARE_NS
     while true {
         if std.sys.Clock.now() - looked >= LOOK_NS {
-            if !say(host.look())? { return }
+            if !write_lines(talk.look())? { return }
             looked = std.sys.Clock.now()
         }
-        if waits && std.sys.Poll.wait(mut poller, mut ready, .Some(LOOK_NS))? == 0 {
+        if !write_lines(talk.step(mut nav))? { return }
+        let nap = if nav.busy() { STEP_NS } else { LOOK_NS }
+        if waits && std.sys.Poll.wait(mut poller, mut ready, .Some(nap))? == 0 {
             // Only while nobody asks for anything: a request that comes meanwhile waits for it.
             let began = std.sys.Clock.now()
             if began - compared >= rest {
-                if !say(host.compare())? { return }
+                if !write_lines(talk.compare())? { return }
                 compared = std.sys.Clock.now()
                 rest = std.num.max(COMPARE_NS, (compared - began) * COMPARE_REST)
             }
@@ -46,51 +74,125 @@ pub fn serve(move options: Options)
         while at < buf.len() {
             let end = std.bytes.find_byte(buf, at, buf.len(), '\n')
             if end == buf.len() { break }
-            if skipping { skipping = false } else if !say(host.line(buf.view_of()[start..end]))? { return }
+            if skipping { skipping = false } else if !write_lines(talk.line(mut nav, buf.view_of()[start..end]))? { return }
             start = end + 1
             at = start
         }
         buf.consume(start)
         if ended {
-            if !skipping { let _ = say(host.line(buf))? }
+            if !skipping { let _ = write_lines(talk.line(mut nav, buf))? }
+            let _ = write_lines(talk.finish())?
             return
         }
         if skipping {
             buf.clear()
         } else if buf.len() > MAX_REQUEST_BYTES {
             skipping = true
+            let said = talk.too_long(buf)
             buf.clear()
-            if !say([refusal(0, "A request is at most $MAX_REQUEST_BYTES bytes.")])? { return }
+            if !write_lines(said)? { return }
         }
     }
 }
 
+/// Whether a first line is that of a program with a window of its own.
+priv fn says_hello(line: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => return false }
+    let doc = std.json.Doc.parse(text) catch { std.json.Bad { .. } => return false }
+    doc.root().get("method") is .Some(m) && m.as_str() is .Some(_)
+}
+
+priv fn blank(line: [u8]) -> bool {
+    for b in line { if b != ' ' && b != '\t' && b != '\r' { return false } }
+    true
+}
+
+priv fn Talk.line(mut t: Talk, mut nav: raven.engine.Nav, line: [u8]) -> Vec<str>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if t.speaks is .Unknown {
+        if blank(line) { return [] }
+        t.speaks = if says_hello(line) && !t.agent { .Pi } else { .Direct }
+    }
+    if line.len() > MAX_REQUEST_BYTES { return t.too_long(line) }
+    if t.speaks is .Pi { t.pi.line(mut nav, line) } else { encoded(t.pi.reviewer.line_with(mut nav, line)) }
+}
+
+priv fn Talk.too_long(mut t: Talk, start: [u8]) -> Vec<str> {
+    if t.speaks is .Pi {
+        let id = id_at_start(std.text.from_utf8_slice(start[0..std.num.min(start.len(), 64)]) ?? "")
+        return if id == 0 { [] } else { [pi_refusal(id, "That request is too large.")] }
+    }
+    encoded([refusal(0, "A request is at most $MAX_REQUEST_BYTES bytes.")])
+}
+
+/// What other processes did, and what has waited long enough.
+priv fn Talk.look(mut t: Talk) -> Vec<str> needs { raven.engine.Code, std.sys.Fs, std.sys.Clock } {
+    if t.speaks is .Unknown { return [] }
+    if t.speaks is .Pi { t.pi.look() } else { encoded(t.pi.reviewer.look()) }
+}
+
+priv fn Talk.step(mut t: Talk, mut nav: raven.engine.Nav) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    // Nothing is said to somebody who said nothing, nor of servers for a change nobody opened.
+    if t.speaks is .Unknown || (t.speaks is .Direct && t.pi.reviewer.open is .None) { return [] }
+    if t.speaks is .Pi { t.pi.step(mut nav) } else { encoded(t.pi.reviewer.step(mut nav)) }
+}
+
+priv fn Talk.compare(mut t: Talk) -> Vec<str> needs { raven.engine.Source, std.sys.Clock } {
+    if t.speaks is .Unknown { return [] }
+    if t.speaks is .Pi { t.pi.compare() } else { encoded(t.pi.reviewer.compare()) }
+}
+
+priv fn Talk.finish(mut t: Talk) -> Vec<str> { if t.speaks is .Pi { t.pi.finish() } else { [] } }
+
 /// Answers one line. A blank one is passed over. One that is no request is answered under its id if
 /// that can be read, and under 0 if not.
 pub fn Host.line(mut h: Host, line: [u8]) -> Vec<raven.contract.Message>
-    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    if line.len() > MAX_REQUEST_BYTES { return [refusal(0, "A request is at most $MAX_REQUEST_BYTES bytes.")] }
-    let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => return [refusal(0, "A request is UTF-8.")] }
-    if text.trim().is_empty() { return [] }
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match request_in(line) { .Ok(.Some(request)) => h.handle(request), .Ok(.None) => [], .Err(said) => [said] }
+}
+
+/// As `line`, with language servers to ask.
+pub fn Host.line_with(mut h: Host, mut nav: raven.engine.Nav, line: [u8]) -> Vec<raven.contract.Message>
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match request_in(line) { .Ok(.Some(request)) => h.handle_with(mut nav, request), .Ok(.None) => [], .Err(said) => [said] }
+}
+
+priv fn request_in(line: [u8]) -> Result<Option<raven.contract.Request>, raven.contract.Message> {
+    if line.len() > MAX_REQUEST_BYTES { return .Err(refusal(0, "A request is at most $MAX_REQUEST_BYTES bytes.")) }
+    let text = std.text.from_utf8_slice(line) catch { std.Malformed { .. } => return .Err(refusal(0, "A request is UTF-8.")) }
+    if text.trim().is_empty() { return .Ok(.None) }
     match try std.json.decode<raven.contract.Request>(text) {
-        .Ok(request) => h.handle(request),
+        .Ok(request) => .Ok(.Some(request)),
         .Err(e) => {
             let id = try { std.json.Cursor.new(line).field("id")?.as_u64()? } catch { std.json.Bad { .. } => 0 }
-            [refusal(id, "Not a request: expected ${e.expected} at byte ${e.at}.")]
+            .Err(refusal(id, "Not a request: expected ${e.expected} at byte ${e.at}."))
         },
     }
 }
 
 priv fn refusal(id: u64, message: str) -> raven.contract.Message { .Failed { id, code: .BadRequest, message: message.clone() } }
 
-/// Writes each message as a line. `false` when nobody reads them any more.
-priv fn say(messages: Vec<raven.contract.Message>) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
-    for m in messages {
-        let text = std.json.encode(m)
-        text.push("\n")
-        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(text)) catch {
+priv fn encoded(messages: Vec<raven.contract.Message>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in messages { out.push(std.json.encode(m)) }
+    out
+}
+
+/// Writes each as a line. `false` when nobody reads them any more.
+priv fn write_lines(move lines: Vec<str>) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for text in lines {
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str("$text\n")) catch {
             e => if e.kind is .BrokenPipe { return false } else { fail e },
         }
     }
     true
+}
+
+test "the first line says who is there" {
+    assert says_hello(std.bytes.of_str("{\"id\":1,\"method\":\"hello\",\"input\":{}}"))
+    assert !says_hello(std.bytes.of_str("{\"id\":1,\"command\":{\"type\":\"open\"}}"))
+    assert !says_hello(std.bytes.of_str("{"))
+    assert id_at_start("{\"id\": 12, \"method\"") == 12
+    assert id_at_start("{ \"id\":7") == 7
+    assert id_at_start("{\"method\":\"x\"") == 0
 }

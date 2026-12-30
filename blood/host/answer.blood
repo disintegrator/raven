@@ -8,36 +8,79 @@ priv const QUOTE_LINES: u64 = 20
 
 pub struct Prepared { pub ticket: str, pub text: str }
 
+/// Whether it is on its way to an agent and no agent has it.
+pub fn Staged.waits(s: Staged) -> bool { s.sent_ms > 0 && !s.acknowledged }
+
 /// Stages what `decision` would send. The same answer has the same ticket: for comments and questions
 /// it is a digest of them. An approval has nothing of its own to digest, so it takes `nonce` and keeps it
 /// until it is acknowledged; a later approval of the same change is another one.
-pub fn Record.prepare(mut r: Record, open: Open, decision: raven.contract.Decision, nonce: str) -> Prepared fails { Refused } {
+pub fn Record.prepare(mut r: Record, open: Open, decision: raven.contract.Decision, again: Option<Vec<str>>, nonce: str) -> Prepared fails { Refused } {
+    if again is .Some(_) && !(decision is .Ask) { fail bad("Only questions are asked again.") }
+    let (pieces, text) = r.compose(open, decision, again)?
+    let ticket = ""
+    if decision is .Approve {
+        for s in r.staged {
+            if s.decision is .Approve && !s.acknowledged && !s.stale && s.snapshot_id == open.id() { ticket = s.ticket.clone() }
+        }
+        if ticket.is_empty() { ticket = "a$nonce" }
+    } else {
+        ticket = r.name_answer(pieces, text)
+    }
+    if r.staged.find_index({ s => s.ticket == ticket }) is .None {
+        if r.staged.len() >= MAX_STAGED {
+            // What waits for an agent is never pushed out.
+            let .Some(oldest) = r.staged.find_index({ s => !s.waits() }) else { fail bad("Too many answers wait for an agent. Take some back.") }
+            let gone = r.staged[oldest].ticket.clone()
+            r.staged.retain { s => s.ticket != gone }
+        }
+        r.staged.push(Staged { ticket: ticket.clone(), decision, snapshot_id: open.id(), pieces, acknowledged: false, again: again is .Some(_) })
+    }
+    Prepared { ticket, text }
+}
+
+/// What the answer holds now, and its words.
+priv fn Record.compose(r: Record, open: Open, decision: raven.contract.Decision, again: Option<Vec<str>>) -> (Vec<Piece>, str) fails { Refused } {
+    let waiting: Set<str> = Set.new()
+    for s in r.staged { if s.waits() { for p in s.pieces { waiting.insert(p.id.clone()) } } }
     let pieces: Vec<Piece> = []
     let body = ""
     let count: u64 = 0
     match decision {
         .Comment => {
             for k in r.comments {
-                if k.comment.sent { continue }
+                if k.comment.sent || waiting.contains(k.comment.id) { continue }
                 count += 1
                 pieces.push(Piece { id: k.comment.id.clone(), revision: k.comment.revision })
                 body.push("\n$count. ")
-                push_remark(mut body, open, k.comment.anchor, k.comment.body)
+                if k.comment.author is .Some(name) { body.push("Comment by $name, passed on by the reviewer. ") }
+                push_place(mut body, open, k.comment.anchor)
+                body.push("\n${k.comment.body}\n")
             }
             if count == 0 { fail bad("There are no comments to send.") }
         },
         .Ask => {
-            for k in r.questions {
-                if k.question.sent { continue }
+            let chosen: Vec<KeptQuestion> = []
+            if again is .Some(ids) {
+                for id in ids {
+                    let .Some(i) = r.questions.find_index({ k => k.question.id == id }) else { fail not_found("There is no question $id.") }
+                    if !r.questions[i].question.sent { fail bad("Question $id was not asked yet.") }
+                    if r.questions[i].question.reply is .Some(_) { fail conflict("Question $id has its reply. Write another to ask more.") }
+                    if waiting.contains(id) || chosen.find_index({ k => k.question.id == id }) is .Some(_) { fail bad("Question $id is being asked already.") }
+                    chosen.push(r.questions[i].clone())
+                }
+            } else {
+                for k in r.questions { if !k.question.sent && !waiting.contains(k.question.id) { chosen.push(k.clone()) } }
+            }
+            for k in chosen {
                 count += 1
                 pieces.push(Piece { id: k.question.id.clone(), revision: k.question.revision })
                 body.push("\n${k.question.id}. ")
-                push_remark(mut body, open, k.question.anchor, k.question.body)
+                r.push_question(mut body, open, k.question)
             }
             if count == 0 { fail bad("There are no questions to ask.") }
         },
         .Approve => {
-            for k in r.comments { if !k.comment.sent { count += 1 } }
+            for k in r.comments { if !k.comment.sent && !waiting.contains(k.comment.id) { count += 1 } }
             if count > 0 { fail bad("There are comments that were not sent. Send or delete them before approving.") }
         },
     }
@@ -48,23 +91,7 @@ pub fn Record.prepare(mut r: Record, open: Open, decision: raven.contract.Decisi
         .Approve => "I reviewed $what, and approve it.\n",
     }
     if text.len() > MAX_TEXT_BYTES { fail bad("That is more than one message can hold. Shorten or delete some of it.") }
-    let ticket = ""
-    if decision is .Approve {
-        for s in r.staged {
-            if s.decision is .Approve && !s.acknowledged && s.snapshot_id == open.id() { ticket = s.ticket.clone() }
-        }
-        if ticket.is_empty() { ticket = "a$nonce" }
-    } else {
-        ticket = digest(r.review_id, pieces, text)
-    }
-    if r.staged.find_index({ s => s.ticket == ticket }) is .None {
-        if r.staged.len() >= MAX_STAGED {
-            let oldest = r.staged[0].ticket.clone()
-            r.staged.retain { s => s.ticket != oldest }
-        }
-        r.staged.push(Staged { ticket: ticket.clone(), decision, snapshot_id: open.id(), pieces, acknowledged: false })
-    }
-    Prepared { ticket, text }
+    (pieces, text)
 }
 
 /// The text is in the conversation. Only what still has the revision that was sent is marked: what was
@@ -73,7 +100,9 @@ pub fn Record.acknowledge(mut r: Record, ticket: str) -> bool fails { Refused } 
     let .Some(at) = r.staged.find_index({ s => s.ticket == ticket }) else { fail not_found("There is no such ticket. Prepare the answer again.") }
     if r.staged[at].acknowledged { return false }
     r.staged[at].acknowledged = true
-    let marked = false
+    r.staged[at].text = ""
+    let again = r.staged[at].again
+    let marked = r.staged[at].sent_ms > 0
     for p in r.staged[at].pieces.clone() {
         for i in 0..r.comments.len() {
             if r.comments[i].comment.id == p.id && r.comments[i].comment.revision == p.revision && !r.comments[i].comment.sent {
@@ -82,14 +111,79 @@ pub fn Record.acknowledge(mut r: Record, ticket: str) -> bool fails { Refused } 
             }
         }
         for i in 0..r.questions.len() {
-            if r.questions[i].question.id == p.id && r.questions[i].question.revision == p.revision && !r.questions[i].question.sent {
+            if r.questions[i].question.id == p.id && r.questions[i].question.revision == p.revision && r.questions[i].question.sent == again {
                 r.questions[i].question.sent = true
+                r.questions[i].asked += 1
                 marked = true
             }
         }
     }
     if marked { r.revision += 1 }
     true
+}
+
+/// Puts what the reviewer agreed to where an agent finds it. It has to be, word for word, what would be
+/// staged now. Says whether anything changed.
+pub fn Record.send(mut r: Record, open: Open, ticket: str, now_ms: u64) -> bool fails { Refused } {
+    let .Some(at) = r.staged.find_index({ s => s.ticket == ticket }) else { fail not_found("There is no such ticket. Prepare the answer again.") }
+    if r.staged[at].acknowledged { fail conflict("An agent has that answer already.") }
+    if r.staged[at].waits() && !r.staged[at].stale { return false }
+    let decision = r.staged[at].decision
+    let again: Option<Vec<str>> = .None
+    if r.staged[at].again {
+        let ids: Vec<str> = []
+        for p in r.staged[at].pieces { ids.push(p.id.clone()) }
+        again = .Some(ids)
+    }
+    let (pieces, text) = r.compose(open, decision, again)?
+    if decision is .Approve {
+        if r.staged[at].snapshot_id != open.id() || r.staged[at].stale { fail conflict("That approval was of an earlier state. Prepare it again.") }
+        // One approval waits at a time: the last.
+        for i in 0..r.staged.len() { if i != at && r.staged[i].decision is .Approve { r.staged[i].sent_ms = 0; r.staged[i].text = "" } }
+    } else if r.name_answer(pieces, text) != ticket {
+        fail conflict("The answer reads otherwise than what was agreed to. Prepare it again.")
+    }
+    r.staged[at].sent_ms = std.num.max(now_ms, 1)
+    r.staged[at].text = text
+    r.revision += 1
+    true
+}
+
+pub fn Record.withdraw(mut r: Record, ticket: str) -> bool fails { Refused } {
+    let .Some(at) = r.staged.find_index({ s => s.ticket == ticket }) else { fail not_found("There is no such ticket.") }
+    if r.staged[at].acknowledged { fail conflict("An agent has that answer already.") }
+    if !r.staged[at].waits() { return false }
+    r.staged[at].sent_ms = 0
+    r.staged[at].text = ""
+    r.revision += 1
+    true
+}
+
+/// As `acknowledge`, for an agent: only what the reviewer sent.
+pub fn Record.took(mut r: Record, ticket: str) -> bool fails { Refused } {
+    let .Some(at) = r.staged.find_index({ s => s.ticket == ticket && s.sent_ms > 0 }) else { fail not_found("The reviewer sent no such answer, or took it back.") }
+    if r.staged[at].stale { fail conflict("The reviewer's approval no longer holds: the checkout has changed.") }
+    r.acknowledge(ticket)?
+}
+
+/// The oldest answer an agent may have.
+pub fn Record.next_answer(r: Record, passed: Vec<str>) -> Option<Staged> {
+    let out: Option<Staged> = .None
+    for s in r.staged {
+        if !s.waits() || s.stale || passed.contains(s.ticket) { continue }
+        if out is .Some(o) && o.sent_ms <= s.sent_ms { continue }
+        out = .Some(s.clone())
+    }
+    out
+}
+
+pub fn Record.delivery(r: Record, open: Open, s: Staged) -> raven.contract.Delivery {
+    let all = r.review(open, true)
+    let has = Set.new<str>()
+    for p in s.pieces { has.insert(p.id.clone()) }
+    all.comments.retain { c => has.contains(c.id) }
+    all.questions.retain { q => has.contains(q.id) }
+    raven.contract.Delivery { ticket: s.ticket.clone(), decision: s.decision, text: s.text.clone(), comments: all.comments.clone(), questions: all.questions.clone() }
 }
 
 /// With `exact`, the working files are named by their tree, as a commit is by its id. `git write-tree` gives
@@ -102,30 +196,72 @@ priv fn subject(c: raven.contract.Change, exact: bool) -> str {
 
 priv fn short(id: str) -> str { id[..std.num.min(id.len(), 10)].clone() }
 
-priv fn push_remark(mut out: str, open: Open, a: raven.contract.Anchor, body: str) {
+priv fn push_place(mut out: str, open: Open, a: raven.contract.Anchor) {
     out.push(a.path)
     if a.lines.start > 0 {
-        out.push(if a.lines.start == a.lines.end { ", line ${a.lines.start}" } else { ", lines ${a.lines.start} to ${a.lines.end}" })
+        push_lines(mut out, a.lines)
         if a.side is .Base { out.push(", as it was before the change") }
     }
     if !open.has_unit(a.unit) { out.push(" (no longer in the change)") }
     out.push(":\n")
-    let n: u64 = 0
-    if a.lines.start > 0 {
-        for l in a.quote.split("\n") {
-            if n == QUOTE_LINES { out.push("> …\n"); break }
-            out.push("> ${l.trim_end()}\n")
-            n += 1
-        }
-    }
-    out.push("\n$body\n")
+    if a.lines.start > 0 { push_quoted(mut out, a.quote, QUOTE_LINES) }
 }
 
-/// Each part with its length, so that no two lists give the same.
-priv fn digest(review_id: str, pieces: Vec<Piece>, text: str) -> str {
+priv fn push_lines(mut out: str, l: raven.contract.Lines) {
+    out.push(if l.start == l.end { ", line ${l.start}" } else { ", lines ${l.start} to ${l.end}" })
+}
+
+/// A question with all an agent needs to answer it: the note it is under, and what was said there before.
+priv fn Record.push_question(r: Record, mut out: str, open: Open, q: raven.contract.Question) {
+    match r.shown_question(q, open).about {
+        .Code { anchor } => push_place(mut out, open, anchor),
+        .Note { on, was } => {
+            if was.path is .Some(path) {
+                out.push("On the note on $path")
+                if was.lines is .Some(l) { push_lines(mut out, l) }
+            } else {
+                out.push("On the summary")
+            }
+            out.push(" in \"${was.title}\", by ${was.author.name}")
+            if r.note_text(on) is .None { out.push(" (since taken out or written anew)") }
+            out.push(":\n")
+            push_quoted(mut out, was.text, 200)
+            if !was.quote.is_empty() {
+                out.push("\nThe code it is about:\n")
+                push_quoted(mut out, was.quote, QUOTE_LINES)
+            }
+            for k in r.questions {
+                if k.question.id == q.id { break }
+                if k.question.about is .Note { on: other, .. } && other == on && k.question.reply is .Some(reply) {
+                    out.push("\nAsked before:\n")
+                    push_quoted(mut out, k.question.body, 200)
+                    out.push("\nReplied:\n")
+                    push_quoted(mut out, reply.body, 200)
+                }
+            }
+        },
+    }
+    out.push("\n${q.body}\n")
+}
+
+priv fn push_quoted(mut out: str, text: str, limit: u64) {
+    let n: u64 = 0
+    for l in text.split("\n") {
+        if n == limit { out.push("> …\n"); break }
+        out.push("> ${l.trim_end()}\n")
+        n += 1
+    }
+}
+
+/// The ticket of comments or questions. Each part with its length, so that no two answers give the same.
+priv fn Record.name_answer(r: Record, pieces: Vec<Piece>, text: str) -> str {
     let all = std.bytes.Bytes.new()
-    all.push_str(review_id)
-    for p in pieces { all.push_str("/${p.id}:${p.revision}") }
+    all.push_str(r.review_id)
+    for p in pieces {
+        all.push_str("/${p.id}:${p.revision}")
+        // Asked again, it is another answer.
+        for k in r.questions { if k.question.id == p.id && k.asked > 0 { all.push_str("+${k.asked}") } }
+    }
     all.push_str("/${text.len()}:$text")
     "t${std.enc.hex_32(std.crypto.sha256(all))}"
 }

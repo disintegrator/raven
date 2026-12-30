@@ -1,0 +1,125 @@
+namespace raven.host
+
+priv const MAX_LINES: u64 = 5000
+priv const MAX_NAME_BYTES: u64 = 512
+priv const MAX_PATTERN_BYTES: u64 = 1024
+pub const MAX_RENDER_BYTES: u64 = 262_144
+pub const MAX_DIAGRAM_BYTES: u64 = 65_536
+
+/// Answers what only looks, and changes nothing in the review. `.None` for any other command.
+pub fn Host.read(h: Host, command: raven.contract.Command) -> Option<raven.contract.Answer>
+    needs { raven.engine.Code, std.sys.Fs } fails { Refused } {
+    let .Some(open) = h.open else { fail broken("Nothing is open.") }
+    let root = open.snapshot.change.root.clone()
+    .Some(match command {
+        .ReadFile { path, .. } => {
+            let .Some(file) = open.file(path) else {
+                if open.has_file(path) { fail Refused { code: .Unavailable, message: "$path has no text to show." } }
+                fail not_found("$path is not in the change.")
+            }
+            .File { snapshot_id: open.id(), file: raven.engine.colored(file) }
+        },
+        .LookUp { from, name, .. } => {
+            check_name(name)?
+            check_place(open, from)?
+            .Places { places: raven.engine.lookup(open.snapshot, from, name), precise: false }
+        },
+        .LookEverywhere { from, name, .. } => {
+            check_name(name)?
+            check_place(open, from)?
+            .Places { places: raven.engine.Code.look_everywhere(open.snapshot, from, name) catch { f => fail faulty(f) }, precise: false }
+        },
+        .ReadLines { path, side, start, end, .. } => {
+            if !inside(path) { fail bad("\"$path\" is not a path in the checkout.") }
+            if start == 0 || end < start { fail bad("Lines count from 1, and the last comes after the first.") }
+            if end - start >= MAX_LINES { fail bad("At most $MAX_LINES lines are read at once.") }
+            .Excerpt { excerpt: raven.engine.Code.excerpt(open.snapshot, path, side ?? .Head, start, end) catch { f => fail missing(f) } }
+        },
+        .SinceViewed { unit, .. } => h.since_viewed(open, unit)?,
+        .Blame { path, .. } => {
+            if !open.has_file(path) { fail not_found("$path is not in the change.") }
+            .Blame { blame: raven.engine.Code.blame(open.snapshot, path) catch { f => fail faulty(f) } }
+        },
+        .History { path, lines, .. } => {
+            if !open.has_file(path) { fail not_found("$path is not in the change.") }
+            if lines.start == 0 || lines.end < lines.start { fail bad("Lines count from 1, and the last comes after the first.") }
+            .History { history: raven.engine.Code.line_history(open.snapshot, path, lines) catch { f => fail faulty(f) } }
+        },
+        .Commit { sha } => {
+            check_sha(sha)?
+            .Commit { commit: raven.engine.Code.commit(root, sha) catch { f => fail faulty(f) } }
+        },
+        .CommitFile { sha, path } => {
+            check_sha(sha)?
+            if !inside(path) { fail bad("\"$path\" is not a path in the checkout.") }
+            .File { snapshot_id: sha.clone(), file: raven.engine.colored(raven.engine.Code.commit_file(root, sha, path) catch { f => fail missing(f) }) }
+        },
+        .PullRequest { number } => .PullRequest { pull_request: if number is .Some(n) {
+            .Some(raven.engine.Code.pull_request(root, n) catch { f => fail unavailable(f) })
+        } else {
+            raven.engine.Code.branch_pull_request(root) catch { f => fail unavailable(f) }
+        } },
+        .Rules { .. } => .Rules { rules: h.rules(open)? },
+        .AddRule { scope, pattern, show, .. } => {
+            if pattern.trim().is_empty() || pattern.len() > MAX_PATTERN_BYTES { fail bad("A rule has a pattern, of at most $MAX_PATTERN_BYTES bytes.") }
+            raven.engine.Code.add_rule(root, scope, pattern, show) catch { f => fail faulty(f) }
+            .Rules { rules: h.rules(open)? }
+        },
+        .RemoveRule { scope, line, pattern, .. } => {
+            raven.engine.Code.remove_rule(root, scope, line, pattern) catch { f => fail faulty(f) }
+            .Rules { rules: h.rules(open)? }
+        },
+        // The loop asks the language servers, where it has any: see `Host.handle_with`.
+        .LookUpPrecisely { .. } => .Precise { precise: .NoServer { why: raven.contract.NoServer { message: "No language server is run here.", own: .None, fault: false } } },
+        .Cancel { .. } => .Done,
+        .Servers | .AllowTools { .. } | .RetryServers => fail Refused { code: .Unavailable, message: "No language server is run here." },
+        _ => return .None,
+    })
+}
+
+priv fn Host.rules(h: Host, open: Open) -> Vec<raven.contract.Rule> needs { raven.engine.Code } fails { Refused } {
+    let _ = h
+    raven.engine.Code.rules(open.snapshot) catch { f => fail faulty(f) }
+}
+
+/// From what was on screen when the unit was marked to what is there now. Lines are numbered within the
+/// text that was seen, and in the file as it is.
+priv fn Host.since_viewed(h: Host, open: Open, key: str) -> raven.contract.Answer needs { std.sys.Fs } fails { Refused } {
+    let .Some(unit) = open.unit(key) else { fail not_found("The change has no unit \"$key\".") }
+    let shelf = h.shelf()
+    let r = shelf.load(open.snapshot.change.review_id)?
+    let _ = r.carry(open, h.others)
+    let .Some(at) = r.marks.find_index({ m => m.unit == key }) else { fail not_found("It was not viewed.") }
+    if r.marks[at].fingerprint == unit.fingerprint { return .Since { unit: key.clone(), hunks: [] } }
+    let was: Option<str> = if r.marks[at].seen is .Some(name) { shelf.read_seen(r.review_id, name) } else { .None }
+    let .Some(before) = was else { fail Refused { code: .Unavailable, message: "What was seen of it had no text." } }
+    let .Some(now) = open.seen(unit) else { fail Refused { code: .Unavailable, message: "It has no text to show now." } }
+    let hunks = raven.engine.diff_texts(before, now)
+    // Only a declaration is a part of its file.
+    let first = if unit.kind is .Declaration { if unit.head is .Some(l) { l.start } else if unit.base is .Some(l) { l.start } else { 1 } } else { 1 }
+    for i in 0..hunks.len() {
+        if hunks[i].head_start > 0 { hunks[i].head_start += first - 1 }
+        for j in 0..hunks[i].rows.len() {
+            if hunks[i].rows[j].head is .Some(n) { hunks[i].rows[j].head = .Some(n + first - 1) }
+        }
+    }
+    .Since { unit: key.clone(), hunks }
+}
+
+pub fn check_name(name: str) fails { Refused } {
+    if name.is_empty() || name.len() > MAX_NAME_BYTES { fail bad("That is not a name.") }
+}
+
+priv fn check_sha(sha: str) fails { Refused } {
+    if sha.len() < 7 || sha.len() > 64 { fail bad("That is not a commit's id.") }
+    for b in std.bytes.of_str(sha) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { fail bad("That is not a commit's id.") } }
+}
+
+/// A path as it is kept: from the root, with no `./` before it.
+pub fn plain_path(path: str) -> str { if path.starts_with("./") { path[2..].clone() } else { path.clone() } }
+
+priv fn missing(f: raven.engine.Fault) -> Refused {
+    if f is .Refused { .. } { not_found(f.message()) } else { faulty(f) }
+}
+
+priv fn unavailable(f: raven.engine.Fault) -> Refused { Refused { code: .Unavailable, message: f.message() } }

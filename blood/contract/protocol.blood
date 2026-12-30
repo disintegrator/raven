@@ -9,7 +9,8 @@ pub struct Request { pub id: u64, pub command: Command }
 @derive(std.Json)
 @std.Json(tag: "type", rename_all: "snake_case")
 pub enum Command {
-    /// Reads the change afresh. Without `base`, against `HEAD`; without `head`, the working tree.
+    /// Reads the change afresh. Without `base`, use the review's base or the default branch;
+    /// without `head`, the working tree.
     /// Answers `Opened`.
     Open { base: Option<str>, head: Option<str> }
     /// Answers `File`.
@@ -18,22 +19,123 @@ pub enum Command {
     SetViewed { snapshot_id: str, unit: str, fingerprint: str, viewed: bool }
     /// Without `id` it is new. With one, `revision` is the one that was edited. Answers `Review`.
     SaveComment { snapshot_id: str, id: Option<str>, revision: Option<u64>, anchor: Anchor, body: str }
-    /// A question for the agent, a draft until it is acknowledged. Otherwise as `SaveComment`.
-    Ask { snapshot_id: str, id: Option<str>, revision: Option<u64>, anchor: Anchor, body: str }
+    /// A question for the agent, a draft until it is acknowledged. A new one says what it is `on`; an
+    /// edit may leave that out. A note takes its next once the last has a reply. Answers `Review`.
+    Ask { snapshot_id: str, id: Option<str>, revision: Option<u64>, on: Option<AskOn>, body: str }
     /// Deletes a comment or question that was not sent. Answers `Review`.
     Delete { id: str, revision: u64 }
     /// Where `name`, as it stands at `from`, is defined and used. Answers `Places`.
     LookUp { snapshot_id: str, from: Place, name: str }
     /// Moves the reviewer there and remembers it. Answers `Review`.
     GoTo { snapshot_id: str, place: Place }
-    /// Stages what to send, and changes nothing. The same answer gives the same ticket. Answers `Prepared`.
-    Prepare { snapshot_id: str, decision: Decision }
+    /// Stages what to send, and changes nothing. The same answer gives the same ticket. With `again`,
+    /// asks those questions once more, which were sent and have no reply. Answers `Prepared`.
+    Prepare { snapshot_id: str, decision: Decision, again: Option<Vec<str>> }
     /// The conversation has the text for good. Marks sent only what still reads as it was staged.
     /// May be repeated. Answers `Review`.
     Ack { ticket: str }
-    /// The agent's answer to a question that was sent. Answers `Review`.
-    Reply { question: str, body: str }
+    /// The reviewer agreed to what was staged, and no conversation is at hand: keep it for the next agent
+    /// that asks. Nothing counts as sent until one has it. An approval is compared again. Answers `Review`.
+    Send { ticket: str }
+    /// Until then its comments and questions can't be changed. Takes it back while no agent has it. Answers `Review`.
+    Withdraw { ticket: str }
+    /// An agent's: what the reviewer sent, the oldest first. It stays until `Took`. Asking also tells the
+    /// page that an agent waits, for a few seconds: ask about once a second. Answers `Taken`.
+    Take
+    /// An agent's: it has the text for good. As `Ack`, and only for what the reviewer sent. Answers `Review`.
+    Took { ticket: str }
+    /// The agent's answers to questions that were sent, in Markdown: all of them or none. Answers `Review`.
+    Reply { replies: Vec<ReplyTo> }
+
+    /// Writes a line of inquiry. One of the same title is replaced, and keeps its id, its place, and the ids
+    /// of notes on the same lines. Every stop is checked; the first that is wrong refuses it all. `summary`
+    /// can't be empty. Answers `Review`.
+    PutInquiry { snapshot_id: str, title: str, summary: str, numbered: Option<bool>, stops: Vec<Stop> }
+    /// The reviewer's own note, on that line of inquiry, or on one of theirs called "Notes". Answers `Review`.
+    AddNote { snapshot_id: str, inquiry: Option<str>, stop: Stop }
+    /// The reviewer's. A line of inquiry with no summary goes with its last note. Answers `Review`.
+    RemoveNote { inquiry: str, note: str }
+    /// With every note in them. An id that is not there refuses it all. Answers `Review`.
+    RemoveInquiries { ids: Vec<str> }
+    /// Those named first, as named, then the rest as they were. Answers `Review`.
+    OrderInquiries { ids: Vec<str> }
+    /// Folds changed lines away, in place of all folds before; none takes them all away. The first that is
+    /// wrong refuses it all. Answers `Review`.
+    Fold { snapshot_id: str, folds: Vec<FoldAsk> }
+    /// An agent's: shows this view on every open page, until the reviewer chooses another. Answers `Review`.
+    ShowAs { view: View }
+
+    /// Reviews against another base, or with none, against the one it would have had. Kept with the review
+    /// until whoever started the host suggests another. Answers `Opened`.
+    SetBase { base: Option<str> }
+    /// Bases worth offering. Answers `Bases`.
+    Bases
+    /// Shows a skipped file or skips a shown one, for this review; with no `show`, as the rules say again.
+    /// Answers `Opened`.
+    ShowFile { snapshot_id: str, path: str, show: Option<bool> }
+    /// Every rule that applies here. Answers `Rules`.
+    Rules { snapshot_id: str }
+    /// Writes a rule in a file outside the change: `Mine` or `Global`. Open again to see it. Answers `Rules`.
+    AddRule { snapshot_id: str, scope: RuleScope, pattern: str, show: bool }
+    /// Removes that line, if it still has that pattern. Answers `Rules`.
+    RemoveRule { snapshot_id: str, scope: RuleScope, line: u64, pattern: str }
+
+    /// Lines `start` to `end` of any file of the checkout, changed or not; fewer when it ends first.
+    /// Without `side`, at head. Answers `Excerpt`.
+    ReadLines { snapshot_id: str, path: str, side: Option<SideName>, start: u64, end: u64 }
+    /// As `LookUp`, also in files the change leaves alone. Slower. Answers `Places`.
+    LookEverywhere { snapshot_id: str, from: Place, name: str }
+    /// As `LookUp`, by a language server. The answer may take a minute, and others come before it.
+    /// `Open` ends it. Answers `Precise`.
+    LookUpPrecisely { snapshot_id: str, from: Place, name: str }
+    /// Gives up on a request that was not answered yet: that one is then `Unavailable`. Answers `Done`.
+    Cancel { request: u64 }
+    /// The language servers of the change. Answers `Servers`.
+    Servers
+    /// The reviewer's: whether programs installed by the repository's own dependencies may be run as
+    /// language servers. That runs code from the checkout, so ask first. Answers `Servers`.
+    AllowTools { allow: bool }
+    /// The reviewer's: reads the settings again, and tries those that are missing or failed. Answers `Servers`.
+    RetryServers
+
+    /// Reads Markdown somebody wrote: a summary, a reply, a pull request. Answers `Rendered`.
+    Render { text: str }
+    /// Draws a diagram found by `Render`. One that can't be drawn is `BadRequest`, and says why. Answers `Drawn`.
+    Draw { source: str }
+    /// Which commit last changed each line of a file, at base. Answers `Blame`.
+    Blame { snapshot_id: str, path: str }
+    /// The commits that shaped those lines, at base. Answers `History`.
+    History { snapshot_id: str, path: str, lines: Lines }
+    /// Answers `Commit`.
+    Commit { sha: str }
+    /// What a commit did to one file. Answers `File`, with the commit for a snapshot.
+    CommitFile { sha: str, path: str }
+    /// Asks GitHub, so only when the reviewer wants it. `.None` where there is none. Without `number`, the
+    /// branch's. Answers `PullRequest`.
+    PullRequest { number: Option<u64> }
+    /// What changed in a unit since it was marked. Answers `Since`.
+    SinceViewed { snapshot_id: str, unit: str }
+    /// Only in a shared file: the name its reader's comments are signed with. A host answers `Unavailable`.
+    SignAs { name: str }
+    /// The review as one document, for somebody with neither the checkout nor Raven. The reviewer's only:
+    /// it has what was not sent. Answers `Shared`.
+    Share { snapshot_id: str }
+    /// Keeps what the page needs to come back to where it was, such as its canvas: JSON, 256 KiB. The last
+    /// one wins. It comes with `Opened`. Answers `Done`.
+    SavePage { page: str }
 }
+
+/// What a new question is on.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum AskOn {
+    Code { anchor: Anchor }
+    Note { on: NoteRef }
+}
+
+/// One reply, to the question of that id.
+@derive(std.Json)
+pub struct ReplyTo { pub question: str, pub body: str }
 
 @derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "snake_case")
@@ -59,11 +161,40 @@ pub enum Message {
 @derive(std.Json)
 @std.Json(tag: "type", rename_all: "snake_case")
 pub enum Answer {
-    Opened { change: Change, review: Review }
+    /// `page` is what `SavePage` kept. `shared` is there only in a shared file: whose it is.
+    Opened { change: Change, review: Review, @std.Json(omit_empty) page: Option<str>, @std.Json(omit_empty) shared: Option<SharedBy> }
     File { snapshot_id: str, file: FileContent }
     Review { review: Review }
     Places { places: Vec<FoundPlace>, precise: bool }
     Prepared { ticket: str, text: str }
+    /// `.None` when there is nothing to take.
+    Taken { @std.Json(omit_empty) answer: Option<Delivery> }
+    Excerpt { excerpt: Excerpt }
+    Precise { precise: Precise }
+    Servers { servers: Servers }
+    Bases { bases: Vec<BaseOption> }
+    Rules { rules: Vec<Rule> }
+    Rendered { markdown: Markdown }
+    Drawn { diagram: Diagram }
+    Blame { blame: Blame }
+    History { history: LineHistory }
+    Commit { commit: Commit }
+    PullRequest { @std.Json(omit_empty) pull_request: Option<PullRequest> }
+    /// From what was seen to what is there. No hunks when it reads the same.
+    Since { unit: str, hunks: Vec<Hunk> }
+    /// `data` goes in a copy of the page, which is saved as `name`.
+    Shared { name: str, data: str }
+    Done
+}
+
+/// What an agent is given: the text the reviewer agreed to, and the questions in it one by one.
+@derive(std.Json)
+pub struct Delivery {
+    pub ticket: str
+    pub decision: Decision
+    pub text: str
+    pub comments: Vec<Comment>
+    pub questions: Vec<Question>
 }
 
 @derive(std.Json)
@@ -97,4 +228,8 @@ pub enum Event {
     ReviewChanged { review: Review }
     /// An agent asks the page to show this.
     GoTo { place: Place }
+    /// Whether an agent is waiting to `take` an answer.
+    AgentWaits { waits: bool }
+    /// A language server started, is ready, or failed.
+    ServersChanged { servers: Servers }
 }

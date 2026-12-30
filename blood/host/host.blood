@@ -2,31 +2,50 @@ namespace raven.host
 
 pub struct Options {
     pub repo: str
+    /// The base the caller suggests. `.None` leaves it to the engine. One the reviewer chose comes first.
     pub base: Option<str> = .None
+    pub base_why: str = ""
     pub head: Option<str> = .None
     pub shelf: Shelf
     /// Speaks for an agent: only its commands, without the reviewer's drafts.
     pub agent: bool = false
+    /// What the agent is called.
+    pub agent_name: str = "An agent"
+    /// The reviewer's name. `.None` is the one Git signs their commits with.
+    pub reviewer: Option<str> = .None
+    /// The view to open in, from the person's settings, until an agent asks for one. See `view_of`.
+    pub view: raven.contract.View = .Focus
+}
+
+/// The view a person's settings name.
+pub fn view_of(s: raven.engine.Settings) -> raven.contract.View {
+    match s.view { .Focus => .Focus, .Diff => .Diff, .File => .File }
 }
 
 pub struct Host {
     priv options: Options
-    priv open: Option<Open> = .None
+    pub open: Option<Open> = .None
     /// What `open` was made from, and whether its page was told that it no longer is.
-    priv base: Option<str> = .None
-    priv head: Option<str> = .None
+    priv target: raven.engine.Target
     priv stale: bool = false
+    /// Files notes are about that `open` has no text of.
+    priv others: Others = Others {}
+    priv signed: str = ""
     /// The record as this process last saw it, to notice what others do.
     priv stamp: Option<Stamp> = .None
     priv revision: u64 = 0
     priv shows: u64 = 0
+    priv waited: bool = false
 }
 
-pub fn Host.new(move options: Options) -> Host { Host { options } }
+pub fn Host.new(move options: Options) -> Host {
+    let target = raven.engine.Target { dir: options.repo.clone(), base: options.base.clone(), head: options.head.clone() }
+    Host { options, target }
+}
 
 /// Answers one request. Events it gave rise to come after the answer.
 pub fn Host.handle(mut h: Host, request: raven.contract.Request) -> Vec<raven.contract.Message>
-    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let events: Vec<raven.contract.Message> = []
     let out: Vec<raven.contract.Message> = [match try h.answer(request.command, mut events) {
         .Ok(answer) => .Answer { id: request.id, answer },
@@ -36,85 +55,167 @@ pub fn Host.handle(mut h: Host, request: raven.contract.Request) -> Vec<raven.co
     out
 }
 
-priv fn Host.answer(mut h: Host, command: raven.contract.Command, mut events: Vec<raven.contract.Message>) -> raven.contract.Answer
-    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
-    if h.options.agent && !for_agents(command) {
-        fail Refused { code: .Unavailable, message: "Only the reviewer can do that." }
-    }
-    if command is .Open { base, head } { return h.reopen(base, head)? }
-    let .Some(open) = h.open else { fail Refused { code: .StaleSnapshot, message: "Nothing is open. Open the change first." } }
-    if snapshot_of(command) is .Some(id) && id != open.id() {
-        fail Refused { code: .StaleSnapshot, message: "The change was read again since. Open it to see it as it is." }
-    }
+/// What `Open` and what changes the comparison ask for.
+@derive(std.Default)
+priv struct Reopen {
+    base: Option<str> = .None
+    head: Option<str> = .None
+    /// The base is the reviewer's choice, to be kept; with none, the choice is taken back.
+    choose: bool = false
+    show: Option<(str, Option<bool>)> = .None
+}
+
+priv fn closed() -> Refused { Refused { code: .StaleSnapshot, message: "Nothing is open. Open the change first." } }
+
+/// Refuses what this process may not do, and what was asked of another snapshot than the open one.
+pub fn Host.admit(h: Host, command: raven.contract.Command) fails { Refused } {
+    if h.options.agent && !for_agents(command) { fail Refused { code: .Unavailable, message: "Only the reviewer can do that." } }
+    if !h.options.agent && !for_reviewer(command) { fail Refused { code: .Unavailable, message: "Only an agent does that." } }
+    let .Some(asked) = snapshot_of(command) else { return }
+    let .Some(open) = h.open else { fail closed() }
+    if asked != open.id() { fail Refused { code: .StaleSnapshot, message: "The change was read again since. Open it to see it as it is." } }
+}
+
+/// As `handle`, with the refusal as it is. For what is built on a host.
+pub fn Host.answer(mut h: Host, command: raven.contract.Command, mut events: Vec<raven.contract.Message>) -> raven.contract.Answer
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    h.admit(command)?
     match command {
-        .ReadFile { path, .. } => {
-            if open.file(path) is .Some(file) { return .File { snapshot_id: open.id(), file } }
-            if open.has_file(path) { fail Refused { code: .Unavailable, message: "$path has no text to show." } }
-            fail not_found("$path is not in the change.")
+        .Open { base, head } => return h.reopen(Reopen { base: base.clone(), head: head.clone() })?,
+        .SetBase { base } => return h.reopen(Reopen { base: base.clone(), head: h.target.head.clone(), choose: true })?,
+        .Bases => return .Bases { bases: raven.engine.Code.bases(h.target) catch { f => fail faulty(f) } },
+        .Render { text } => {
+            if text.len() > MAX_RENDER_BYTES { fail bad("That is too much text to read.") }
+            return .Rendered { markdown: raven.engine.markdown(text) }
         },
-        .LookUp { from, name, .. } => {
-            if name.is_empty() || name.len() > 512 { fail bad("That is not a name.") }
-            check_place(open, from)?
-            return .Places { places: raven.engine.lookup(open.snapshot, from, name), precise: false }
+        .Draw { source } => {
+            if source.len() > MAX_DIAGRAM_BYTES { fail bad("That diagram is too long to draw.") }
+            return .Drawn { diagram: raven.engine.diagram(source) catch { f => fail bad(f.message()) } }
         },
-        .GoTo { place, .. } => check_place(open, place)?,
-        // Comments quote what they are about. An approval is of everything, so it has to be of what is there.
-        .Prepare { decision, .. } => if decision is .Approve { h.still_open()? },
+        .SignAs { .. } => fail Refused { code: .Unavailable, message: "Comments here are the reviewer's own." },
         _ => (),
     }
+    let .Some(open) = h.open else { fail closed() }
+    match command {
+        .ShowFile { path, show, .. } => {
+            if !open.has_file(path) { fail not_found("$path is not in the change.") }
+            return h.reopen(Reopen { head: h.target.head.clone(), show: .Some((path.clone(), show)) })?
+        },
+        .GoTo { place, .. } => check_place(open, place)?,
+        .Prepare { decision, .. } => if decision is .Approve { h.still_open()? },
+        // Comments quote what they are about. An approval is of everything, so it has to be of what is there.
+        .Send { ticket } => if ticket.starts_with("a") { h.still_open()? },
+        .PutInquiry { stops, .. } => {
+            let paths: Vec<str> = []
+            for s in stops { if paths.len() < 100 { paths.push(plain_path(s.path)) } }
+            h.learn(paths)?
+        },
+        .AddNote { stop, .. } => h.learn([plain_path(stop.path)])?,
+        .SavePage { page } => {
+            h.save_page(page)?
+            return .Done
+        },
+        .Take => return h.take()?,
+        .Share { .. } => {
+            let file = h.share(.None)?
+            return .Shared { name: file.name, data: file.data }
+        },
+        _ => (),
+    }
+    if h.read(command)? is .Some(found) { return found }
     h.change(command, mut events)?
 }
 
 /// Reads the change afresh. If anything fails, what was open stays open.
-priv fn Host.reopen(mut h: Host, base: Option<str>, head: Option<str>) -> raven.contract.Answer
-    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock } fails { Refused } {
-    let target = raven.engine.Target {
-        dir: h.options.repo.clone(),
-        base: if base is .Some(_) { base.clone() } else { h.options.base.clone() },
-        head: if head is .Some(_) { head.clone() } else { h.options.head.clone() },
+priv fn Host.reopen(mut h: Host, ask: Reopen) -> raven.contract.Answer
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let shelf = h.shelf()
+    let target = raven.engine.Target { dir: h.options.repo.clone(), base: .None, head: if ask.head is .Some(_) { ask.head.clone() } else { h.options.head.clone() } }
+    // What is kept says which base and which files, so it is read before the change is.
+    let named = raven.engine.review_id(target) catch { f => fail faulty(f) }
+    let kept = shelf.load(named)?
+    let suggested = h.options.base.clone()
+    if ask.show is .Some(_) {
+        target = h.target.clone()
+    } else if ask.base is .Some(_) {
+        target.base = ask.base.clone()
+    } else if h.options.agent && suggested is .None && kept.target is .Some(t) {
+        // An agent looks at what the reviewer has open.
+        target.base = t.base.clone()
+        target.base_optional = true
+    } else if !ask.choose && kept.base is .Some(chosen) && chosen.suggested == suggested {
+        target.base = .Some(chosen.rev.clone())
+        target.base_why = "the base you chose"
+        target.base_optional = true
+    } else {
+        target.base = suggested.clone()
+        target.base_why = h.options.base_why.clone()
+        target.base_optional = !h.options.base_why.is_empty()
     }
-    let snapshot = raven.engine.snapshot(target) catch { fault => fail Refused {
-        code: if fault is .NotACommit { .. } { .NotFound } else { .Failed },
-        message: fault.message(),
-    } }
+    if h.options.agent && target.head is .None && kept.target is .Some(t) { target.head = t.head.clone() }
+    target.overrides = kept.overrides.clone()
+    if ask.show is .Some((path, show)) {
+        target.overrides.retain { o => o.path != path }
+        if show is .Some(yes) { target.overrides.push(raven.contract.Override { path: path.clone(), show: yes }) }
+    }
+    let snapshot = raven.engine.snapshot(target) catch { f => fail faulty(f) }
     let open = Open.of(move snapshot)
     let id = open.snapshot.change.review_id.clone()
-    let shelf = Shelf { dir: h.options.shelf.dir.clone() }
+    if id != named { fail broken("The checkout changed branch while it was read. Open it again.") }
+    if h.signed.is_empty() {
+        h.signed = h.options.reviewer.clone() ?? (raven.engine.Code.person(open.snapshot.change.root) ?? .None) ?? "The reviewer"
+    }
     shelf.make(id)?
+    // Files that notes are about, before the lock: Git may take its time.
+    let others = Others {}
+    learn_into(mut others, open, kept.noted_paths())?
     let lock = shelf.lock(id)?
     defer std.sys.Fs.Lock.release(move lock)
     let r = shelf.load(id)?
+    learn_into(mut others, open, r.noted_paths())?
     let before = r.carried.clone()
-    let _ = r.carry(open)
+    let _ = r.carry(open, others)
+    let changed = before != r.carried
     // An agent looks. Only the reviewer's own process moves what they wrote.
-    if !h.options.agent && before != r.carried {
-        shelf.save(r)?
-        shelf.sweep(r)
+    if !h.options.agent {
+        if ask.choose {
+            r.base = if ask.base is .Some(rev) { .Some(KeptBase { rev: rev.clone(), suggested: suggested.clone() }) } else { .None }
+            changed = true
+        }
+        if ask.show is .Some(_) { r.overrides = target.overrides.clone(); changed = true }
+        let looked = KeptTarget { dir: open.snapshot.change.root.clone(), base: target.base.clone(), head: target.head.clone() }
+        if !same_target(r.target, looked) { r.target = .Some(looked); changed = true }
+        if changed {
+            shelf.save(r)?
+            shelf.sweep(r)
+        }
     }
-    h.base = target.base.clone()
-    h.head = target.head.clone()
+    h.target = target
+    h.others = others
     h.stale = false
-    h.revision = r.revision
-    h.shows = r.shows
-    h.stamp = shelf.stamp(id)
-    let review = r.review(open, !h.options.agent)
+    h.waited = false
+    h.saw(r)
+    let review = h.shown(r, open)
     let change = open.snapshot.change.clone()
     h.open = .Some(open)
-    .Opened { change, review }
+    let page: Option<str> = if h.options.agent { .None } else { shelf.load_page(id) }
+    .Opened { change, review, page, shared: .None }
 }
 
 /// Carries out a command that changes the record: read, changed and written under one lock.
 priv fn Host.change(mut h: Host, command: raven.contract.Command, mut events: Vec<raven.contract.Message>) -> raven.contract.Answer
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    needs { raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
     let .Some(open) = h.open else { fail broken("Nothing is open.") }
     let id = open.snapshot.change.review_id.clone()
     let agent = h.options.agent
-    let shelf = Shelf { dir: h.options.shelf.dir.clone() }
+    let shelf = h.shelf()
     let lock = shelf.lock(id)?
     defer std.sys.Fs.Lock.release(move lock)
     let r = shelf.load(id)?
-    if !agent { let _ = r.carry(open) }
-    let now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    learn_into(mut h.others, open, r.noted_paths())?
+    if !agent { let _ = r.carry(open, h.others) }
+    let now = now_ms()
+    let author = h.author()
     let prepared: Option<Prepared> = .None
     let changed = match command {
         .SetViewed { unit, fingerprint, viewed, .. } => {
@@ -122,64 +223,124 @@ priv fn Host.change(mut h: Host, command: raven.contract.Command, mut events: Ve
             if viewed && open.unit(unit) is .Some(u) && open.seen(u) is .Some(text) { seen = .Some(shelf.keep_seen(id, text)?) }
             r.set_viewed(open, unit, fingerprint, viewed, seen)?
         },
-        .SaveComment { id: which, revision, anchor, body, .. } => r.save_comment(open, which, revision, anchor, body, now_ms)?,
-        .Ask { id: which, revision, anchor, body, .. } => r.ask(open, which, revision, anchor, body, now_ms)?,
+        .SaveComment { id: which, revision, anchor, body, .. } => r.save_comment(open, which, revision, anchor, body, now)?,
+        .Ask { id: which, revision, on, body, .. } => r.ask(open, which, revision, on, body, now)?,
         .Delete { id: which, revision } => { r.delete(which, revision)?; true },
         .GoTo { place, .. } => r.go_to(place, agent),
-        .Prepare { decision, .. } => {
-            prepared = .Some(r.prepare(open, decision, nonce()?)?)
+        .Prepare { decision, again, .. } => {
+            prepared = .Some(r.prepare(open, decision, again, nonce()?)?)
             true
         },
         .Ack { ticket } => r.acknowledge(ticket)?,
-        .Reply { question, body } => r.reply(question, body, now_ms)?,
+        .Send { ticket } => r.send(open, ticket, now)?,
+        .Withdraw { ticket } => r.withdraw(ticket)?,
+        .Took { ticket } => r.took(ticket)?,
+        .Reply { replies } => r.reply(replies, author, now)?,
+        // An agent's record is carried in memory only, so what it writes is checked against its own snapshot.
+        .PutInquiry { title, summary, numbered, stops, .. } => {
+            let _ = r.put_inquiry(open, h.others, title, summary, numbered ?? false, stops, author, now)?
+            true
+        },
+        .AddNote { inquiry, stop, .. } => { r.add_note(open, h.others, inquiry, stop, author, now)?; true },
+        .RemoveNote { inquiry, note } => { r.remove_note(inquiry, note)?; true },
+        .RemoveInquiries { ids } => { r.remove_inquiries(ids)?; true },
+        .OrderInquiries { ids } => { r.order_inquiries(ids)?; true },
+        .Fold { folds, .. } => { r.fold(open, folds, author)?; true },
+        .ShowAs { view } => { r.show_as(view); true },
         _ => fail broken("Not a command that changes the review."),
     }
     if changed { shelf.save(r)? }
-    if agent { let _ = r.carry(open) }
-    let review = r.review(open, !agent)
+    if agent { let _ = r.carry(open, h.others) }
+    let review = h.shown(r, open)
     let shown = h.shows != r.shows
-    h.revision = r.revision
-    h.shows = r.shows
-    h.stamp = shelf.stamp(id)
-    if !agent {
-        // An agent moved the reviewer between this process's last look and this command.
-        if shown && r.shown is .Some(place) { events.push(.Event { event: .GoTo { place } }) }
-        // A reply is an agent's, also when it comes over the page's own line.
-        if changed && command is .Reply { .. } { events.push(.Event { event: .ReviewChanged { review: review.clone() } }) }
-    }
+    h.saw(r)
+    // An agent moved the reviewer between this process's last look and this command.
+    if !agent && shown && r.shown is .Some(place) { events.push(.Event { event: .GoTo { place } }) }
     if prepared is .Some(p) { .Prepared { ticket: p.ticket, text: p.text } } else { .Review { review } }
 }
 
-/// What other processes did to the review since the last look. Costs one `stat` when nothing did.
-pub fn Host.look(mut h: Host) -> Vec<raven.contract.Message> needs { std.sys.Fs } {
+/// What the reviewer sent, for an agent. Asking says that it waits. An approval is compared with the
+/// checkout first: one of another state stays with the reviewer, who is told.
+priv fn Host.take(mut h: Host) -> raven.contract.Answer
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let .Some(open) = h.open else { fail broken("Nothing is open.") }
+    let id = open.snapshot.change.review_id.clone()
+    let shelf = h.shelf()
+    shelf.wait_here(id)?
+    let r = shelf.load(id)?
+    let passed: Vec<str> = []
+    while r.next_answer(passed) is .Some(s) {
+        if s.decision is .Approve {
+            let target = h.target_of(r)
+            let now = match try raven.engine.current_id(target) {
+                .Ok(found) => found,
+                // Not known, so not given. It is looked at again when next asked.
+                .Err(_) => { passed.push(s.ticket.clone()); continue },
+            }
+            if now != s.snapshot_id {
+                let lock = shelf.lock(id)?
+                defer std.sys.Fs.Lock.release(move lock)
+                r = shelf.load(id)?
+                for i in 0..r.staged.len() { if r.staged[i].ticket == s.ticket && r.staged[i].waits() { r.staged[i].stale = true } }
+                r.revision += 1
+                shelf.save(r)?
+                passed.push(s.ticket.clone())
+                continue
+            }
+        }
+        learn_into(mut h.others, open, r.noted_paths())?
+        let _ = r.carry(open, h.others)
+        return .Taken { answer: .Some(r.delivery(open, s)) }
+    }
+    .Taken { answer: .None }
+}
+
+/// What the reviewer has open, as this process would read it.
+priv fn Host.target_of(h: Host, r: Record) -> raven.engine.Target {
+    let .Some(t) = r.target else { return h.target.clone() }
+    raven.engine.Target { dir: h.options.repo.clone(), base: t.base.clone(), head: t.head.clone(), base_optional: true, overrides: r.overrides.clone() }
+}
+
+priv fn Host.save_page(h: Host, page: str) needs { std.sys.Fs } fails { Refused } {
+    let .Some(open) = h.open else { fail broken("Nothing is open.") }
+    if page.len() > MAX_PAGE_BYTES { fail bad("A page keeps at most $MAX_PAGE_BYTES bytes.") }
+    let _ = std.json.Doc.parse(page) catch { std.json.Bad { .. } => fail bad("What a page keeps is JSON.") }
+    h.shelf().save_page(open.snapshot.change.review_id, page)?
+}
+
+/// What other processes did to the review since the last look. Costs two `stat`s when nothing did.
+pub fn Host.look(mut h: Host) -> Vec<raven.contract.Message> needs { raven.engine.Code, std.sys.Fs, std.sys.Clock } {
     let out: Vec<raven.contract.Message> = []
     let .Some(open) = h.open else { return out }
     if h.options.agent { return out }
     let id = open.snapshot.change.review_id.clone()
-    let shelf = Shelf { dir: h.options.shelf.dir.clone() }
+    let shelf = h.shelf()
+    let waits = shelf.waited_for(id)
+    if waits != h.waited {
+        h.waited = waits
+        out.push(.Event { event: .AgentWaits { waits } })
+    }
     let now = shelf.stamp(id)
     if now == h.stamp { return out }
-    h.stamp = now
     // A record that cannot be read is said to whoever next asks for something.
     let r = shelf.load(id) catch { Refused { .. } => return out }
-    if r.revision != h.revision {
-        let _ = r.carry(open)
-        out.push(.Event { event: .ReviewChanged { review: r.review(open, true) } })
+    let revision = h.revision
+    let shows = h.shows
+    h.saw(r)
+    h.stamp = now
+    if r.revision != revision {
+        learn_into(mut h.others, open, r.noted_paths()) catch { Refused { .. } => return out }
+        let _ = r.carry(open, h.others)
+        out.push(.Event { event: .ReviewChanged { review: h.shown(r, open) } })
     }
-    if r.shows != h.shows && r.shown is .Some(place) { out.push(.Event { event: .GoTo { place } }) }
-    h.revision = r.revision
-    h.shows = r.shows
+    if r.shows != shows && r.shown is .Some(place) { out.push(.Event { event: .GoTo { place } }) }
     out
-}
-
-priv fn Host.target(h: Host) -> raven.engine.Target {
-    raven.engine.Target { dir: h.options.repo.clone(), base: h.base.clone(), head: h.head.clone() }
 }
 
 /// Refuses unless the checkout is, now, what is open. Not knowing is refused too.
 priv fn Host.still_open(h: Host) needs { raven.engine.Source } fails { Refused } {
     let .Some(open) = h.open else { fail broken("Nothing is open.") }
-    let now = raven.engine.current_id(h.target()) catch {
+    let now = raven.engine.current_id(h.target) catch {
         fault => fail broken("Nothing was approved: Raven could not check that the checkout is still what you reviewed. ${fault.message()} Try again once that is put right."),
     }
     if now != open.id() {
@@ -191,7 +352,7 @@ priv fn Host.still_open(h: Host) needs { raven.engine.Source } fails { Refused }
 pub fn Host.compare(mut h: Host) -> Vec<raven.contract.Message> needs { raven.engine.Source } {
     let .Some(open) = h.open else { return [] }
     if h.options.agent || h.stale { return [] }
-    let same = match try raven.engine.current_id(h.target()) {
+    let same = match try raven.engine.current_id(h.target) {
         .Ok(id) => id == open.id(),
         // It was within the limit when it was opened, so something came since. Opening says what.
         .Err(.TooMuchToStage { .. }) => false,
@@ -203,15 +364,90 @@ pub fn Host.compare(mut h: Host) -> Vec<raven.contract.Message> needs { raven.en
     [.Event { event: .ChangeStale { snapshot_id: open.id() } }]
 }
 
+pub fn Host.shelf(h: Host) -> Shelf { Shelf { dir: h.options.shelf.dir.clone() } }
+
+/// The review for whoever is on the other side.
+priv fn Host.shown(h: Host, r: Record, open: Open) -> raven.contract.Review {
+    let out = r.review(open, !h.options.agent)
+    if out.focus.view is .None { out.focus.view = .Some(h.options.view) }
+    out
+}
+
+priv fn Host.author(h: Host) -> raven.contract.Author {
+    if h.options.agent { return raven.contract.Author { by: .Agent, name: h.options.agent_name.clone() } }
+    raven.contract.Author { by: .Reviewer, name: h.signed.clone() }
+}
+
+/// Remembers the record as it is, so that `look` says only what others do.
+priv fn Host.saw(mut h: Host, r: Record) needs { std.sys.Fs } {
+    h.revision = r.revision
+    h.shows = r.shows
+    h.stamp = h.shelf().stamp(r.review_id)
+}
+
+/// Reads those files at head, if the change has no text of them.
+priv fn Host.learn(mut h: Host, paths: Vec<str>) needs { raven.engine.Code } fails { Refused } {
+    let .Some(open) = h.open else { fail broken("Nothing is open.") }
+    learn_into(mut h.others, open, paths)?
+}
+
+/// Reads what notes are about, all at once. Those that are not there, or have no text, are kept as that.
+pub fn learn_into(mut others: Others, open: Open, paths: Vec<str>) needs { raven.engine.Code } fails { Refused } {
+    let ask: Vec<str> = []
+    for path in paths { if !(open.file(path) is .Some(_)) && !others.texts.contains(path) && inside(path) { ask.push(path.clone()) } }
+    if ask.is_empty() { return }
+    let found = raven.engine.Code.file_texts(open.snapshot, ask) catch { f => fail faulty(f) }
+    for path in ask { others.texts.insert(path.clone(), found.lookup(path)) }
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
+
+pub fn faulty(f: raven.engine.Fault) -> Refused {
+    let code: raven.contract.FailureCode = match f {
+        .NotACommit { .. } => .NotFound,
+        .Refused { .. } => .BadRequest,
+        _ => .Failed,
+    }
+    Refused { code, message: f.message() }
+}
+
+priv fn same_target(a: Option<KeptTarget>, b: KeptTarget) -> bool {
+    let .Some(was) = a else { return false }
+    was.dir == b.dir && was.base == b.base && was.head == b.head
+}
+
 priv fn nonce() -> str needs { std.sys.Random } fails { Refused } {
     let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail broken("The system gave no random number.") }
     std.enc.hex_str(bytes)
 }
 
-priv fn for_agents(c: raven.contract.Command) -> bool {
+/// What an agent may ask for. Its process refuses everything else, whatever its bridge lets through.
+pub fn for_agents(c: raven.contract.Command) -> bool {
     match c {
-        .Open { .. } | .ReadFile { .. } | .LookUp { .. } | .GoTo { .. } | .Reply { .. } => true,
-        .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .Prepare { .. } | .Ack { .. } => false,
+        .Open { .. } | .ReadFile { .. } | .LookUp { .. } | .GoTo { .. } | .Reply { .. } | .Take | .Took { .. }
+        | .PutInquiry { .. } | .RemoveInquiries { .. } | .OrderInquiries { .. } | .Fold { .. } | .ShowAs { .. }
+        | .ReadLines { .. } | .LookEverywhere { .. } | .LookUpPrecisely { .. } | .Cancel { .. } | .Servers
+        | .Render { .. } | .Draw { .. } | .Blame { .. } | .History { .. } | .Commit { .. } | .CommitFile { .. }
+        | .Bases | .Rules { .. } => true,
+        .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .Prepare { .. } | .Ack { .. }
+        | .Send { .. } | .Withdraw { .. } | .AddNote { .. } | .RemoveNote { .. } | .SetBase { .. } | .ShowFile { .. }
+        | .AddRule { .. } | .RemoveRule { .. } | .AllowTools { .. } | .RetryServers | .SinceViewed { .. }
+        | .PullRequest { .. } | .SavePage { .. } | .Share { .. } | .SignAs { .. } => false,
+    }
+}
+
+/// What a page may ask for: all but what is an agent's to say.
+pub fn for_reviewer(c: raven.contract.Command) -> bool {
+    match c {
+        .Reply { .. } | .Take | .Took { .. } | .PutInquiry { .. } | .Fold { .. } | .ShowAs { .. } => false,
+        .Open { .. } | .ReadFile { .. } | .LookUp { .. } | .GoTo { .. } | .RemoveInquiries { .. } | .OrderInquiries { .. }
+        | .ReadLines { .. } | .LookEverywhere { .. } | .LookUpPrecisely { .. } | .Cancel { .. } | .Servers
+        | .Render { .. } | .Draw { .. } | .Blame { .. } | .History { .. } | .Commit { .. } | .CommitFile { .. }
+        | .Bases | .Rules { .. }
+        | .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .Prepare { .. } | .Ack { .. }
+        | .Send { .. } | .Withdraw { .. } | .AddNote { .. } | .RemoveNote { .. } | .SetBase { .. } | .ShowFile { .. }
+        | .AddRule { .. } | .RemoveRule { .. } | .AllowTools { .. } | .RetryServers | .SinceViewed { .. }
+        | .PullRequest { .. } | .SavePage { .. } | .Share { .. } | .SignAs { .. } => true,
     }
 }
 
@@ -222,14 +458,31 @@ priv fn snapshot_of(c: raven.contract.Command) -> Option<str> {
         .SaveComment { snapshot_id, .. } => .Some(snapshot_id.clone()),
         .Ask { snapshot_id, .. } => .Some(snapshot_id.clone()),
         .LookUp { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .LookEverywhere { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .LookUpPrecisely { snapshot_id, .. } => .Some(snapshot_id.clone()),
         .GoTo { snapshot_id, .. } => .Some(snapshot_id.clone()),
         .Prepare { snapshot_id, .. } => .Some(snapshot_id.clone()),
-        .Open { .. } | .Delete { .. } | .Ack { .. } | .Reply { .. } => .None,
+        .PutInquiry { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .AddNote { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .Fold { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .ShowFile { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .Rules { snapshot_id } => .Some(snapshot_id.clone()),
+        .AddRule { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .RemoveRule { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .ReadLines { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .Blame { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .History { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .SinceViewed { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .Share { snapshot_id } => .Some(snapshot_id.clone()),
+        .Open { .. } | .Delete { .. } | .Ack { .. } | .Reply { .. } | .Send { .. } | .Withdraw { .. } | .Take | .Took { .. }
+        | .RemoveNote { .. } | .RemoveInquiries { .. } | .OrderInquiries { .. } | .ShowAs { .. } | .SetBase { .. } | .Bases
+        | .Cancel { .. } | .Servers | .AllowTools { .. } | .RetryServers | .Render { .. } | .Draw { .. } | .Commit { .. }
+        | .CommitFile { .. } | .PullRequest { .. } | .SavePage { .. } | .SignAs { .. } => .None,
     }
 }
 
 /// A place in a file of the change is checked against its text. Another has to be a file in the checkout.
-priv fn check_place(open: Open, p: raven.contract.Place) needs { std.sys.Fs } fails { Refused } {
+pub fn check_place(open: Open, p: raven.contract.Place) needs { std.sys.Fs } fails { Refused } {
     if !inside(p.path) { fail bad("\"${p.path}\" is not a path in the checkout.") }
     if p.line == 0 { fail bad("Lines count from 1.") }
     if open.has_file(p.path) {
@@ -248,7 +501,7 @@ priv fn check_place(open: Open, p: raven.contract.Place) needs { std.sys.Fs } fa
 }
 
 /// Relative, and never up.
-priv fn inside(path: str) -> bool {
+pub fn inside(path: str) -> bool {
     if path.is_empty() || path.len() > 4096 || path.contains("\0") { return false }
     for part in path.split("/") { if part.is_empty() || part == "." || part == ".." { return false } }
     true

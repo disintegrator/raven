@@ -13,11 +13,11 @@ snapshot it holds. `raven snapshot` prints both, for looking at and for tests.
 
 Two names, for two questions:
 
-- `review_id`: *whose marks and comments are these?* The checkout's path and what was asked for (base
-  and head as they were typed). The same after an edit, a commit, or a branch that moved. Keep the review
-  under it. Changing branch keeps it too: marks go by fingerprint, so they stay right, and comments on
-  units that are gone are outdated.
-- `snapshot_id`: *is this what you were looking at?* The two trees. Commands carry it, and the host
+- `review_id`: *whose marks and comments are these?* The repository and the branch, or the commit where
+  there is no branch. The same after an edit, a commit, another base, and with or without what is not
+  committed. Keep the review under it. Marks go by fingerprint, so they stay right.
+- `snapshot_id`: *is this what you were looking at?* The two trees, and the files the reviewer chose to
+  show or skip. Commands carry it, and the host
   refuses any but the one it has open (`stale_snapshot`).
 
 A **unit** is what is marked and commented on: a changed declaration, or the rest of a file. Its `key` is
@@ -54,20 +54,46 @@ each command does and answers.
   also after a restart. Decision 0027.
 - **Approving.** `prepare` with `approve` compares the checkout with what is open first: `stale_snapshot` if
   it differs, `failed` if it can't be compared. The text names the commit or tree that was reviewed.
-- **A follow-up.** `ask`, then `prepare` with `ask`, then `ack`. The agent answers with `reply`, and the
-  page hears `review_changed`.
-- **Getting about.** `look_up` finds a name (below). `go_to` moves the reviewer, and as an event it is an
-  agent showing them something.
+- **A follow-up.** `ask`, on lines (`code`), on a note or on a summary (`note`); then `prepare` with `ask`,
+  then `ack`. The agent answers with `reply`: many at once, all or none, one to each question. A note takes
+  its next question once the last has its reply. `again` asks one more time what an agent lost. Decision 0026.
+- **Where no conversation is at hand.** `send {ticket}` in place of `ack`: the answer waits in
+  `Review.outgoing`. An agent's `take` gives it the oldest, and `took {ticket}` marks it sent. In between it
+  can't be edited, only taken back (`withdraw`). An agent killed between the two loses nothing. An approval
+  is compared with the checkout again before it is handed out; one that no longer holds stays, `stale`.
+- **Lines of inquiry.** `put_inquiry` writes one whole: a title, a summary in Markdown, and stops in any file
+  at head. The same title again replaces it, and keeps its id, its place, the ids of notes on the same lines,
+  and the reviewer's notes on it. `add_note` is the reviewer's own. A note's lines follow the code they quote;
+  where that is gone the note is `outdated` and keeps the quote. Notes ask nothing and are never sent.
+  Decisions 0014, 0017, 0024.
+- **Focus.** `fold` names runs of changed lines and why; `Review.focus.folds` has those that still hold. A fold
+  goes when its lines change, or when something is said about them. `show_as` asks for a view, and `asked`
+  goes up each time: show it when it does, whatever was chosen before. Decision 0016.
+- **Who wrote it.** `author.by` is set by the host, from the process that was asked.
+- **Since it was viewed.** `since_viewed` gives rows from what was on screen when the unit was marked to what is
+  there. `base` counts within the text that was seen, `head` within the file.
+- **What the page keeps.** `save_page` takes any JSON up to 256 KiB, such as the canvas, and `opened.page`
+  brings it back. It is no part of the review: it raises no revision, and the last page to write wins.
+- **Another base, a file shown.** `set_base` and `show_file` are kept with the review and answer `opened`: it is
+  another snapshot.
+- **Getting about.** `look_up` finds a name in the change at once, `look_everywhere` also in nearby unchanged files,
+  `look_up_precisely` by a language server, later, under the same `id`. `go_to` moves the reviewer, and as an
+  event it is an agent showing them something.
 - **A checkout that moved on.** `change_stale` says once that the files are no longer what is open. Nothing
   changes until the next `open`.
 
-`open`, `read_file`, `look_up`, `go_to` and `reply` may be an agent's. The others are the reviewer's, and
-the host must not offer them to an agent.
+Each side has a process of its own, and each process refuses what is the other's to say (`unavailable`):
+
+| | |
+| --- | --- |
+| Only an agent's | `reply`, `take`, `took`, `put_inquiry`, `fold`, `show_as` |
+| Either's | `open`, `go_to`, `remove_inquiries`, `order_inquiries`, and what only reads: `read_file`, `read_lines`, `look_up`, `look_everywhere`, `look_up_precisely`, `cancel`, `servers`, `render`, `draw`, `blame`, `history`, `commit`, `commit_file`, `bases`, `rules` |
+| Only the reviewer's | Everything else. `allow_tools` lets code from the checkout run: ask first |
 
 ## Declarations
 
-Read from Go, TypeScript and JavaScript (`.go`, `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs`)
-by their brackets, words and line ends. The code is not run or type-checked.
+Read by brackets, words and line ends, not by running or type-checking the code. See [the engine](engine.md)
+for the languages and the units they produce, including Blood, Rust, Python, SQL and Markdown.
 
 - A declaration is whole lines, from the comment right above it to its end. A changed blank line next to a
   changed one goes with it.
@@ -85,14 +111,15 @@ that turns from one to the other is viewed anew.
 
 ## Looking a name up
 
-`look_up` goes by text, so `precise` is `false`: something else of the same name is found too. It looks only
+`look_up` goes by text, not types: something else of the same name is found too. It looks only
 in **files of the change that have text**, on the side it was asked from, and in the same language family. So
 a definition in a file that didn't change is not found.
 
 Definitions come first: local to the declaration asked from, then at the top of a file, then members; each
 from this file, its folder, and elsewhere. Uses follow in the same order. In Go and TypeScript, names in
-strings and comments are left out; in other files every whole word is a use. Parameters show as uses. At most
-500 places, and 300 bytes of a line.
+strings and comments are left out. Where no lexer applies every whole word is a use. Parameters show as uses.
+At most 500 places, and 300 bytes of a line. `look_everywhere` adds up to 400 nearby files and 16 MiB;
+`look_up_precisely` asks a [language server](nav.md).
 
 ## Limits
 
@@ -136,4 +163,3 @@ Not handled:
 - Objects a partial clone lacks are not fetched: that is an error, not a skipped file.
 - Changes inside a submodule show only once its commit moves.
 - Git itself runs as you, and reads your own settings. This is not a sandbox.
-- The base is `HEAD` unless named. Finding a branch's base or pull request is not here.

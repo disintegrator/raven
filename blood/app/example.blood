@@ -34,12 +34,23 @@ priv fn example() -> Example fails { raven.engine.Fault } {
     let fingerprint = s.change.files[0].units[0].fingerprint.clone()
     let anchor = raven.contract.Anchor { unit: unit.clone(), path: "hi.go", side: .Head, lines: raven.contract.Lines { start: 4, end: 4 }, quote: "\treturn \"hello\"" }
     let place = raven.contract.Place { path: "hi.go", side: .Head, line: 3, column: 5 }
+    let agent = raven.contract.Author { by: .Agent, name: "An agent" }
+    let note = raven.contract.Note { id: "n5", path: "hi.go", lines: .Some(raven.contract.Lines { start: 4, end: 4 }), body: "What `Hi` answers.", author: agent.clone(), quote: "\treturn \"hello\"", outdated: false }
+    let on_note = raven.contract.NoteRef { inquiry: "i4", note: .Some("n5") }
+    let stop = raven.contract.Stop { path: "hi.go", lines: .Some(raven.contract.Lines { start: 4, end: 4 }), body: "What `Hi` answers." }
+    let was = raven.contract.NoteText { title: "What changed for callers", text: "What `Hi` answers.", author: agent.clone(), path: .Some("hi.go"), lines: .Some(raven.contract.Lines { start: 4, end: 4 }), quote: "\treturn \"hello\"" }
     let review = raven.contract.Review {
         review_id: s.change.review_id.clone(),
         revision: 7,
         marks: [raven.contract.Mark { unit: unit.clone(), fingerprint: "head:100644:0f0f", state: .Changed }],
-        comments: [raven.contract.Comment { id: "c1", revision: 1, anchor: anchor.clone(), body: "Why not `Hi, there`?", sent: false, outdated: false, at_ms: 1_798_000_000_000 }],
-        questions: [raven.contract.Question { id: "q1", revision: 1, anchor: anchor.clone(), body: "Who calls this?", sent: true, outdated: false, at_ms: 1_798_000_000_000, replies: [raven.contract.Reply { body: "Only `main`.", at_ms: 1_798_000_060_000 }] }],
+        comments: [raven.contract.Comment { id: "c1", revision: 1, anchor: anchor.clone(), body: "Why not `Hi, there`?", sent: false, outdated: false, at_ms: 1_798_000_000_000, author: .None }],
+        questions: [
+            raven.contract.Question { id: "q1", revision: 1, about: .Code { anchor: anchor.clone() }, body: "Who calls this?", sent: true, outdated: false, at_ms: 1_798_000_000_000, reply: .Some(raven.contract.Reply { body: "Only `main`.", at_ms: 1_798_000_060_000, author: agent.clone() }) },
+            raven.contract.Question { id: "q6", revision: 1, about: .Note { on: on_note.clone(), was }, body: "Is it translated?", sent: false, outdated: false, at_ms: 1_798_000_070_000, reply: .None },
+        ],
+        inquiries: [raven.contract.Inquiry { id: "i4", title: "What changed for callers", summary: .Some("They get **hello**."), numbered: true, author: agent.clone(), at_ms: 1_798_000_050_000, stops: [note] }],
+        focus: raven.contract.Focus { folds: [raven.contract.Fold { id: "f7", path: "hi.go", side: .Base, lines: raven.contract.Lines { start: 4, end: 4 }, why: "the old greeting" }], author: .Some(agent), view: .Some(.Focus), asked: 1 },
+        outgoing: [raven.contract.Outgoing { ticket: "t1", decision: .Comment, text: "I reviewed …", at_ms: 1_798_000_080_000, stale: false }],
         at: .Some(place.clone()),
     }
     let commands: Vec<raven.contract.Command> = [
@@ -47,26 +58,67 @@ priv fn example() -> Example fails { raven.engine.Fault } {
         .ReadFile { snapshot_id: snapshot_id.clone(), path: "hi.go" },
         .SetViewed { snapshot_id: snapshot_id.clone(), unit, fingerprint, viewed: true },
         .SaveComment { snapshot_id: snapshot_id.clone(), id: .None, revision: .None, anchor: anchor.clone(), body: "Why not `Hi, there`?" },
-        .Ask { snapshot_id: snapshot_id.clone(), id: .None, revision: .None, anchor, body: "Who calls this?" },
+        .Ask { snapshot_id: snapshot_id.clone(), id: .None, revision: .None, on: .Some(.Code { anchor }), body: "Who calls this?" },
+        .Ask { snapshot_id: snapshot_id.clone(), id: .None, revision: .None, on: .Some(.Note { on: on_note }), body: "Is it translated?" },
         .Delete { id: "c1", revision: 1 },
         .LookUp { snapshot_id: snapshot_id.clone(), from: place.clone(), name: "Hi" },
         .GoTo { snapshot_id: snapshot_id.clone(), place: place.clone() },
-        .Prepare { snapshot_id: snapshot_id.clone(), decision: .Comment },
+        .Prepare { snapshot_id: snapshot_id.clone(), decision: .Comment, again: .None },
         .Ack { ticket: "t1" },
-        .Reply { question: "q1", body: "Only `main`." },
+        .Send { ticket: "t1" },
+        .Withdraw { ticket: "t1" },
+        .Take,
+        .Took { ticket: "t1" },
+        .Reply { replies: [raven.contract.ReplyTo { question: "q1", body: "Only `main`." }] },
+        .PutInquiry { snapshot_id: snapshot_id.clone(), title: "What changed for callers", summary: "They get **hello**.", numbered: .Some(true), stops: [stop.clone()] },
+        .AddNote { snapshot_id: snapshot_id.clone(), inquiry: .None, stop },
+        .RemoveNote { inquiry: "i4", note: "n5" },
+        .RemoveInquiries { ids: ["i4"] },
+        .OrderInquiries { ids: ["i4"] },
+        .Fold { snapshot_id: snapshot_id.clone(), folds: [raven.contract.FoldAsk { path: "hi.go", side: .Base, lines: raven.contract.Lines { start: 4, end: 4 }, why: "the old greeting" }] },
+        .ShowAs { view: .Focus },
+        .SetBase { base: .Some("main") },
+        .Bases,
+        .ShowFile { snapshot_id: snapshot_id.clone(), path: "dump.sql", show: .Some(true) },
+        .Rules { snapshot_id: snapshot_id.clone() },
+        .AddRule { snapshot_id: snapshot_id.clone(), scope: .Mine, pattern: "*.sql", show: false },
+        .RemoveRule { snapshot_id: snapshot_id.clone(), scope: .Mine, line: 1, pattern: "*.sql" },
+        .ReadLines { snapshot_id: snapshot_id.clone(), path: "go.mod", side: .None, start: 1, end: 40 },
+        .LookEverywhere { snapshot_id: snapshot_id.clone(), from: place.clone(), name: "Hi" },
+        .LookUpPrecisely { snapshot_id: snapshot_id.clone(), from: place.clone(), name: "Hi" },
+        .Cancel { request: 7 },
+        .Servers,
+        .AllowTools { allow: true },
+        .RetryServers,
+        .Render { text: "They get **hello**." },
+        .Draw { source: "flowchart LR\n  a --> b" },
+        .Blame { snapshot_id: snapshot_id.clone(), path: "hi.go" },
+        .History { snapshot_id: snapshot_id.clone(), path: "hi.go", lines: raven.contract.Lines { start: 3, end: 5 } },
+        .Commit { sha: "c0c0c0c0" },
+        .CommitFile { sha: "c0c0c0c0", path: "hi.go" },
+        .PullRequest { number: .None },
+        .SinceViewed { snapshot_id: snapshot_id.clone(), unit: "hi.go#Hi" },
+        .SavePage { page: "{}" },
+        .Share { snapshot_id: snapshot_id.clone() },
+        .SignAs { name: "Bo" },
     ]
     let requests: Vec<raven.contract.Request> = []
     for i in 0..commands.len() { requests.push(raven.contract.Request { id: i + 1, command: commands[i].clone() }) }
     let messages: Vec<raven.contract.Message> = [
-        .Answer { id: 1, answer: .Opened { change: s.change.clone(), review: review.clone() } },
+        .Answer { id: 1, answer: .Opened { change: s.change.clone(), review: review.clone(), page: .Some("{}"), shared: .None } },
         .Answer { id: 2, answer: .File { snapshot_id: snapshot_id.clone(), file: s.contents[0].clone() } },
         .Answer { id: 3, answer: .Review { review: review.clone() } },
         .Answer { id: 7, answer: .Places { places: [raven.contract.FoundPlace { place: place.clone(), definition: true, text: "func Hi() string {" }], precise: false } },
         .Answer { id: 9, answer: .Prepared { ticket: "t1", text: "On hi.go, line 4: Why not `Hi, there`?" } },
+        .Answer { id: 14, answer: .Taken { answer: .Some(raven.contract.Delivery { ticket: "t1", decision: .Comment, text: "I reviewed …", comments: review.comments.clone(), questions: [] }) } },
+        .Answer { id: 47, answer: .Since { unit: "hi.go#Hi", hunks: [] } },
+        .Answer { id: 48, answer: .Done },
+        .Answer { id: 49, answer: .Shared { name: "a-review.html", data: "{}" } },
         .Failed { id: 3, code: .StaleSnapshot, message: "The change was read again since. Open it to see it as it is." },
         .Event { event: .ChangeStale { snapshot_id } },
         .Event { event: .ReviewChanged { review } },
         .Event { event: .GoTo { place } },
+        .Event { event: .AgentWaits { waits: true } },
     ]
     Example { snapshot: s, requests, messages }
 }
@@ -81,7 +133,7 @@ pub fn main() fails { raven.engine.Fault, std.json.Bad, std.sys.IoError } {
 test "every request and message reads back as it was written" {
     let text = std.json.encode(example()?)
     assert std.json.encode(std.json.decode<Example>(text)?) == text
-    for kind in ["open", "read_file", "set_viewed", "save_comment", "ask", "delete", "look_up", "go_to", "prepare", "ack", "reply"] {
+    for kind in ["open", "read_file", "set_viewed", "save_comment", "ask", "delete", "look_up", "go_to", "prepare", "ack", "send", "withdraw", "take", "took", "reply", "put_inquiry", "add_note", "remove_note", "remove_inquiries", "order_inquiries", "fold", "show_as", "read_lines", "since_viewed", "save_page"] {
         assert text.contains("\"command\":{\"type\":\"$kind\"")
     }
 }

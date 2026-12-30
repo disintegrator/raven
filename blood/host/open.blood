@@ -93,6 +93,33 @@ pub fn Open.seen(open: Open, unit: raven.contract.Unit) -> Option<str> {
     if open.text(path, .Head) is .Some(text) { .Some(text) } else { open.text(path, .Base) }
 }
 
+/// The numbers of the lines the change adds at head, or removes at base.
+pub fn Open.changed(open: Open, path: str, side: raven.contract.SideName) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    let .Some(i) = open.texts.lookup(path) else { return out }
+    for h in open.snapshot.contents[i].hunks {
+        for row in h.rows {
+            let n: Option<u64> = match (side, row.kind) {
+                (.Head, .Add) => row.head,
+                (.Base, .Delete) => row.base,
+                _ => .None,
+            }
+            if n is .Some(line) { out.insert(line) }
+        }
+    }
+    out
+}
+
+/// Files at head that the snapshot has no text of, by path: those the change leaves alone, and skipped
+/// ones. `.None` for one that is not there. Notes may be about them.
+pub struct Others { pub texts: Map<str, Option<str>> = Map.new() }
+
+/// A file as it is at head, wherever its text is.
+pub fn Open.head_text(open: Open, others: Others, path: str) -> Option<str> {
+    if open.texts.contains(path) { return open.text(path, .Head) }
+    others.texts.lookup(path) ?? .None
+}
+
 /// Lines `start` to `end`, from 1, without the last one's newline. `.None` when the text has fewer.
 pub fn lines_of(text: str, start: u64, end: u64) -> Option<str> {
     if start == 0 || end < start { return .None }

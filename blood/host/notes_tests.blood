@@ -1,0 +1,203 @@
+namespace raven.host.notes_tests
+
+/// One file, `a.go`, of four lines; the change adds lines 2 and 3 and removes a line 2.
+priv fn open(id: str, text: str) -> raven.host.Open {
+    let side = raven.contract.Side { rev: "HEAD", commit: .None, tree: "t" }
+    let at = raven.contract.Lines { start: 1, end: 4 }
+    let unit = raven.contract.Unit { key: "a.go#", kind: .Rest, name: "", fingerprint: "f$id", base: .Some(at), head: .Some(at), additions: 2, deletions: 1 }
+    let file = raven.contract.File {
+        path: "a.go", old_path: .None, status: .Modified, base_mode: "100644", head_mode: "100644",
+        base_blob: .None, head_blob: .None, additions: 2, deletions: 1, language: .None, skipped: .None, units: [unit],
+    }
+    let rows: Vec<raven.contract.Row> = [
+        raven.contract.Row { kind: .Context, base: .Some(1), head: .Some(1), text: "one" },
+        raven.contract.Row { kind: .Delete, base: .Some(2), head: .None, text: "old" },
+        raven.contract.Row { kind: .Add, base: .None, head: .Some(2), text: "two" },
+        raven.contract.Row { kind: .Add, base: .None, head: .Some(3), text: "three" },
+    ]
+    let hunk = raven.contract.Hunk { section: "", base_start: 1, base_count: 3, head_start: 1, head_count: 4, rows }
+    raven.host.Open.of(raven.contract.Snapshot {
+        change: raven.contract.Change { version: 1, review_id: "r", snapshot_id: id.clone(), root: "/r", branch: .None, base_note: .None, base: side.clone(), head: side, totals: raven.contract.Totals {}, files: [file] },
+        contents: [raven.contract.FileContent { path: "a.go", base: .Some("one\nold\nfour\n"), head: .Some(text.clone()), base_tokens: .None, head_tokens: .None, lossy: false, hunks: [hunk] }],
+    })
+}
+
+priv fn start() -> raven.host.Open { open("s1", "one\ntwo\nthree\nfour\n") }
+priv fn none() -> raven.host.Others { raven.host.Others {} }
+priv fn agent() -> raven.contract.Author { raven.contract.Author { by: .Agent, name: "An agent" } }
+priv fn ana() -> raven.contract.Author { raven.contract.Author { by: .Reviewer, name: "Ana" } }
+priv fn lines(start: u64, end: u64) -> raven.contract.Lines { raven.contract.Lines { start, end } }
+priv fn stop(path: str, at: Option<raven.contract.Lines>, body: str) -> raven.contract.Stop { raven.contract.Stop { path: path.clone(), lines: at, body: body.clone() } }
+priv fn fold(side: raven.contract.SideName, start: u64, end: u64) -> raven.contract.FoldAsk { raven.contract.FoldAsk { path: "a.go", side, lines: lines(start, end), why: "a rename" } }
+priv fn comment(line: u64) -> raven.contract.Anchor { raven.contract.Anchor { unit: "a.go#", path: "a.go", side: .Head, lines: lines(line, line), quote: "" } }
+
+test "a line of inquiry written again keeps its id, its place, and what is under its notes" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    let id = r.put_inquiry(o, none(), "How", "It does.", true, [stop("a.go", .Some(lines(2, 2)), "Here"), stop("a.go", .None, "All")], agent(), 1)?
+    let _ = r.put_inquiry(o, none(), "Why", "Because.", false, [stop("a.go", .None, "x")], agent(), 1)?
+    let note = r.inquiries[0].stops[0].id.clone()
+    r.add_note(o, none(), .Some(id.clone()), stop("a.go", .Some(lines(1, 1)), "Mine"), ana(), 2)?
+    let _ = r.ask(o, .None, .None, .Some(.Note { on: raven.contract.NoteRef { inquiry: id.clone(), note: .Some(note.clone()) } }), "Sure?", 3)?
+    let again = r.put_inquiry(o, none(), " How ", "It really does.", true, [stop("a.go", .Some(lines(3, 3)), "New"), stop("./a.go", .Some(lines(2, 2)), "Here, again")], agent(), 4)?
+    assert again == id
+    assert r.inquiries[0].title == "How" && r.inquiries[1].title == "Why"
+    assert r.inquiries[0].stops[1].id == note
+    // The reviewer's own note on it is not the agent's to lose.
+    assert r.inquiries[0].stops[2].body == "Mine"
+    let q = r.review(o, true).questions[0].clone()
+    assert !q.outdated
+    assert q.about is .Note { was, .. } && was.text == "Here, again"
+    // Written without it, the question still says what it was asked under.
+    let _ = r.put_inquiry(o, none(), "How", "Shorter.", true, [stop("a.go", .None, "All")], agent(), 5)?
+    let left = r.review(o, true).questions[0].clone()
+    assert left.outdated
+    assert left.about is .Note { was, .. } && was.text == "Here"
+}
+
+test "a stop that is wrong is refused by its number, and nothing is written" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    assert (try r.put_inquiry(o, none(), "T", "S", false, [stop("a.go", .None, "x"), stop("b.go", .None, "x")], agent(), 1)) is .Err(e) && e.code is .NotFound && e.message.contains("Stop 2")
+    assert (try r.put_inquiry(o, none(), "T", "S", false, [stop("a.go", .Some(lines(4, 5)), "x")], agent(), 1)) is .Err(e) && e.message.contains("Stop 1")
+    assert (try r.put_inquiry(o, none(), "T", " ", false, [stop("a.go", .None, "x")], agent(), 1)) is .Err(_)
+    assert (try r.put_inquiry(o, none(), "T", "S", false, [], agent(), 1)) is .Err(_)
+    assert r.inquiries.is_empty() && r.revision == 0
+    // A file the change leaves alone is as good.
+    let others = none()
+    others.texts.insert("lib/b.go", .Some("b\n"))
+    let _ = r.put_inquiry(o, others, "T", "S", false, [stop("lib/b.go", .Some(lines(1, 1)), "x")], agent(), 1)?
+    assert r.inquiries[0].stops[0].quote == "b"
+}
+
+test "an agent neither takes over the reviewer's notes nor is shown them" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    r.add_note(o, none(), .None, stop("a.go", .Some(lines(1, 1)), "SECRET"), ana(), 1)?
+    r.add_note(o, none(), .None, stop("a.go", .None, "SECRET too"), ana(), 2)?
+    assert r.inquiries.len() == 1 && r.inquiries[0].title == "Notes"
+    assert (try r.put_inquiry(o, none(), "Notes", "S", false, [stop("a.go", .None, "x")], agent(), 3)) is .Err(e) && e.code is .Conflict
+    assert !std.json.encode(r.review(o, false)).contains("SECRET")
+    let id = r.inquiries[0].id.clone()
+    let one = r.inquiries[0].stops[0].id.clone()
+    let two = r.inquiries[0].stops[1].id.clone()
+    r.remove_note(id, one)?
+    r.remove_note(id, two)?
+    assert r.inquiries.is_empty()
+}
+
+test "lines of inquiry are ordered and removed by id, all or none" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    let ids: Vec<str> = []
+    for t in ["A", "B", "C"] { ids.push(r.put_inquiry(o, none(), t, "S", false, [stop("a.go", .None, "x")], agent(), 1)?) }
+    r.order_inquiries([ids[2].clone()])?
+    assert [q.title.clone() for q in r.inquiries] == ["C", "A", "B"]
+    assert (try r.order_inquiries([ids[0].clone(), ids[0].clone()])) is .Err(_)
+    assert (try r.remove_inquiries([ids[0].clone(), "i99"])) is .Err(e) && e.message.contains(ids[1])
+    assert r.inquiries.len() == 3
+    r.remove_inquiries([ids[2].clone(), ids[0].clone()])?
+    assert r.inquiries.len() == 1 && r.inquiries[0].title == "B"
+}
+
+test "a note follows its lines, and says when they are gone" {
+    let r = raven.host.Record.empty("r")
+    let _ = r.put_inquiry(start(), none(), "T", "S", false, [stop("a.go", .Some(lines(2, 3)), "x")], agent(), 1)?
+    let _ = r.carry(open("s2", "zero\none\ntwo\nthree\nfour\n"), none())
+    assert r.inquiries[0].stops[0].lines == .Some(lines(3, 4)) && !r.inquiries[0].stops[0].outdated
+    let _ = r.carry(open("s3", "one\nTWO\nthree\nfour\n"), none())
+    assert r.inquiries[0].stops[0].outdated && r.inquiries[0].stops[0].quote == "two\nthree"
+    let _ = r.carry(start(), none())
+    assert r.inquiries[0].stops[0].lines == .Some(lines(2, 3)) && !r.inquiries[0].stops[0].outdated
+}
+
+test "only changed lines are folded, once, with a reason, and never all of a file" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    assert (try r.fold(o, [fold(.Head, 1, 2)], agent())) is .Err(e) && e.message.contains("line 1 ")
+    assert (try r.fold(o, [fold(.Base, 3, 3)], agent())) is .Err(_)
+    assert (try r.fold(o, [fold(.Head, 2, 2), fold(.Head, 2, 3)], agent())) is .Err(e) && e.message.contains("Fold 2")
+    assert (try r.fold(o, [fold(.Head, 2, 3), fold(.Base, 2, 2)], agent())) is .Err(e) && e.message.contains("every line")
+    assert r.focus.folds.is_empty()
+    r.fold(o, [fold(.Head, 2, 2), fold(.Base, 2, 2)], agent())?
+    assert r.review(o, true).focus.folds.len() == 2
+    r.fold(o, [], agent())?
+    assert r.review(o, true).focus.folds.is_empty() && r.review(o, true).focus.author is .None
+}
+
+test "what is said about folded lines lets the fold go, and an agent is not told of a draft" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    r.fold(o, [fold(.Head, 3, 3), fold(.Base, 2, 2)], agent())?
+    let _ = r.save_comment(o, .None, .None, comment(3), "Hm", 1)?
+    assert r.review(o, true).focus.folds.len() == 1
+    assert r.review(o, false).focus.folds.len() == 2
+    // Folding there again is let through without a word.
+    r.fold(o, [fold(.Head, 3, 3)], agent())?
+    assert r.review(o, true).focus.folds.is_empty()
+    let staged = r.prepare(o, .Comment, .None, "n")?
+    let _ = r.acknowledge(staged.ticket)?
+    assert (try r.fold(o, [fold(.Head, 3, 3)], agent())) is .Err(e) && e.message.contains("a comment")
+    // A fold of lines that read otherwise now is not applied, and is when they are back.
+    r.fold(o, [fold(.Head, 2, 2)], agent())?
+    let later = open("s2", "one\nTWO\nthree\nfour\n")
+    let _ = r.carry(later, none())
+    assert r.review(later, true).focus.folds.is_empty()
+    let _ = r.carry(o, none())
+    assert r.review(o, true).focus.folds.len() == 1
+}
+
+test "a note takes one question at a time, and one with no reply can be asked again" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    let id = r.put_inquiry(o, none(), "How", "It **does**.", false, [stop("a.go", .None, "x")], agent(), 1)?
+    let on: raven.contract.AskOn = .Note { on: raven.contract.NoteRef { inquiry: id.clone(), note: .None } }
+    let _ = r.ask(o, .None, .None, .Some(on.clone()), "First?", 1)?
+    assert (try r.ask(o, .None, .None, .Some(on.clone()), "Second?", 1)) is .Err(e) && e.code is .Conflict
+    let q = r.questions[0].question.id.clone()
+    let first = r.prepare(o, .Ask, .None, "n")?
+    assert first.text.contains("On the summary in \"How\"") && first.text.contains("> It **does**.")
+    assert (try r.prepare(o, .Ask, .Some([q.clone()]), "n")) is .Err(_)
+    let _ = r.acknowledge(first.ticket)?
+    let again = r.prepare(o, .Ask, .Some([q.clone()]), "n")?
+    assert again.ticket != first.ticket && again.text == first.text
+    let _ = r.acknowledge(again.ticket)?
+    assert r.prepare(o, .Ask, .Some([q.clone()]), "n")?.ticket != again.ticket
+    let to = raven.contract.ReplyTo { question: q.clone(), body: "Yes." }
+    assert (try r.reply([to.clone(), raven.contract.ReplyTo { question: "q99", body: "x" }], agent(), 2)) is .Err(_)
+    assert r.questions[0].question.reply is .None
+    assert r.reply([to.clone()], agent(), 2)?
+    assert !r.reply([to], agent(), 3)?
+    assert (try r.reply([raven.contract.ReplyTo { question: q.clone(), body: "No." }], agent(), 3)) is .Err(e) && e.code is .Conflict
+    assert (try r.prepare(o, .Ask, .Some([q.clone()]), "n")) is .Err(_)
+    // The next one carries what was said before it.
+    let _ = r.ask(o, .None, .None, .Some(on.clone()), "Second?", 4)?
+    let next = r.prepare(o, .Ask, .None, "n")?
+    assert next.text.contains("> First?") && next.text.contains("> Yes.")
+}
+
+test "an agent is given only what was sent, as it was agreed to" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    let _ = r.save_comment(o, .None, .None, comment(2), "First", 1)?
+    let staged = r.prepare(o, .Comment, .None, "n")?
+    assert r.next_answer([]) is .None
+    assert (try r.took(staged.ticket)) is .Err(e) && e.code is .NotFound
+    // Reworded after it was agreed to: that is another answer.
+    let _ = r.save_comment(o, .Some("c1"), .Some(1), comment(2), "First, better", 2)?
+    assert (try r.send(o, staged.ticket, 3)) is .Err(e) && e.code is .Conflict
+    let agreed = r.prepare(o, .Comment, .None, "n")?
+    assert r.send(o, agreed.ticket, 3)? && !r.send(o, agreed.ticket, 4)?
+    assert r.review(o, true).outgoing[0].text == agreed.text
+    assert r.review(o, false).outgoing.is_empty()
+    assert (try r.save_comment(o, .Some("c1"), .Some(2), comment(2), "Third", 5)) is .Err(e) && e.code is .Conflict
+    assert (try r.delete("c1", 2)) is .Err(_)
+    // What waits is not staged a second time, and is in nobody's way.
+    assert (try r.prepare(o, .Comment, .None, "n")) is .Err(_)
+    assert r.next_answer([]) is .Some(s) && r.delivery(o, s).comments.len() == 1
+    assert r.withdraw(agreed.ticket)?
+    assert r.next_answer([]) is .None && (try r.took(agreed.ticket)) is .Err(_)
+    assert r.send(o, agreed.ticket, 6)?
+    assert r.took(agreed.ticket)? && !r.took(agreed.ticket)?
+    assert r.review(o, true).comments[0].sent && r.review(o, true).outgoing.is_empty()
+}
