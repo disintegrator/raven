@@ -14,21 +14,21 @@ pub linear struct World {
 
 /// Outlives a test program that is stopped before its `defer`s: by Ctrl-C, a signal or a trap. Its input
 /// ends with the program. Then it does what `World.close` would have done, to `$1` and nothing else.
-priv const KEEPER: str = """
-while read -r _; do :; done
-case "$$1" in */.rvn.blood-tmp-*) ;; *) exit 1 ;; esac
-for _ in 1 2 3; do
+priv const KEEPER: str = r#"while read -r _; do :; done
+case "$1" in /tmp/.rvn.blood-tmp-*|/private/tmp/.rvn.blood-tmp-*) ;; *) exit 1 ;; esac
+# Only a test binary or a program in this temporary folder can belong to this world.
+# On Linux a shared binary also has to carry the world's own state path.
+ps -axww -o pid=,args= | while read -r pid command; do
+  case "$pid" in ''|*[!0-9]*|0|1) continue ;; esac
   if [ -d /proc/self ]; then
-    pids=$$(grep -lzxF "XDG_STATE_HOME=$$1/state" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+    case "$command" in "$2 "*|*"$1/"*) ;; *) continue ;; esac
+    grep -qzxF "XDG_STATE_HOME=$1/state" "/proc/$pid/environ" 2>/dev/null || continue
   else
-    pids=$$(ps -axww -o pid=,args= | grep -F "$$1/bin/raven" | grep -v grep | awk '{print $$1}')
+    case "$command" in "$1/bin/raven "*) ;; *) continue ;; esac
   fi
-  [ -n "$$pids" ] || break
-  kill -9 $$pids 2>/dev/null
-  sleep 0.1
+  kill -9 "$pid" 2>/dev/null || :
 done
-rm -rf -- "$$1"
-"""
+rm -rf -- "$1""#
 
 /// Git in `dir`, as the person named. No hooks and no signing.
 pub fn git(dir: str, env: Vec<str>, name: str, email: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } {
@@ -63,7 +63,7 @@ pub fn World.of(bin: str) -> World needs { std.sys.Process, std.sys.Fs, std.sys.
         "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "BROWSER=none", "RAVEN_LSP=off",
     ]
     for name in ["RAVEN_PAGE", "RAVEN_SKILL"] { if std.sys.Env.var(name) is .Some(v) { env_set(mut env, name, v) } }
-    let keeper = Proc.start(Cmd { argv: ["/bin/sh", "-c", KEEPER, "keeper", dir.clone()], cwd: "/", env: ["PATH=/usr/bin:/bin"] }) catch {
+    let keeper = Proc.start(Cmd { argv: ["/bin/sh", "-c", KEEPER, "keeper", dir.clone(), bin.clone()], cwd: "/", env: ["PATH=/usr/bin:/bin"] }) catch {
         Error { message } => {
             std.r#test.TempDir.close_quiet(move temp)
             fail Error { message }
