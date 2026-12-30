@@ -1,0 +1,140 @@
+// One review, through the independent doors of the program. Every call starts a new process: nobody can rely
+// on a previous one, a shared object, or the same host in memory being there.
+namespace hostcase
+
+/// Runs `raven host` on these lines, to their end, and gives what it said.
+priv fn talk(w: lab.World, input: Vec<str>, agent: bool) -> Vec<str> needs { Checkout } fails { lab.Error } {
+    let args: Vec<str> = ["host", "--repo", w.repo.clone(), "--base", "main"]
+    if agent { args.push("--agent") }
+    let cmd = w.cmd(args)
+    cmd.stdin = "${std.text.join(input, "\n")}\n"
+    lab.ok(cmd)?.trim().split("\n")
+}
+
+/// As Pi Roam's plugin does: hello, then one method.
+priv fn plugin(w: lab.World, method: str, input: str) -> str needs { Checkout } fails { lab.Error } {
+    let said = talk(w, [
+        members().num("id", 1).text("method", "hello").raw("input", "{}").done(),
+        members().num("id", 2).text("method", method).raw("input", input).done(),
+    ], false)?
+    lab.same(said.len(), 2, "the answers to a plugin")?
+    lab.same(lab.num(said[0], "result.version")?, 1, "the version")?
+    if lab.present(said[1], "error")? { fail lab.trouble("$method: ${said[1]}") }
+    lab.at(said[1], "result")?
+}
+
+/// Opens the change and then does those, in a process of its own. Gives the last answer.
+priv fn direct(w: lab.World, agent: bool, commands: Vec<Say>) -> str needs { Checkout } fails { lab.Error } {
+    let input: Vec<str> = [members().num("id", 1).with("command", say("open")).done()]
+    for c in commands { input.push(members().num("id", input.len() + 1).with("command", c).done()) }
+    let answers = "{}"
+    for line in talk(w, input, agent)? {
+        if lab.text(line, "type")? == "event" { continue }
+        if lab.text(line, "type")? != "answer" { fail lab.trouble("a request was refused: $line") }
+        answers = lab.set(answers, "r${lab.num(line, "id")?}", lab.at(line, "answer")?)?
+    }
+    lab.same(lab.count(answers, "")?, input.len(), "how many were answered")?
+    lab.at(answers, "r${input.len()}")?
+}
+
+priv fn reviewer(w: lab.World, commands: Vec<Say>) -> str needs { Checkout } fails { lab.Error } { direct(w, false, commands)? }
+priv fn agent(w: lab.World, commands: Vec<Say>) -> str needs { Checkout } fails { lab.Error } { direct(w, true, commands)? }
+
+priv fn about(snapshot: str, kind: str) -> Say { say(kind).text("snapshot_id", snapshot) }
+
+pub fn one_record() needs { Checkout } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    lab.env_set(mut w.env, "RAVEN_LSP", "off")
+    let policy = "A missing entry is not an empty value."
+    w.write("policy.txt", "$policy\n")?
+    w.write("read.ts", "export function read(value: string) { return value }\n")?
+    commit(w, "original")?
+    let _ = w.git(["switch", "-qc", "work"])?
+    let updated = "  return value ?? \"missing\""
+    let text = "export function read(value?: string) {\n$updated\n}\n"
+    w.write("read.ts", text)?
+    let index = read_bytes(in_repo(w, ".git/index"))?
+
+    let stops = list([
+        members().text("path", "policy.txt").num("line", 1).text("body", "The existing rule.").done(),
+        members().text("path", "read.ts").num("line", 2).text("body", "Only nullish values fall back.").done(),
+    ])
+    let _ = plugin(w, "inquiry", members().text("title", "How is absence handled?").text("summary", "An empty value **survives**.").flag("numbered", true).raw("stops", stops).done())?
+    let opened = reviewer(w, [])?
+    let change = lab.at(opened, "change")?
+    let snapshot = lab.text(change, "snapshot_id")?
+    lab.has(lab.text(opened, "review.inquiries.0.stops.0.quote")?, policy, "the first stop")?
+    let unit = unit_named(change, "read.ts", "read")?
+    let key = lab.text(unit, "key")?
+    let place = members().text("path", "read.ts").text("unit", key).with("lines", lines(2, 2)).text("quote", updated).text("side", "head")
+    let body = "DRAFT: should this string be localized?"
+    let question = "Does this also preserve spaces?"
+    let note = members().raw("inquiry", lab.at(opened, "review.inquiries.0.id")?).raw("note", lab.at(opened, "review.inquiries.0.stops.1.id")?)
+    let saved = lab.at(reviewer(w, [
+        about(snapshot, "set_viewed").text("unit", key).text("fingerprint", lab.text(unit, "fingerprint")?).flag("viewed", true),
+        about(snapshot, "save_comment").text("body", body).with("anchor", place),
+        about(snapshot, "ask").with("on", say("note").with("on", note)).text("body", question),
+    ])?, "review")?
+    lab.check(!lab.flag(saved, "questions.0.sent")?, "the question is a draft")?
+    for told in [plugin(w, "describe", "{}")?, agent(w, [])?] {
+        lab.lacks(told, body, "what an agent is told")?
+        lab.lacks(told, question, "what an agent is told")?
+    }
+
+    let prepared = reviewer(w, [about(snapshot, "prepare").text("decision", "ask")])?
+    lab.has(lab.text(prepared, "text")?, question, "the text")?
+    lab.lacks(lab.text(prepared, "text")?, body, "the text")?
+    lab.check(!lab.present(agent(w, [say("take")])?, "answer")?, "nothing is there before it is sent")?
+    let _ = reviewer(w, [ticketed("send", prepared)?])?
+    let taken = agent(w, [say("take")])?
+    let ticket = lab.text(prepared, "ticket")?
+    text_at(taken, "answer.ticket", ticket)?
+    text_at(taken, "answer.questions.0.body", question)?
+    count_at(taken, "answer.comments", 0)?
+    let _ = agent(w, [say("took").text("ticket", ticket)])?
+    let reply = "Yes, `??` preserves spaces."
+    let _ = plugin(w, "reply", members().raw("replies", list([members().raw("id", lab.at(taken, "answer.questions.0.id")?).text("body", reply).done()])).done())?
+    text_at(reviewer(w, [])?, "review.questions.0.reply.body", reply)?
+    count_at(agent(w, [])?, "review.comments", 0)?
+
+    // An offline copy.
+    let out = std.path.join(w.dir, "copy.html")
+    let _ = w.ok(["share", "--repo", w.repo.clone(), "--base", "main", "--out", out.clone()])?
+    let payload = data_of(lab.read(out)?)?
+    text_at(payload, "review.questions.0.reply.body", reply)?
+    let policy_lines = lab.items(payload, "excerpts.0.lines")?
+    lab.check(policy_lines.contains(lab.quote(policy)), "the copy has the unchanged file's line")?
+    count_at(payload, "review.outgoing", 0)?
+    lab.lacks(payload, w.repo, "the copy")?
+    lab.lacks(payload, ticket, "the copy")?
+
+    // An approval, and the checkout changed before an agent has it.
+    let gone = delete(lab.text(saved, "comments.0.id")?, lab.num(saved, "comments.0.revision")?.to_u64())
+    let approval = reviewer(w, [gone, about(snapshot, "prepare").text("decision", "approve")])?
+    let _ = reviewer(w, [ticketed("send", approval)?])?
+    w.write("read.ts", text.replace("??", "||"))?
+    lab.check(!lab.present(agent(w, [say("take")])?, "answer")?, "an approval of what is no longer there is given to nobody")?
+    let fresh = reviewer(w, [])?
+    text_at(fresh, "change.review_id", lab.text(change, "review_id")?)?
+    lab.check(lab.text(fresh, "change.snapshot_id")? != snapshot, "it is another snapshot")?
+    text_at(fresh, "review.marks.0.state", "changed")?
+    lab.check(lab.flag(fresh, "review.outgoing.0.stale")?, "the approval that waits is stale")?
+    let since = reviewer(w, [say("since_viewed").raw("snapshot_id", lab.at(fresh, "change.snapshot_id")?).text("unit", key)])?
+    lab.check(lab.count(since, "hunks")? > 0, "what changed since it was viewed")?
+    lab.check(read_bytes(in_repo(w, ".git/index"))? == index, "Git's index is as it was, byte for byte")?
+}
+
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { lab.Error } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail lab.trouble("could not read $path: ${kind.message()}") }
+}
+
+/// The one element of a shared file that holds its data.
+priv fn data_of(html: str) -> str fails { lab.Error } {
+    let open = "<script type=\"application/json\" id=\"raven-data\">"
+    let start = (html.find(open) catch { std.NotFound { .. } => fail lab.trouble("the copy has no data") }) + open.len()
+    let end = html.find_from("<", start) catch { std.NotFound { .. } => fail lab.trouble("the copy's data does not end") }
+    let data = html[start..end].clone()
+    lab.check(html[end..std.num.min(end + 9, html.len())] == "</script>", "the copy's data ends with its element")?
+    data
+}

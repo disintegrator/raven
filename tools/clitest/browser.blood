@@ -1,0 +1,272 @@
+namespace clitest
+
+// The page in Chrome, as the built program serves it, with the command that waits for its answer.
+
+priv fn browser() -> u8 needs { Machine } {
+    let s = lab.Suite.new("CLI browser")
+    let opened = try chrome.open()
+    match move opened {
+        .Ok(started) => {
+            let b = move started
+            s.case("a comment written in the page is what the command prints", try comment_is_printed(mut b))
+            s.case("approved with nobody waiting, taken back, given again, and there for the next command", try approval_taken_back(mut b))
+            s.case("a reviewer’s choice overrides the agent’s view even on an immediate reload", try view_is_the_reviewers(mut b))
+            s.case("the page has no origin, and reaches nothing but its review", try reaches_nothing(mut b))
+            s.case("another site can neither frame it nor talk to it", try kept_from_other_sites(mut b))
+            s.case("when the server goes the page says so, keeps what was being written, and can be loaded again", try server_goes(mut b))
+            s.case("when only the review’s process goes, the page can be loaded again and has the review back", try load_again(mut b))
+            s.case("a second tab takes the review over, and the first says so", try second_tab(mut b))
+            s.case("share gives a file that opens by itself", try shared_file(mut b))
+            chrome.Browser.close(move b)
+        },
+        .Err(e) => s.case("Chrome starts", .Err(e)),
+    }
+    s.finish()
+}
+
+/// A tab with a review in it, and the frame that the page itself is in.
+pub struct Tab { page: chrome.Page, f: chrome.Frame }
+
+priv fn show(mut b: chrome.Browser, link: str) -> Tab needs { Machine } fails { lab.Error } {
+    let page = b.page(chrome.PageOptions { wait_ms: 10_000, dialogs: .Accept })?
+    b.goto(page, link)?
+    let f = ready(mut b, page)?
+    Tab { page, f }
+}
+
+/// Waits until the change is on show. Again after a reload: the frame is another then.
+priv fn ready(mut b: chrome.Browser, page: chrome.Page) -> chrome.Frame needs { Machine } fails { lab.Error } {
+    let f = b.frame(page, "/page")?
+    b.wait(f.css(".row").has("return \"new\""))?
+    f
+}
+
+/// Closes the tab, which nothing may have gone wrong in.
+priv fn put_away(mut b: chrome.Browser, t: Tab) needs { Machine } fails { lab.Error } {
+    lab.same(std.text.join(b.noise(t.page), "\n"), "", "errors in the page")?
+    b.close_page(t.page)?
+}
+
+/// Writes a comment by its keys, as a reviewer does.
+priv fn write_comment(mut b: chrome.Browser, t: Tab, text: str) needs { Machine } fails { lab.Error } {
+    b.click(t.f.css(".row").has("return \"new\"").css(".t"))?
+    b.key(t.page, "c")?
+    b.type(t.page, text)?
+    b.key(t.page, "Control+Enter")?
+    b.wait(t.f.css(".card.comment").has(text))?
+}
+
+/// Goes through the review's own sheet: what is to be sent, and then its text.
+priv fn send(mut b: chrome.Browser, t: Tab, what: str) needs { Machine } fails { lab.Error } {
+    if !b.visible(t.f.button(what).first())? { b.key(t.page, "s")? }
+    b.click(t.f.button(what).first())?
+    b.click(t.f.button("=Send"))?
+}
+
+priv const COMMENTS: str = "/^(Prepare|Send) comments/"
+priv const APPROVAL: str = "/Prepare approval|^Approve/"
+
+priv fn comment_is_printed(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let title = "</title><script>document.title=\"owned\"</script>"
+    let c = w.start(["review", "--title", title.clone(), "--json"])?
+    defer lab.Proc.close(move c)
+    let link = link_of(mut c)?
+    waits(mut c)?
+    let t = show(mut b, link)?
+    lab.same(b.title(t.page)?, "$title · Raven", "the title")?
+    // The canvas says so. Its button is an element.
+    b.wait(t.f.button("/^Review/").nth(1))?
+    write_comment(mut b, t, "Why not <b>newer</b>?")?
+    send(mut b, t, COMMENTS)?
+    let said = ends(mut c, 0, 20_000)?
+    lab.like(said, "{\"decision\":\"commented\",\"comments\":[{\"path\":\"a.go\",\"line\":4,\"side\":\"head\",\"body\":\"Why not <b>newer</b>?\"}]}", "the answer")?
+    lab.has(lab.text(said, "message")?, "Why not <b>newer</b>?", "the message")?
+    // It stays, says that it went, and has it still when it is loaded again.
+    b.reload(t.page)?
+    t.f = ready(mut b, t.page)?
+    let card = t.f.css(".card.comment").has("newer")
+    b.wait(card)?
+    lab.lacks(b.text(card)?, "Not sent", "the comment")?
+    put_away(mut b, t)?
+}
+
+priv fn approval_taken_back(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let t = show(mut b, page_link(w)?)?
+    send(mut b, t, APPROVAL)?
+    let back = t.f.button("Take it back")
+    b.click(back)?
+    b.gone(back)?
+    let _ = leaves(w, 3, ["review", "--wait", "0.02"])?
+    send(mut b, t, APPROVAL)?
+    b.wait(back)?
+    lab.like(leaves(w, 0, ["review", "--json"])?.out, "{\"decision\":\"approved\",\"comments\":[]}", "the answer")?
+    put_away(mut b, t)?
+}
+
+priv fn view_is_the_reviewers(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let t = show(mut b, page_link(w)?)?
+    let agent = w.cmd(["host", "--agent"])
+    agent.stdin = "{\"id\":1,\"command\":{\"type\":\"open\"}}\n{\"id\":2,\"command\":{\"type\":\"show_as\",\"view\":\"file\"}}\n"
+    lab.lacks(lab.ok(agent)?, "\"type\":\"failed\"", "what the agent is told")?
+    b.wait(t.f.css(".panel.focused").button("=File").pressed(true))?
+    b.click(t.f.css(".panel.focused").button("=Diff"))?
+    b.wait(t.f.css(".panel.focused").button("=Diff").pressed(true))?
+    // The next tab has it from the server.
+    b.reload(t.page)?
+    t.f = ready(mut b, t.page)?
+    b.wait(t.f.css(".panel.focused").button("=Diff").pressed(true))?
+    put_away(mut b, t)?
+}
+
+priv fn reaches_nothing(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let c = w.start(["review"])?
+    defer lab.Proc.close(move c)
+    let link = link_of(mut c)?
+    let t = show(mut b, link)?
+    let origin = "http://127.0.0.1:${split_link(link)?.0}"
+    lab.same(b.eval_str(t.f, "globalThis.origin")?, "null", "the origin")?
+    lab.same(std.text.join(b.noise(t.page), "\n"), "", "errors in the page")?
+    let tried = b.eval(t.f, REACH.replace("AT", chrome.js(origin)))?
+    lab.equal(tried, r#"{"fetch":"no","socket":"no","parent":"no","storage":"no","image":"no"}"#, "what it could reach")?
+    // Chrome says each of those.
+    b.clear_noise(t.page)
+    put_away(mut b, t)?
+}
+
+priv const REACH: str = r#"(async () => {
+  const at = AT, t = {}
+  t.fetch = await fetch(at).then(() => 'reached', () => 'no')
+  t.socket = await new Promise((done) => { try { const s = new WebSocket(at.replace('http', 'ws')); s.onopen = () => done('reached'); s.onerror = () => done('no') } catch { done('no') } })
+  try { t.parent = parent.document.title } catch { t.parent = 'no' }
+  try { t.storage = localStorage.length } catch { t.storage = 'no' }
+  const image = new Image()
+  t.image = await new Promise((done) => { image.onload = () => done('reached'); image.onerror = () => done('no'); image.src = at + '/x.png' })
+  return t
+})()"#
+
+priv fn kept_from_other_sites(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let c = w.start(["review"])?
+    defer lab.Proc.close(move c)
+    let link = link_of(mut c)?
+    // This program again, as another site on this machine.
+    let me = std.sys.Process.self_path() catch { e => fail lab.trouble("this program's own file: $e") }
+    let site = lab.Proc.start(lab.Cmd { argv: [me, "other-site"], cwd: w.dir.clone(), env: w.env.clone() })?
+    defer lab.Proc.close(move site)
+    let port = site.next(5000)?
+    let page = b.page(chrome.PageOptions {})?
+    b.goto(page, "http://localhost:$port/")?
+    let got = b.eval(page.main(), INTRUDE.replace("AT", chrome.js(link)))?
+    lab.equal(got, r#"{"socket":"closed","read":"no"}"#, "what another site could do")?
+    for url in b.frame_urls(page) { lab.check(url != link, "another site has it in a frame")? }
+    b.close_page(page)?
+}
+
+priv const INTRUDE: str = r#"(async () => {
+  const at = AT
+  const socket = await new Promise((done) => { const s = new WebSocket(at.replace('http', 'ws') + 'ws'); s.onopen = () => done('open'); s.onclose = () => done('closed') })
+  const read = await fetch(at).then((r) => r.text(), () => 'no')
+  const frame = document.querySelector('iframe')
+  await new Promise((done) => { frame.onload = done; frame.src = at })
+  return { socket, read }
+})()"#
+
+/// Serves a page with an empty frame, and says on which port. Whoever started it ends it.
+priv fn other_site() -> u8 needs { Machine } {
+    try {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move door)
+        std.sys.Stdio.write_out("${std.sys.Net.local_port(door)?}\n")?
+        while true {
+            let guest = std.sys.Net.accept(door)?
+            defer std.sys.Net.close_quiet(move guest)
+            let asked = std.bytes.Bytes.new()
+            while !(asked.to_str() ?? "").contains("\r\n\r\n") { if std.sys.Net.recv_upto(guest, mut asked, 65_536)? == 0 { break } }
+            let body = "<!doctype html><title>Another site</title><link rel=icon href=data:,><iframe></iframe>"
+            std.sys.Net.send(guest, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")) ?? ()
+        }
+        0
+    } catch { std.sys.IoError { kind, .. } => {
+        std.sys.Stdio.eprintln("clitest other-site: ${kind.message()}")
+        1
+    } }
+}
+
+priv fn server_goes(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let t = show(mut b, page_link(w)?)?
+    write_comment(mut b, t, "Kept in the review")?
+    b.click(t.f.css(".row").has("package a").css(".t"))?
+    b.key(t.page, "c")?
+    b.type(t.page, "Half a thought")?
+    let _ = leaves(w, 0, ["background", "stop"])?
+    b.wait(t.f.text("Raven stopped").first())?
+    lab.same(b.value(t.f.css("textarea").first())?, "Half a thought", "what was being written")?
+    put_away(mut b, t)?
+    // A new link has what was kept.
+    let next = show(mut b, page_link(w)?)?
+    b.wait(next.f.css(".card.comment").has("Kept in the review"))?
+    put_away(mut b, next)?
+}
+
+priv fn load_again(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let link = page_link(w)?
+    let t = show(mut b, link)?
+    write_comment(mut b, t, "Written before")?
+    let before = review_process(w)?
+    lab.signal(before, KILL)
+    let again = t.f.button("Load again")
+    b.wait(again)?
+    b.wait(t.f.text("/The review[’']s process ended/").first())?
+    let n = b.loads(t.page)
+    b.click(again)?
+    b.wait_load(t.page, n)?
+    t.f = ready(mut b, t.page)?
+    lab.same(b.url(t.page)?, link, "where it is then")?
+    b.wait(t.f.css(".card.comment").has("Written before"))?
+    // It is a live review, and not only a picture of one.
+    write_comment(mut b, t, "Written after")?
+    lab.check(review_process(w)? != before, "the review's process is the one that was killed")?
+    send(mut b, t, COMMENTS)?
+    lab.like(leaves(w, 0, ["review", "--json"])?.out, r#"{"comments":[{"body":"Written before"},{"body":"Written after"}]}"#, "the answer")?
+    put_away(mut b, t)?
+}
+
+priv fn second_tab(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let link = page_link(w)?
+    let first = show(mut b, link)?
+    let second = show(mut b, link)?
+    b.wait(first.f.text("opened in another tab").first())?
+    write_comment(mut b, second, "From the second")?
+    put_away(mut b, second)?
+    put_away(mut b, first)?
+}
+
+priv fn shared_file(mut b: chrome.Browser) needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let t = show(mut b, page_link(w)?)?
+    write_comment(mut b, t, "For somebody else")?
+    b.key(t.page, "Escape")?
+    b.press_at(t.f.button("/^Share/").first())?
+    b.click(t.f.button("/save|file/i").last())?
+    let file = b.download(t.page)?
+    let html = lab.read(file.path)?
+    lab.check(html.contains("For somebody else"), "the comment isn't in the file")?
+    lab.check(!html.contains(w.dir), "the file says where the checkout is")?
+    put_away(mut b, t)?
+}

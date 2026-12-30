@@ -1,0 +1,270 @@
+// A checkout with settings of its own, and `raven host` on it, spoken to as the page does.
+namespace navtest
+
+pub struct File { path: str, text: str }
+
+/// What a scene starts from: files that are committed, and files written over them.
+pub struct Setup { was: Vec<File>, now: Vec<File> }
+
+priv fn files(pairs: Vec<(str, str)>) -> Vec<File> { [File { path: p.clone(), text: t.clone() } for (p, t) in pairs] }
+
+/// Most cases look at this one.
+priv fn small() -> Setup {
+    Setup {
+        was: files([("a.fake", "def Old\n"), ("lib/b.fake", "def Name\nuses Name here\n"), ("c.fake", "thing implements Name\n"), ("sub/fake.toml", ""), ("sub/d.fake", "def Sub\n")]),
+        now: files([("a.fake", "/* é😀 */ use Name twice Name\ndef New\nkeyword Unlisted\n")]),
+    }
+}
+
+/// Everything is in `dir`: nothing of the person's is read, and the PATH has no language server on it.
+pub linear struct Scene {
+    tmp: std.r#test.TempDir
+    dir: str
+    repo: str
+    state: str
+    config: str
+    log: str
+    go: str
+    /// This program, which is the language server too.
+    fixture: str
+    raven: str
+    env: Vec<str>
+}
+
+pub fn Scene.new(s: Setup) -> Scene needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let raven = lab.raven_bin()?
+    let fixture = std.sys.Process.self_path() catch { e => fail lab.refused("find this program", e) }
+    let tmp = std.r#test.TempDir.with_prefix("raven-nav") catch { e => fail lab.refused("make a temporary folder", e) }
+    // Servers answer with paths that have no link in them.
+    let dir = std.sys.Fs.resolve(tmp.path()) ?? tmp.path().clone()
+    let made = Scene {
+        tmp, repo: "$dir/repo", state: "$dir/state", config: "$dir/config.toml", log: "$dir/log", go: "$dir/go", fixture, raven,
+        env: [
+            "LC_ALL=C.UTF-8", "HOME=$dir/home", "PATH=$dir/bin", "TMPDIR=$dir", "RAVEN_CONFIG=$dir/config.toml", "XDG_STATE_HOME=$dir/xdg", "FIXTURE_LOG=$dir/log", "FIXTURE_GO=$dir/go",
+            "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "MISE_OFFLINE=true", "MISE_AUTO_INSTALL=false",
+        ],
+        dir: dir.clone(),
+    }
+    errdefer Scene.close(move made)
+    for d in ["repo", "home", "bin"] { lab.folder("$dir/$d", 493)? }
+    for tool in ["git", "sh", "sleep"] { link(which(tool)?, "$dir/bin/$tool")? }
+    let _ = made.git(["init", "-q", "-b", "main"])?
+    made.put(s.was)?
+    made.commit("one")?
+    made.put(s.now)?
+    made.set(made.fake("", []))?
+    made
+}
+
+pub fn Scene.close(move s: Scene) needs { std.sys.Fs } {
+    let Scene { tmp, .. } = move s
+    std.r#test.TempDir.close_quiet(move tmp)
+}
+
+priv fn link(target: str, at: str) needs { std.sys.Fs } fails { lab.Error } { std.sys.Fs.symlink(target, at) catch { e => fail lab.refused("link $at", e) } }
+
+/// A tool of this machine, by the PATH the tests were started with.
+priv fn which(tool: str) -> str needs { std.sys.Fs, std.sys.Env } fails { lab.Error } {
+    for d in (std.sys.Env.var("PATH") ?? "").split(":") { if d.starts_with("/") && lab.exists("$d/$tool") { return "$d/$tool" } }
+    fail lab.trouble("$tool is not on the PATH")
+}
+
+pub fn Scene.put(s: Scene, list: Vec<File>) needs { std.sys.Fs } fails { lab.Error } { for f in list { lab.write("${s.repo}/${f.path}", f.text)? } }
+
+pub fn Scene.git(s: Scene, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } { lab.git(s.repo, s.env, "t", "t@example.com", args)? }
+
+pub fn Scene.commit(s: Scene, message: str) needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let _ = s.git(["add", "."])?
+    let _ = s.git(["commit", "-q", "-m", message.clone()])?
+}
+
+/// Writes the settings file.
+pub fn Scene.set(s: Scene, settings: str) needs { std.sys.Fs } fails { lab.Error } { lab.write(s.config, settings)? }
+
+/// Settings with the fixture for `.fake` and Go, in a mode and with more variables for it.
+pub fn Scene.fake(s: Scene, mode: str, more: Vec<(str, str)>) -> str {
+    let env = "FIXTURE_MODE = ${lab.quote(mode)}"
+    for (k, v) in more { env.push(", $k = ${lab.quote(v)}") }
+    "[lsp.servers.fake]\nlanguages = [\"fake\", \"go\"]\nroots = [\"fake.toml\"]\ncommand = [${lab.quote(s.fixture)}, \"serve\"]\nenv = { $env }\nsettings = { fixture = { depth = 3 } }\n[languages]\nfake = [\".fake\"]\n"
+}
+
+/// Every line the servers logged, whole ones only.
+pub fn Scene.said(s: Scene) -> Vec<str> needs { std.sys.Fs } fails { lab.Error } {
+    if !lab.exists(s.log) { return [] }
+    let lines = lab.read(s.log)?.split("\n")
+    lines.truncate(lines.len() - 1)
+    lines
+}
+
+/// The process ids of every server that was started.
+pub fn Scene.pids(s: Scene) -> Vec<u32> needs { std.sys.Fs } fails { lab.Error } {
+    let out: Vec<u32> = []
+    for l in s.said()? { if lab.present(l, "started")? { out.push(lab.num(l, "started")?.to_u32()) } }
+    out
+}
+
+/// What each server said as it started.
+pub fn Scene.starts(s: Scene) -> Vec<str> needs { std.sys.Fs } fails { lab.Error } { s.said()?.filter { l => l.starts_with("{\"started\":") } }
+
+/// How many messages of that method the servers got.
+pub fn Scene.asked(s: Scene, method: str) -> u64 needs { std.sys.Fs } fails { lab.Error } {
+    let n: u64 = 0
+    for l in s.said()? { if l.starts_with("{\"method\":${lab.quote(method)},") { n += 1 } }
+    n
+}
+
+pub fn Scene.all_gone(s: Scene) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    for p in s.pids()? { if lab.alive(p)? { return false } }
+    true
+}
+
+pub fn Scene.run(s: Scene, args: Vec<str>) -> lab.Ran needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let argv = [s.raven.clone()].to_vec()
+    argv.append_cloned(args)
+    lab.run(lab.Cmd { argv, cwd: s.repo.clone(), env: s.env.clone() })?
+}
+
+/// The same from a terminal, which `script` makes.
+pub fn Scene.run_in_terminal(s: Scene, args: Vec<str>) -> lab.Ran needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let argv = [which("script")?].to_vec()
+    if std.os.target() is .MacOs { argv.append_cloned(["-q", "/dev/null", s.raven.clone()]) }
+    let words = "'${s.raven}'"
+    for a in args { if std.os.target() is .MacOs { argv.push(a.clone()) } else { words.push(" '$a'") } }
+    if !(std.os.target() is .MacOs) { argv.append_cloned(["-qec", words, "/dev/null"]) }
+    let env = s.env.clone()
+    lab.env_set(mut env, "SHELL", which("sh")?)
+    lab.run(lab.Cmd { argv, cwd: s.repo.clone(), env })?
+}
+
+/// How long one answer may take. Raven itself gives a lookup up after 60 s.
+priv const ANSWER_MS: u64 = 20_000
+
+/// `raven host`, and what it said so far.
+pub linear struct Host {
+    process: lab.Proc
+    next: u64 = 1
+    /// By request id, and the ids in the order they were answered.
+    answers: Map<u64, str> = Map.new()
+    order: Vec<u64> = []
+    events: Vec<str> = []
+    snapshot: str = ""
+}
+
+/// On the scene's checkout, or on the one at `repo`.
+pub fn Scene.host_on(s: Scene, repo: str, flags: Vec<str>) -> Host needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let argv = [s.raven.clone(), "host", "--repo", repo.clone(), "--state", s.state.clone()].to_vec()
+    argv.append_cloned(flags)
+    Host { process: lab.Proc.start(lab.Cmd { argv, cwd: s.dir.clone(), env: s.env.clone() })? }
+}
+
+/// With the change opened.
+pub fn Scene.host(s: Scene, flags: Vec<str>) -> Host needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let h = s.host_on(s.repo, flags)?
+    errdefer Host.close(move h)
+    h.open()?
+    h
+}
+
+pub fn Host.close(move h: Host) needs { std.sys.Process } {
+    let Host { process, .. } = move h
+    lab.Proc.close(move process)
+}
+
+/// Takes in what the host said, waiting at most `ms` for the first line.
+pub fn Host.hear(mut h: Host, ms: u64) needs { std.sys.Clock } fails { lab.Error } {
+    let wait = ms
+    while h.process.line(wait)? is .Some(line) {
+        wait = 0
+        if lab.text(line, "type")? == "event" { h.events.push(lab.at(line, "event")?) } else {
+            let id = lab.num(line, "id")?.to_u64()
+            lab.check(!h.answers.contains(id), "request $id is answered once")?
+            h.order.push(id)
+            h.answers.insert(id, line)
+        }
+    }
+}
+
+/// Sends a command, and gives its id.
+pub fn Host.start(mut h: Host, command: str) -> u64 needs { std.sys.Clock } fails { lab.Error } {
+    let id = h.next
+    h.next += 1
+    h.process.line_out("{\"id\":$id,\"command\":$command}")?
+    id
+}
+
+/// The message that answers a request.
+pub fn Host.answer_to(mut h: Host, id: u64) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let until = lab.now_ms() + ANSWER_MS
+    while true {
+        if h.answers.lookup(id) is .Some(m) { return m }
+        if lab.now_ms() > until { fail lab.trouble("request $id has no answer. ${h.process.err()}") }
+        h.hear(200)?
+    }
+    ""
+}
+
+/// The answer to a command, which may not be refused.
+pub fn Host.ok(mut h: Host, command: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let id = h.start(command)?
+    let m = h.answer_to(id)?
+    if lab.text(m, "type")? != "answer" { fail lab.trouble("$command was refused: $m") }
+    lab.at(m, "answer")?
+}
+
+pub fn Host.open(mut h: Host) needs { std.sys.Clock } fails { lab.Error } { h.open_as("{\"type\":\"open\"}")? }
+
+pub fn Host.open_as(mut h: Host, command: str) needs { std.sys.Clock } fails { lab.Error } {
+    let o = h.ok(command)?
+    h.snapshot = lab.text(o, "change.snapshot_id")?
+}
+
+/// A name in the checkout.
+pub struct Spot { path: str, line: u64, column: u64, name: str, side: str = "head" }
+
+priv fn spot(path: str, line: u64, column: u64, name: str) -> Spot { Spot { path: path.clone(), line, column, name: name.clone() } }
+
+/// Asks a language server, and gives the request's id.
+pub fn Host.precisely(mut h: Host, s: Spot) -> u64 needs { std.sys.Clock } fails { lab.Error } {
+    h.start("{\"type\":\"look_up_precisely\",\"snapshot_id\":${lab.quote(h.snapshot)},\"from\":{\"path\":${lab.quote(s.path)},\"side\":\"${s.side}\",\"line\":${s.line},\"column\":${s.column}},\"name\":${lab.quote(s.name)}}")?
+}
+
+/// What came of such a request.
+pub fn Host.precise(mut h: Host, id: u64) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let m = h.answer_to(id)?
+    if !lab.present(m, "answer.precise")? { fail lab.trouble("no precise answer: $m") }
+    lab.at(m, "answer.precise")?
+}
+
+pub fn Host.look(mut h: Host, s: Spot) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let id = h.precisely(s)?
+    h.precise(id)?
+}
+
+/// The same, which has to be found.
+pub fn Host.find(mut h: Host, s: Spot) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let p = h.look(s)?
+    if lab.text(p, "type")? != "found" { fail lab.trouble("${s.name} was not found: $p") }
+    lab.at(p, "result")?
+}
+
+/// Why no server answers.
+pub fn Host.refusal(mut h: Host, s: Spot) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let p = h.look(s)?
+    if lab.text(p, "type")? != "no_server" { fail lab.trouble("a server answered for ${s.name}: $p") }
+    lab.at(p, "why")?
+}
+
+pub fn Host.servers(mut h: Host) -> str needs { std.sys.Clock } fails { lab.Error } { lab.at(h.ok("{\"type\":\"servers\"}")?, "servers")? }
+
+/// Closes its input, and gives its exit status. Nothing is killed.
+pub fn Host.end(mut h: Host) -> i64 needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    h.process.end()
+    h.process.wait(10_000)?
+}
+
+/// `path:line:column` of a list of places.
+priv fn at(result: str, list: str) -> Vec<str> fails { lab.Error } {
+    let out: Vec<str> = []
+    for p in lab.items(result, list)? { out.push("${lab.text(p, "place.path")?}:${lab.num(p, "place.line")?}:${lab.num(p, "place.column")?}") }
+    out
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "probe"
+    entry: "probe.main"
+    caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Net]
+    deps: [
+        Dep { name: "lab", caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Net] }
+    ]
+}

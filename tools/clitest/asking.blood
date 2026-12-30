@@ -1,0 +1,187 @@
+namespace clitest
+
+// `raven review` and what goes through it.
+
+priv fn says_what_it_is() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let version = leaves(w, 0, ["--version"])?.out
+    let parts = version.trim().split(" ")
+    lab.check(version.ends_with("\n") && parts.len() == 2 && parts[0] == "raven" && !parts[1].is_empty(), "\"$version\" is no version")?
+    lab.has(leaves(w, 0, ["--help"])?.out, "review [DIRECTORY]", "the help")?
+    let _ = leaves(w, 2, ["nonsense"])?
+    let _ = leaves(w, 2, ["review", "--nonsense"])?
+    let wrong: Vec<Vec<str>> = [
+        ["--open", "--no-open"], ["--wait", "x"], ["--wait", "0"], ["--no-wait", "--wait", "1"], ["--port", "5"],
+        [w.repo.clone(), "--repo", w.repo.clone()], ["${w.dir}/nowhere"], [w.dir.clone()], ["--base", "nowhere"],
+    ]
+    for args in wrong {
+        let all: Vec<str> = ["review"]
+        all.append_cloned(args)
+        let r = leaves(w, 1, all)?
+        lab.check(r.err.starts_with("raven: "), "raven ${std.text.join(all, " ")} said \"${r.err}\"")?
+    }
+    lab.equal(standing(w)?, "{\"running\":false}", "how it stands")?
+}
+
+priv fn comments_reach_the_command() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let c = w.start(["review", "--title", "Add <widgets>"])?
+    defer lab.Proc.close(move c)
+    let link = link_of(mut c)?
+    let p = Page.open(link)?
+    defer Page.close(move p)
+    waits(mut c)?
+    lab.has(c.err(), "review of \"Add <widgets>\" (1 file, +1 -1 against ", "what it says")?
+    lab.until<lab.Error>("the page hears that a command waits", 10_000) { =>
+        p.hear(0)?
+        let told = false
+        for e in p.events { if lab.text(e, "type")? == "agent_waits" && lab.flag(e, "waits")? { told = true } }
+        told
+    }?
+    p.comment("Why not `newer`?")?
+    let _ = p.answer("comment")?
+    let said = ends(mut c, 0, 20_000)?
+    lab.has(said, "Why not `newer`?", "the answer")?
+    lab.has(said, "a.go", "the answer")?
+    p.shows("the page hears that it was sent", "comments.0.sent", "true")?
+    p.shows("the page hears that it was taken", "outgoing", "[]")?
+    // The page stays, and the next command comes back to it.
+    let none = leaves(w, 3, ["review", "--json", "--wait", "0.01"])?
+    lab.has(none.err, "open already", "what it says")?
+    lab.same(link_in(none.err), link, "where the page is")?
+    lab.like(none.out, "{\"decision\":\"none\",\"comments\":[],\"review\":{\"files\":1,\"additions\":1,\"deletions\":1,\"url\":${lab.quote(link)}}}", "no answer")?
+}
+
+priv fn answers_are_kept() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    p.comment("Kept")?
+    let ticket = p.answer("comment")?
+    let _ = p.ok("{\"type\":\"withdraw\",\"ticket\":$ticket}")?
+    let _ = leaves(w, 3, ["review", "--wait", "0.02"])?
+    let _ = p.answer("comment")?
+    lab.has(leaves(w, 0, ["background", "stop"])?.out, "has ended", "what stop says")?
+    p.ends(1001)?
+    let next = leaves(w, 0, ["review", "--json"])?
+    lab.like(next.out, r#"{"decision":"commented","comments":[{"path":"a.go","line":4,"side":"head","body":"Kept","quote":"\treturn \"new\""}]}"#, "the answer")?
+    let _ = leaves(w, 3, ["review", "--wait", "0.02"])?
+}
+
+priv fn stale_approvals_stay() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    let _ = p.answer("approve")?
+    w.write("b.txt", "two\n")?
+    let _ = leaves(w, 3, ["review", "--wait", "0.03"])?
+    p.shows("the page hears that its approval is stale", "outgoing.0.stale", "true")?
+    p.reread()?
+    let _ = p.answer("approve")?
+    lab.like(leaves(w, 0, ["review", "--json"])?.out, "{\"decision\":\"approved\",\"comments\":[],\"review\":{\"files\":2}}", "the answer")?
+}
+
+priv fn questions_and_replies() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let c = w.start(["review", "--json"])?
+    defer lab.Proc.close(move c)
+    let p = Page.open(link_of(mut c)?)?
+    defer Page.close(move p)
+    let _ = p.ok("{\"type\":\"ask\",\"snapshot_id\":${p.snapshot()?},\"on\":{\"type\":\"code\",\"anchor\":${anchor(3, 4)}},\"body\":\"Who calls this?\"}")?
+    let _ = p.answer("ask")?
+    let said = ends(mut c, 0, 20_000)?
+    lab.same(lab.text(said, "decision")?, "asked", "the decision")?
+    let id = lab.text(said, "questions.0.id")?
+    let _ = leaves(w, 1, ["reply", "q999", "No"])?
+    let _ = leaves(w, 0, ["reply", id, "Only `main`."])?
+    p.shows("the reply is on the page", "questions.0.reply.body", "\"Only `main`.\"")?
+}
+
+priv fn stopped_and_killed() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    for name in [INT, TERM, HUP] {
+        let c = w.start(["review"])?
+        defer lab.Proc.close(move c)
+        waits(mut c)?
+        lab.signal(c.pid(), name)
+        lab.has(ends(mut c, 3, 5000)?, "stopped waiting", "what it says after signal $name")?
+    }
+    let c = w.start(["review"])?
+    defer lab.Proc.close(move c)
+    waits(mut c)?
+    lab.same(lab.num(running(w)?, "reviews.0.waiting")?, 1, "how many wait")?
+    c.kill()
+    lab.until<lab.Error>("nobody waits", 10_000) { => lab.num(running(w)?, "reviews.0.waiting")? == 0 }?
+}
+
+priv fn unread_answer() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    p.comment("Still here")?
+    let _ = p.answer("comment")?
+    // The first has nobody at the other end of its standard output.
+    let cmd = w.cmd([])
+    cmd.argv = ["sh", "-c", "\"$$0\" review 2>/dev/null | true; exec \"$$0\" review 2>/dev/null", w.raven.clone()]
+    lab.has(lab.ok(cmd)?, "Still here", "what the second one says")?
+}
+
+priv fn pull_request() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let _ = w.git(["remote", "add", "origin", "https://github.com/o/r.git"])?
+    let _ = w.git(["update-ref", "refs/remotes/origin/dev", "HEAD"])?
+    let _ = w.git(["switch", "-qc", "widgets"])?
+    w.write("c.txt", "more\n")?
+    let _ = w.git(["add", "."])?
+    let _ = w.git(["commit", "-qm", "more"])?
+    let asked = "${w.dir}/asked"
+    let pull = r#"[{"number":12,"title":"Add widgets","body":"","url":"https://github.com/o/r/pull/12","author":{"login":"a"},"state":"OPEN","baseRefName":"dev"}]"#
+    w.program("gh", "echo asked >> \"$asked\"; echo '$pull'")?
+    lab.lacks(leaves(w, 0, ["review", "--no-wait", "--no-pr"])?.err, "widgets", "what it says without the pull request")?
+    lab.check(!lab.exists(asked), "gh was asked in spite of --no-pr")?
+    let _ = leaves(w, 0, ["background", "stop"])?
+    let c = w.start(["review"])?
+    defer lab.Proc.close(move c)
+    let p = Page.open(link_of(mut c)?)?
+    defer Page.close(move p)
+    lab.has(c.err(), "review of \"Add widgets (#12)\" (2 files, ", "what it says")?
+    lab.like(p.change, r#"{"base":{"rev":"origin/dev"},"base_why":"the base of pull request #12"}"#, "the change")?
+    let named = leaves(w, 0, ["review", "--no-wait", "--base", "HEAD", "--title", "Mine"])?
+    lab.has(named.err, "review of \"Mine\" (", "what it says with a title")?
+    lab.has(named.err, "against HEAD)", "what it says with a base")?
+    // The reviewer looks at it against another base, and the command that waits has the answer all the same.
+    let _ = p.ok("{\"type\":\"set_base\",\"base\":\"HEAD\"}")?
+    p.reread()?
+    let _ = p.answer("approve")?
+    let _ = ends(mut c, 0, 20_000)?
+}
+
+priv fn summary_and_rules() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    w.write("gen/a.txt", "generated\n")?
+    lab.has(leaves(w, 0, ["summary"])?.out, "gen/a.txt", "the summary")?
+    let _ = leaves(w, 1, ["rules", "add", "gen/**", "maybe"])?
+    let _ = leaves(w, 0, ["rules", "add", "gen/**", "skip"])?
+    let left = leaves(w, 0, ["summary"])?.out
+    let at = left.find("Left out") catch { NotFound => fail lab.trouble("nothing is left out:\n$left") }
+    lab.has(left[at..].clone(), "gen/a.txt", "what is left out")?
+    // `FILE:LINE  PATTERN  …`
+    let rule = ""
+    for l in leaves(w, 0, ["rules"])?.out.lines() { if l.contains("  gen/**  ") { rule = l.split("  ")[0].clone() } }
+    let parts = rule.split(":")
+    lab.check(parts.len() == 2, "no line of the rule in \"$rule\"")?
+    let _ = leaves(w, 1, ["rules", "remove", "999"])?
+    let _ = leaves(w, 0, ["rules", "remove", parts[1].clone()])?
+    lab.lacks(leaves(w, 0, ["summary"])?.out, "Left out", "the summary without the rule")?
+    // Nothing of it is in the checkout.
+    lab.same(w.git(["status", "--short", ".gitattributes"])?, "", "what Git says of .gitattributes")?
+}

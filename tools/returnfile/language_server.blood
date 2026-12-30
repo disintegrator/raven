@@ -1,0 +1,48 @@
+/// The least of a language server: for the checkout of these tests it knows where `A` is, and who calls it.
+/// Any test program can be told to be it, so nothing has to be installed.
+namespace returnfile
+
+/// This program, to be run again.
+priv fn own_program() -> str needs { std.sys.Process } fails { lab.Error } {
+    std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail lab.trouble("this program can't find its own file") }
+}
+
+priv fn serve_language() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    let root = ""
+    while true {
+        if std.sys.Stdio.read_in(mut buf)? == 0 { return 0 }
+        while next_message(mut buf) is .Some(m) {
+            let method = lab.text(m, "method") catch { lab.Error { .. } => continue }
+            if method == "exit" { return 0 }
+            if method == "initialize" { root = lab.text(m, "params.rootUri") catch { lab.Error { .. } => return 1 } }
+            let id = lab.at(m, "id") catch { lab.Error { .. } => continue }
+            let result = match method {
+                "initialize" => "{\"capabilities\":{},\"serverInfo\":{\"name\":\"fixture\",\"version\":\"1\"}}",
+                "textDocument/definition" => "[${spot(root, "a.go", 2, 5)}]",
+                "textDocument/references" => "[${spot(root, "b.go", 3, 1)}]",
+                "textDocument/implementation" => "[]",
+                _ => "null",
+            }
+            let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+            std.sys.Stdio.write_out("Content-Length: ${body.len()}\r\n\r\n$body")?
+        }
+    }
+    0
+}
+
+priv fn spot(root: str, path: str, line: u64, at: u64) -> str {
+    "{\"uri\":${lab.quote("$root/$path")},\"range\":{\"start\":{\"line\":$line,\"character\":$at},\"end\":{\"line\":$line,\"character\":${at + 1}}}}"
+}
+
+/// Takes one whole message off the front, if there is one.
+priv fn next_message(mut buf: std.bytes.Bytes) -> Option<str> {
+    let text = std.text.from_utf8_lossy(buf)
+    let head = text.find("\r\n\r\n") ?? return .None
+    let size = std.num.parse_u64(std.text.ascii_lower_str(text[..head].clone()).replace("content-length:", "").trim()) ?? return .None
+    let from = head + 4
+    if buf.len() < from + size { return .None }
+    let message = std.text.from_utf8_lossy(buf.view_of()[from..from + size])
+    buf.consume(from + size)
+    .Some(message)
+}

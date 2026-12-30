@@ -1,0 +1,205 @@
+namespace chrome
+
+// The mouse and the keyboard, as the page gets them from a person: through Chrome, never through the document.
+
+pub struct Click {
+    pub count: u64 = 1
+    /// Keys held meanwhile, as `Control+Shift`. `ControlOrMeta` is the one of the system.
+    pub mods: str = ""
+    /// Where, from the element's own corner. Its middle otherwise.
+    pub at: Option<(f64, f64)> = .None
+    /// Presses there also when the element is disabled, moving or under another.
+    pub force: bool = false
+}
+
+/// Presses the one element, once a person could: visible, still, enabled and not under something else.
+pub fn Browser.click(mut b: Browser, l: Locator) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.click_with(l, Click {})? }
+
+pub fn Browser.click_with(mut b: Browser, l: Locator, how: Click) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let spot = if how.at is .Some(s) { "[${s.0},${s.1}]" } else { "null" }
+    let until = after(wait_of(b, l))
+    loop {
+        let why = match try run(mut b, l.frame, "R.aim([${l.steps}], $spot, ${how.force})") {
+            .Ok(said) => {
+                let not = field(said, "not")
+                if not.is_empty() {
+                    let (x, y) = offset(mut b, l.frame)?
+                    b.mouse_with(l.frame.page, float(field(said, "x"))? + x, float(field(said, "y"))? + y, how)?
+                    return
+                }
+                not
+            },
+            .Err(e) => { if e.message.contains("strict: ") { fail trouble("$l: ${e.message}") }
+                e.message },
+        }
+        if std.sys.Clock.now() >= until { fail trouble("$l could not be pressed: $why") }
+        rest(mut b, until)?
+    }
+}
+
+priv fn float(text: str) -> f64 fails { lab.Error } { std.num.parse_f64(text) catch { std.Malformed { .. } => fail trouble("No number, but $text") } }
+
+/// Presses the middle of the one element's box, whatever is there: for a button that is drawn, and whose
+/// element only says where.
+pub fn Browser.press_at(mut b: Browser, l: Locator) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let r = b.box(l)?
+    b.mouse(l.frame.page, r.x + r.width / 2.0, r.y + r.height / 2.0)?
+}
+
+pub fn Browser.mouse(mut b: Browser, p: Page, x: f64, y: f64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.mouse_with(p, x, y, Click {})? }
+
+/// Moves there and presses. `how.at` and `how.force` are for elements only.
+pub fn Browser.mouse_with(mut b: Browser, p: Page, x: f64, y: f64, how: Click) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let held = b.hold(p, how.mods)?
+    b.move_to(p, x, y, held)?
+    for n in 1..=how.count {
+        send_input(mut b, p, "Input.dispatchMouseEvent", "{\"type\":\"mousePressed\",\"x\":$x,\"y\":$y,\"button\":\"left\",\"buttons\":1,\"clickCount\":$n,\"modifiers\":$held}")?
+        send_input(mut b, p, "Input.dispatchMouseEvent", "{\"type\":\"mouseReleased\",\"x\":$x,\"y\":$y,\"button\":\"left\",\"buttons\":0,\"clickCount\":$n,\"modifiers\":$held}")?
+    }
+    b.release(p, how.mods)?
+}
+
+/// Moves the mouse and presses nothing.
+pub fn Browser.hover(mut b: Browser, p: Page, x: f64, y: f64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.move_to(p, x, y, 0)? }
+
+priv fn Browser.move_to(mut b: Browser, p: Page, x: f64, y: f64, held: u64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    send_input(mut b, p, "Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$x,\"y\":$y,\"button\":\"none\",\"buttons\":0,\"modifiers\":$held}")?
+}
+
+/// Moves there, holds the button down, goes to the other place in steps, and lets go.
+pub fn Browser.drag(mut b: Browser, p: Page, from: (f64, f64), to: (f64, f64)) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    b.move_to(p, from.0, from.1, 0)?
+    send_input(mut b, p, "Input.dispatchMouseEvent", "{\"type\":\"mousePressed\",\"x\":${from.0},\"y\":${from.1},\"button\":\"left\",\"buttons\":1,\"clickCount\":1}")?
+    for i in 1..=8 {
+        let part = i.to_f64() / 8.0
+        send_input(mut b, p, "Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":${from.0 + (to.0 - from.0) * part},\"y\":${from.1 + (to.1 - from.1) * part},\"button\":\"left\",\"buttons\":1}")?
+    }
+    send_input(mut b, p, "Input.dispatchMouseEvent", "{\"type\":\"mouseReleased\",\"x\":${to.0},\"y\":${to.1},\"button\":\"left\",\"buttons\":0,\"clickCount\":1}")?
+}
+
+pub fn Browser.wheel(mut b: Browser, p: Page, x: f64, y: f64, dx: f64, dy: f64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    send_input(mut b, p, "Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":$x,\"y\":$y,\"deltaX\":$dx,\"deltaY\":$dy}")?
+}
+
+/// A key as a keyboard has it: what it is called, which one it is, its number, and what it writes.
+priv struct Key { key: str, code: str, number: u64, text: str }
+
+priv const NAMED: [(str, u64); 27] = [
+    ("Enter", 13), ("Escape", 27), ("Tab", 9), ("Backspace", 8), ("Delete", 46), ("ArrowLeft", 37), ("ArrowUp", 38), ("ArrowRight", 39), ("ArrowDown", 40),
+    ("Home", 36), ("End", 35), ("PageUp", 33), ("PageDown", 34), ("Insert", 45), ("F1", 112), ("F2", 113), ("F3", 114), ("F4", 115), ("F5", 116), ("F6", 117),
+    ("F7", 118), ("F8", 119), ("F9", 120), ("F10", 121), ("F11", 122), ("F12", 123), ("ContextMenu", 93),
+]
+priv const HELD: [(str, u64, u64); 4] = [("Alt", 1, 18), ("Control", 2, 17), ("Meta", 4, 91), ("Shift", 8, 16)]
+/// The other signs of a US keyboard: without Shift, with it, the key and its number.
+priv const SIGNS: [(str, str, str, u64); 21] = [
+    ("`", "~", "Backquote", 192), ("-", "_", "Minus", 189), ("=", "+", "Equal", 187), ("[", "{", "BracketLeft", 219), ("]", "}", "BracketRight", 221), ("\\", "|", "Backslash", 220),
+    (";", ":", "Semicolon", 186), ("'", "\"", "Quote", 222), (",", "<", "Comma", 188), (".", ">", "Period", 190), ("/", "?", "Slash", 191),
+    ("1", "!", "Digit1", 49), ("2", "@", "Digit2", 50), ("3", "#", "Digit3", 51), ("4", "$$", "Digit4", 52), ("5", "%", "Digit5", 53), ("6", "^", "Digit6", 54),
+    ("7", "&", "Digit7", 55), ("8", "*", "Digit8", 56), ("9", "(", "Digit9", 57), ("0", ")", "Digit0", 48),
+]
+
+/// The key called `name`, or that writes it. None for a sign no US keyboard has.
+priv fn key_of(name: str, shift: bool) -> Option<Key> {
+    if name == "Enter" || name == "\n" { return .Some(Key { key: "Enter", code: "Enter", number: 13, text: "\r" }) }
+    if name == "Space" || name == " " { return .Some(Key { key: " ", code: "Space", number: 32, text: " " }) }
+    for k in NAMED { if k.0 == name { return .Some(Key { key: name.clone(), code: name.clone(), number: k.1, text: "" }) } }
+    if name.len() != 1 { return .None }
+    let c = name.byte(0)
+    let lower = c >= 'a' && c <= 'z'
+    if lower || (c >= 'A' && c <= 'Z') {
+        let upper = std.text.ascii_upper_str(name)
+        let key = if shift { upper.clone() } else { name.clone() }
+        return .Some(Key { key: key.clone(), code: "Key$upper", number: upper.byte(0).to_u64(), text: key })
+    }
+    for s in SIGNS {
+        if s.0 == name || s.1 == name {
+            let key = if shift { s.1.clone() } else { name.clone() }
+            return .Some(Key { key: key.clone(), code: s.2.clone(), number: s.3, text: key })
+        }
+    }
+    .None
+}
+
+/// The keys to hold in `Control+Shift`, by name.
+priv fn held_keys(mods: str) -> Vec<(str, u64, u64)> fails { lab.Error } {
+    let out: Vec<(str, u64, u64)> = []
+    if mods.is_empty() { return out }
+    for m in mods.split("+") {
+        let name = if m == "ControlOrMeta" { if std.os.target() is .MacOs { "Meta" } else { "Control" } } else { m.clone() }
+        let known = false
+        for h in HELD { if h.0 == name { out.push((h.0.clone(), h.1, h.2)); known = true } }
+        if !known { fail trouble("$m is no key to hold") }
+    }
+    out
+}
+
+/// Presses the keys of `mods` and answers what Chrome calls all of them together.
+priv fn Browser.hold(mut b: Browser, p: Page, mods: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let held: u64 = 0
+    for h in held_keys(mods)? {
+        held += h.1
+        send_input(mut b, p, "Input.dispatchKeyEvent", "{\"type\":\"rawKeyDown\",\"key\":${js(h.0)},\"code\":\"${h.0}Left\",\"windowsVirtualKeyCode\":${h.2},\"location\":1,\"modifiers\":$held}")?
+    }
+    held
+}
+
+priv fn Browser.release(mut b: Browser, p: Page, mods: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let keys = held_keys(mods)?
+    let held: u64 = 0
+    for h in keys { held += h.1 }
+    for h in keys {
+        held -= h.1
+        send_input(mut b, p, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",\"key\":${js(h.0)},\"code\":\"${h.0}Left\",\"windowsVirtualKeyCode\":${h.2},\"location\":1,\"modifiers\":$held}")?
+    }
+}
+
+/// Presses a key and lets it go: `c`, `?`, `Escape`, `Control+Enter`.
+pub fn Browser.key(mut b: Browser, p: Page, keys: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let mods = ""
+    let name = keys.clone()
+    // The last `+` that has something after it: `Control++` is the plus with Control.
+    for i in 1..keys.len() { if keys.byte(i) == '+' && i + 1 < keys.len() { mods = keys[..i].clone(); name = keys[i + 1..].clone() } }
+    let held = b.hold(p, mods)?
+    let .Some(k) = key_of(name, held >= 8) else { fail trouble("$name is no key") }
+    b.stroke(p, k, held)?
+    b.release(p, mods)?
+}
+
+priv fn Browser.stroke(mut b: Browser, p: Page, k: Key, held: u64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    // With Control, Alt or Meta held a key writes nothing.
+    let text = if held % 8 == 0 { k.text.clone() } else { "" }
+    let what = "\"key\":${js(k.key)},\"code\":${js(k.code)},\"windowsVirtualKeyCode\":${k.number},\"modifiers\":$held"
+    send_input(mut b, p, "Input.dispatchKeyEvent", "{\"type\":\"${if text.is_empty() { "rawKeyDown" } else { "keyDown" }}\",$what,\"text\":${js(text)},\"unmodifiedText\":${js(text)}}")?
+    send_input(mut b, p, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",$what}")?
+}
+
+/// Types into whatever has the focus, key by key. What no key writes is put in as an input method would.
+pub fn Browser.type(mut b: Browser, p: Page, text: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let i: u64 = 0
+    while i < text.len() {
+        let end = i + 1
+        while !text.is_char_boundary(end) { end += 1 }
+        let c = text[i..end].clone()
+        if key_of(c, false) is .Some(k) { b.stroke(p, k, 0)? } else { send_input(mut b, p, "Input.insertText", "{\"text\":${js(c)}}")? }
+        i = end
+    }
+}
+
+pub fn Browser.focus(mut b: Browser, l: Locator) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { let _ = of_one(mut b, l, "(e.focus(), 1)")? }
+
+/// Puts `text` in a field in place of what is there.
+pub fn Browser.fill(mut b: Browser, l: Locator, text: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    b.wait(l)?
+    if b.disabled(l)? { fail trouble("$l is disabled") }
+    let _ = of_one(mut b, l, "(e.focus(), e.select ? e.select() : getSelection().selectAllChildren(e), 1)")?
+    if text.is_empty() { b.key(l.frame.page, "Delete")? } else { send_input(mut b, l.frame.page, "Input.insertText", "{\"text\":${js(text)}}")? }
+}
+
+test "a key is what a US keyboard has for it" {
+    let q = key_of("?", false)
+    assert q is .Some(k) && k.code == "Slash" && k.number == 191 && k.text == "?"
+    assert key_of("a", true) is .Some(k) && k.key == "A" && k.code == "KeyA"
+    assert key_of("4", true) is .Some(k) && k.key == "$$"
+    assert key_of("漢", false) is .None && key_of("Nope", false) is .None
+    assert held_keys("Control+Shift")?.len() == 2
+}

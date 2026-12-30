@@ -1,0 +1,367 @@
+namespace agenttest
+
+/// `raven host` as Pi Roam's worker speaks to it: protocol 1.
+pub linear struct PiHost { talk: Talk }
+
+pub fn PiHost.start(cmd: lab.Cmd) -> PiHost needs { std.sys.Process, std.sys.Clock } fails { lab.Error } { PiHost { talk: Talk.start(cmd)? } }
+
+pub fn PiHost.close(move h: PiHost) needs { std.sys.Process } {
+    let PiHost { talk } = move h
+    talk.close()
+}
+
+/// Asks without waiting, and gives the id of the answer.
+priv fn PiHost.begin(mut h: PiHost, method: str, input: str) -> u64 needs { std.sys.Clock } fails { lab.Error } {
+    let id = h.talk.id()
+    h.talk.send("{\"id\":$id,\"method\":${lab.quote(method)},\"input\":$input}\n")?
+    id
+}
+
+/// The result under `id`. A refusal is a failure with its words.
+priv fn PiHost.result(mut h: PiHost, id: u64, what: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    settled(h.talk.heard(id, what)?)?
+}
+
+priv fn settled(line: str) -> str fails { lab.Error } {
+    // One of the two, and nothing besides.
+    lab.same(lab.count(line, "")?, 2, "the members of an answer")?
+    if lab.present(line, "error")? { fail lab.trouble(lab.text(line, "error")?) }
+    lab.at(line, "result")?
+}
+
+priv fn PiHost.ask(mut h: PiHost, method: str, input: str = "{}") -> str needs { std.sys.Clock } fails { lab.Error } {
+    let id = h.begin(method, input)?
+    h.result(id, method)?
+}
+
+/// A command of the page's, as its script carries it, and what the host answers.
+priv fn PiHost.command(mut h: PiHost, command: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let got = h.ask("rpc", "{\"method\":\"raven.command\",\"input\":{\"page\":\"page-1\",\"request\":{\"id\":7,\"command\":$command}}}")?
+    lab.same(lab.count(got, "messages")?, 1, "the messages of an answer")?
+    // Under the page's own number, whatever the host calls it.
+    lab.same(lab.num(got, "messages.0.id")?, 7, "whose answer it is")?
+    if lab.text(got, "messages.0.type")? != "answer" { fail lab.trouble("${lab.text(got, "messages.0.code")?}: ${lab.text(got, "messages.0.message")?}") }
+    lab.at(got, "messages.0.answer")?
+}
+
+/// Opens the change as a page does.
+priv fn PiHost.open(mut h: PiHost, page: str = "page-1") -> str needs { std.sys.Clock } fails { lab.Error } {
+    let got = h.ask("open", "{\"scope\":\"all\",\"page\":${lab.quote(page)}}")?
+    lab.at(got, "messages.0.answer")?
+}
+
+/// Asks what happened since. The host holds the answer until something did.
+priv fn PiHost.events(mut h: PiHost, page: str = "page-1") -> u64 needs { std.sys.Clock } fails { lab.Error } {
+    h.begin("rpc", "{\"method\":\"raven.events\",\"input\":{\"page\":${lab.quote(page)}}}")?
+}
+
+/// The first event of a kind, from the question held under `id` or those after it.
+priv fn PiHost.next(mut h: PiHost, id: u64, kind: str, page: str = "page-1") -> str needs { std.sys.Clock } fails { lab.Error } {
+    let held = id
+    let until = lab.now_ms() + ANSWER_MS
+    while lab.now_ms() < until {
+        for m in lab.items(h.result(held, "what happened")?, "messages")? {
+            // An event has no id, so that none passes for an answer.
+            lab.check(!lab.present(m, "id")?, "an event has an id: $m")?
+            if lab.text(m, "event.type")? == kind { return lab.at(m, "event")? }
+        }
+        held = h.events(page)?
+    }
+    fail lab.trouble("no event $kind came")
+}
+
+priv fn snapshot_of(opened: str) -> str fails { lab.Error } { lab.text(opened, "change.snapshot_id")? }
+
+priv fn say(change: str, on: str, body: str) -> str {
+    lab.object([("type", "\"save_comment\""), ("snapshot_id", lab.quote(change)), ("anchor", on.clone()), ("body", lab.quote(body))])
+}
+
+pub fn pi_cases() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let s = lab.Suite.new("Pi host")
+    s.case("hello, then one answer for each request and nothing unasked", try pi_hello())
+    s.case("what is no request is refused under its id, or passed over", try pi_lines())
+    s.case("an answer is staged, sent by the program, and marked once it says so", try pi_staging())
+    s.case("the page hears of what others do when it asks, one question at a time", try pi_events())
+    s.case("an agent explains, folds, orders and replies, and sees no draft", try pi_agent())
+    s.case("what needs the person's yes is no ordinary command of the page", try pi_guards())
+    s.case("a checkout that is none, and one that became one", try pi_no_checkout())
+    s.case("a language server answers late, stays in the program's group, and ends with it", try pi_language_server())
+    s.case("the direct lines work, whoever speaks first", try pi_direct())
+    s.finish()
+}
+
+priv fn pi_hello() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    // Whatever the settings say of language servers: a word about them before hello ends the protocol.
+    let cmd = w.cmd(["host"])
+    lab.env_set(mut cmd.env, "RAVEN_LSP", "off")
+    let h = PiHost.start(cmd)?
+    defer PiHost.close(move h)
+    h.talk.listen(1500)?
+    h.talk.quiet("before hello")?
+    lab.equal(h.ask("hello")?, "{\"version\":1}", "hello")?
+    // The page that a build has in it.
+    let html = lab.text(h.ask("frame")?, "html")?
+    lab.check(html.starts_with("<!doctype html>"), "the page is no HTML: ${html[..html.floor_char_boundary(std.num.min(html.len(), 80))]}")?
+    lab.lacks(html, w.repo, "the page")?
+
+    let opened = h.ask("open", "{\"scope\":\"all\"}")?
+    lab.like(opened, "{\"title\":\"feature\",\"baseRef\":\"main\",\"worktree\":true,\"total\":{\"files\":1}}", "what is under review")?
+    lab.same(lab.text(opened, "id")?, lab.text(opened, "key")?, "the change's two names")?
+    // Only the page is given the review itself.
+    lab.check(!lab.present(opened, "messages")?, "an open that no page asked for has messages")?
+
+    // The checkout moves on: the program is told nothing until it asks.
+    w.write("greet.go", "package a\n")?
+    h.talk.listen(3000)?
+    h.talk.quiet("after an edit")?
+    lab.check(lab.text(h.ask("open")?, "key")? != lab.text(opened, "key")?, "another change has the same key")?
+    lab.same(h.talk.end()?, 0, "the exit code")?
+    lab.same(h.talk.err(), "", "standard error")?
+}
+
+/// Writes a line under an id of the caller's, and gives why it was refused.
+priv fn PiHost.wrong(mut h: PiHost, id: u64, line: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    h.talk.expect(id)
+    h.talk.send("$line\n")?
+    lab.text(h.talk.heard(id, line[..line.floor_char_boundary(std.num.min(line.len(), 80))])?, "error")?
+}
+
+priv fn pi_lines() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let h = PiHost.start(w.cmd(["host"]))?
+    defer PiHost.close(move h)
+    let _ = h.ask("hello")?
+    lab.has(h.wrong(1001, "{\"id\":1001,\"method\":\"nope\"}")?, "no method", "an unknown method")?
+    lab.has(h.wrong(1002, "{\"id\":1002,\"method\":\"open\",\"input\":[]}")?, "object", "an input that is a list")?
+    lab.has(h.wrong(1003, "{\"id\": 1003, \"method\": oh}")?, "JSON", "a line that is not JSON")?
+    lab.has(h.wrong(1004, "{\"id\":1004,\"method\":\"inquiry\",\"input\":{\"title\":7}}")?, "\"title\" should be", "a title that is a number")?
+    h.talk.send("nonsense\n\n{\"method\":\"hello\"}\n{\"id\":-1,\"method\":\"hello\"}\n{\"id\":1.5,\"method\":\"hello\"}\n")?
+    let pad = Vec.filled<u8>(1_048_576, 'x').view_of()
+    lab.has(h.wrong(1005, "{\"id\":1005,\"method\":\"hello\",\"input\":{\"pad\":\"${std.text.from_utf8_lossy(pad)}\"}}")?, "too large", "a line over 1 MiB")?
+    lab.equal(h.ask("hello")?, "{\"version\":1}", "hello after all that")?
+
+    // A character in two pieces, and two requests in one.
+    let line = std.bytes.of_str("{\"id\":1006,\"method\":\"diagram\",\"input\":{\"source\":\"flowchart LR\\n a[é] --> b\"}}\n{\"id\":1007,\"method\":\"hello\"}\n")
+    let cut = std.bytes.find_byte(line, 0, line.len(), 0xc3) + 1
+    h.talk.expect(1006)
+    h.talk.expect(1007)
+    h.talk.send_bytes(line.view_of()[..cut])?
+    h.talk.listen(50)?
+    h.talk.send_bytes(line.view_of()[cut..])?
+    lab.like(settled(h.talk.heard(1006, "a diagram in two pieces")?)?, "{\"drawn\":true}", "the diagram")?
+    lab.equal(settled(h.talk.heard(1007, "the request behind it")?)?, "{\"version\":1}", "the request behind it")?
+    h.talk.quiet("about lines that name no request")?
+}
+
+priv fn stage(decision: str, change: str) -> str { "{\"decision\":\"$decision\",\"changeSetId\":${lab.quote(change)}}" }
+
+priv fn pi_staging() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let h = PiHost.start(w.cmd(["host"]))?
+    defer PiHost.close(move h)
+    let opened = h.open()?
+    let change = snapshot_of(opened)?
+    let why = refused(try h.ask("prepare", stage("commented", change)), "", "sending nothing")?
+    lab.same(why, "There are no comments to send.", "why nothing is sent")?
+    let _ = h.command(say(change, anchor(opened, "Hi", 6)?, "Why a variable?"))?
+    let _ = refused(try h.ask("prepare", stage("approved", change)), "not sent", "approving over a draft")?
+
+    let first = h.ask("prepare", stage("commented", change))?
+    lab.has(lab.text(first, "text")?, "Why a variable?", "the text")?
+    lab.has(lab.text(first, "text")?, "greet.go, line 6", "the text")?
+    lab.equal(h.ask("prepare", stage("commented", change))?, first, "the same answer staged again")?
+    // Thought better of: nothing changed.
+    lab.check(!lab.flag(h.open()?, "review.comments.0.sent")?, "a comment counts as sent when it was only staged")?
+
+    // The program ended between sending and marking. Another stages the same, and marks it.
+    lab.same(h.talk.end()?, 0, "the exit code")?
+    let again = PiHost.start(w.cmd(["host"]))?
+    defer PiHost.close(move again)
+    lab.equal(again.ask("prepare", stage("commented", change))?, first, "the same answer after a restart")?
+    let ack = lab.object([("ticket", lab.at(first, "ticket")?)])
+    let receipt = again.ask("ack", ack)?
+    lab.like(receipt, "{\"delivered\":true,\"closed\":false,\"review\":{\"comments\":[{\"sent\":true}]}}", "the receipt")?
+    lab.check(lab.flag(again.ask("ack", ack)?, "review.comments.0.sent")?, "acknowledged twice, it is not sent")?
+    let _ = refused(try again.ask("ack", "{\"ticket\":\"made up\"}"), "no such ticket", "a ticket that is none")?
+
+    lab.has(lab.text(again.ask("prepare", stage("approved", change))?, "text")?, "approve", "the approval")?
+    w.write("greet.go", "package a\n")?
+    let _ = refused(try again.ask("prepare", stage("approved", change)), "changed since", "approving what is no longer there")?
+}
+
+priv fn pi_events() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let h = PiHost.start(w.cmd(["host"]))?
+    defer PiHost.close(move h)
+    let opened = h.open()?
+    let change = snapshot_of(opened)?
+    // Of its language servers it may hear first, whatever this machine has installed: that is taken in.
+    h.talk.listen(1200)?
+    let settling = h.events()?
+    h.talk.listen(300)?
+    let held = h.events()?
+    if h.talk.answered(settling)? is .None { fail lab.trouble("a second question left the first one waiting") }
+    let second = h.events()?
+    // Asking again ends the question before it.
+    lab.equal(h.result(held, "the question before")?, "{\"messages\":[]}", "the question before")?
+    let written = h.ask("inquiry", "{\"title\":\"How does Hi greet?\",\"summary\":\"It adds a name.\",\"numbered\":true,\"stops\":[{\"path\":\"greet.go\",\"line\":5,\"endLine\":6,\"body\":\"The name.\"},{\"path\":\"other.go\",\"body\":\"Who calls it.\"}]}")?
+    lab.like(h.next(second, "review_changed")?, "{\"type\":\"review_changed\",\"review\":{\"inquiries\":[{\"id\":${lab.at(written, "id")?},\"title\":\"How does Hi greet?\",\"author\":{\"by\":\"agent\"}}]}}", "what the page hears")?
+
+    // Another page of the same review hears what the first one does.
+    let _ = h.open("page-2")?
+    let other = h.events("page-2")?
+    let _ = h.command(say(change, anchor(opened, "Hi", 6)?, "Hm"))?
+    lab.same(lab.count(h.next(other, "review_changed", "page-2")?, "review.comments")?, 1, "the comments the other page hears of")?
+
+    // The checkout moved on: said once somebody watches.
+    let stale = h.events()?
+    w.write("greet.go", "package a\n")?
+    lab.same(lab.text(h.next(stale, "change_stale")?, "snapshot_id")?, change, "the change that is stale")?
+    // Held when the input ends: answered all the same.
+    let last = h.events()?
+    h.talk.listen(50)?
+    lab.check(h.talk.answered(last)? is .None, "the last question was not held")?
+    h.talk.finish()
+    lab.equal(h.result(last, "the last question")?, "{\"messages\":[]}", "the last question")?
+    lab.same(h.talk.end()?, 0, "the exit code")?
+}
+
+priv fn pi_agent() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let h = PiHost.start(w.cmd(["host"]))?
+    defer PiHost.close(move h)
+    let opened = h.open()?
+    let change = snapshot_of(opened)?
+    let about = h.ask("describe")?
+    lab.like(about, "{\"base\":\"main\",\"head\":\"the working tree\",\"inquiries\":[],\"focus\":{\"folds\":0,\"view\":\"focus\",\"by\":\"settings\"}}", "what the review holds")?
+    lab.equal(lab.at(about, "files")?, "[{\"path\":\"greet.go\",\"status\":\"modified\",\"additions\":6,\"deletions\":1,\"units\":[{\"name\":\"Hi\",\"kind\":\"declaration\",\"lines\":[3,7]},{\"name\":\"More\",\"kind\":\"declaration\",\"lines\":[12,15]}],\"added\":[[5,6],[12,15]],\"removed\":[[5,5]]}]", "its files")?
+
+    let stop = "{\"path\":\"greet.go\",\"line\":6,\"body\":\"Here.\"}"
+    let one = h.ask("inquiry", "{\"title\":\"One\",\"summary\":\"First.\",\"stops\":[$stop]}")?
+    let two = h.ask("inquiry", "{\"title\":\"Two\",\"summary\":\"Second.\",\"stops\":[$stop]}")?
+    lab.same(lab.count(one, "stops")?, 1, "the stops")?
+    let (a, b) = (lab.at(one, "id")?, lab.at(two, "id")?)
+    let _ = refused(try h.ask("inquiry", "{\"title\":\"Bad\",\"summary\":\"x\",\"stops\":[$stop,{\"path\":\"gone.go\",\"line\":1,\"body\":\"x\"}]}"), "gone.go", "a stop in no file")?
+    let _ = refused(try h.ask("inquiry", "{\"title\":\"Bad\",\"summary\":\"x\",\"stops\":[{\"path\":\"../secret\",\"body\":\"x\"}]}"), "", "a stop outside the checkout")?
+    lab.equal(h.ask("order", "{\"ids\":[$b]}")?, "[{\"id\":$b,\"title\":\"Two\"},{\"id\":$a,\"title\":\"One\"}]", "the order")?
+    let _ = refused(try h.ask("remove", "{\"ids\":[$a,\"nope\"]}"), "nope", "removing one that is not there")?
+    lab.equal(h.ask("remove", "{\"ids\":[$a]}")?, "[{\"id\":$b,\"title\":\"Two\"}]", "what is left")?
+
+    lab.like(h.ask("focus", "{\"folds\":[{\"path\":\"greet.go\",\"side\":\"new\",\"line\":13,\"endLine\":15,\"why\":\"a stub\"}]}")?, "[{\"path\":\"greet.go\",\"side\":\"new\",\"line\":13,\"endLine\":15}]", "the folds")?
+    let _ = refused(try h.ask("focus", "{\"folds\":[{\"path\":\"greet.go\",\"side\":\"new\",\"line\":1,\"why\":\"not changed\"}]}"), "greet.go", "folding a line that did not change")?
+    lab.equal(h.ask("view", "{\"shown\":\"diff\"}")?, "{\"shown\":\"diff\"}", "the view")?
+
+    let _ = h.command(lab.object([("type", "\"ask\""), ("snapshot_id", lab.quote(change)), ("on", "{\"type\":\"note\",\"on\":{\"inquiry\":$b,\"note\":${lab.at(two, "stops.0.id")?}}}"), ("body", "\"Who calls this?\"")]))?
+    let _ = h.command(say(change, anchor(opened, "Hi", 6)?, "A SECRET DRAFT"))?
+    lab.lacks(h.ask("describe")?, "SECRET", "what an agent is told")?
+    lab.lacks(h.ask("open")?, "SECRET", "what an agent opens")?
+    let id = lab.text(h.open()?, "review.questions.0.id")?
+    // Not asked yet: there is nothing to reply to, and nothing to learn from trying.
+    let _ = refused(try h.ask("reply", "{\"replies\":[{\"id\":${lab.quote(id)},\"body\":\"Only main.\"}]}"), "", "replying to a draft")?
+    let staged = h.ask("prepare", stage("asked", change))?
+    let text = lab.text(staged, "text")?
+    lab.has(text, "Who calls this?", "the question")?
+    lab.has(text, id, "the question")?
+    lab.lacks(text, "SECRET", "the question")?
+    let _ = h.ask("ack", lab.object([("ticket", lab.at(staged, "ticket")?)]))?
+    lab.equal(h.ask("reply", "{\"replies\":[{\"id\":${lab.quote(id)},\"body\":\"Only **main**.\"}]}")?, "{\"replied\":1}", "the reply")?
+    lab.like(h.open()?, "{\"review\":{\"questions\":[{\"reply\":{\"body\":\"Only **main**.\",\"author\":{\"by\":\"agent\"}}}]}}", "the reply in the review")?
+    h.talk.quiet("while an agent worked")?
+}
+
+priv fn pi_guards() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let h = PiHost.start(w.cmd(["host"]))?
+    defer PiHost.close(move h)
+    let change = lab.quote(snapshot_of(h.open()?)?)
+    for command in [
+        "{\"type\":\"allow_tools\",\"allow\":true}", "{\"type\":\"prepare\",\"snapshot_id\":$change,\"decision\":\"approve\"}", "{\"type\":\"ack\",\"ticket\":\"x\"}", "{\"type\":\"send\",\"ticket\":\"x\"}",
+        "{\"type\":\"open\"}", "{\"type\":\"share\",\"snapshot_id\":$change}", "{\"type\":\"take\"}", "{\"type\":\"took\",\"ticket\":\"x\"}", "{\"type\":\"reply\",\"replies\":[]}", "{\"type\":\"show_as\",\"view\":\"diff\"}",
+    ] { let _ = refused(try h.command(command), "Only the program around this page", command)? }
+    let _ = refused(try h.ask("share", "{\"changeSetId\":$change}"), "raven share", "sharing from a pane")?
+    // Trust is asked by a name the program knows, about the change on show, and is answered with the servers.
+    let _ = refused(try h.ask("rpc", "{\"method\":\"lsp.trust\",\"input\":{\"changeSetId\":\"another\",\"allowed\":true}}"), "Open it", "trust for another change")?
+    let got = h.ask("rpc", "{\"method\":\"lsp.trust\",\"input\":{\"changeSetId\":$change,\"allowed\":false}}")?
+    lab.same(lab.text(got, "messages.0.answer.type")?, "servers", "the answer to trust")?
+}
+
+priv fn pi_no_checkout() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let none = "${w.dir}/none"
+    lab.write("$none/keep", "")?
+    let cmd = w.cmd(["host"])
+    cmd.cwd = none.clone()
+    let h = PiHost.start(cmd)?
+    defer PiHost.close(move h)
+    lab.equal(h.ask("hello")?, "{\"version\":1}", "hello where there is no checkout")?
+    let _ = refused(try h.ask("open"), "", "opening what is no checkout")?
+    // Tried again each time: it may have become one.
+    std.sys.Fs.remove("$none/keep") catch { std.sys.IoError { path, .. } => fail lab.trouble("could not remove $path") }
+    let _ = lab.git(none, w.env, "Rae", "rae@example.com", ["init", "-q", "-b", "main"])?
+    lab.same(lab.num(h.ask("open")?, "total.files")?, 0, "the files of an empty checkout")?
+}
+
+/// The processes of a group, each as its id and its command line.
+priv fn group(w: lab.World, leader: u32) -> Vec<(u32, str)> needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let out: Vec<(u32, str)> = []
+    for line in lab.ok(lab.Cmd { argv: ["ps", "-axww", "-o", "pgid=,pid=,args="], cwd: w.dir.clone(), env: w.env.clone() })?.lines() {
+        let words: Vec<str> = []
+        for word in line.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+        if words.len() < 3 || words[0] != "$leader" { continue }
+        let pid = std.num.parse_u64(words[1]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        out.push((pid.to_u32(), std.text.join(words.slice(2, words.len()), " ")))
+    }
+    out
+}
+
+priv fn pi_language_server() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail lab.trouble("this program does not know where it is") }
+    lab.write("${w.dir}/config/raven/config.toml", "[lsp.servers.fake]\nlanguages = [\"fake\"]\nroots = [\"fake.toml\"]\ncommand = [${lab.quote(me)}, \"language-server\"]\n[languages]\nfake = [\".fake\"]\n")?
+    w.write("fake.toml", "")?
+    w.write("a.fake", "uses Name here\ndef Name\n")?
+    let h = PiHost.start(w.cmd(["host"]))?
+    defer PiHost.close(move h)
+    let change = snapshot_of(h.open()?)?
+    let precise = h.command("{\"type\":\"look_up_precisely\",\"snapshot_id\":${lab.quote(change)},\"from\":{\"path\":\"a.fake\",\"side\":\"head\",\"line\":1,\"column\":5},\"name\":\"Name\"}")?
+    lab.like(precise, "{\"type\":\"precise\",\"precise\":{\"type\":\"found\",\"result\":{\"definitions\":[{\"place\":{\"path\":\"a.fake\",\"line\":2}}]}}}", "where Name is defined")?
+    // Whoever started the program ends its group: the server has to be in it, also when the program is killed.
+    let leader = h.talk.pid()
+    let inside = false
+    for (pid, args) in group(w, leader)? { if pid != leader && args.contains("language-server") { inside = true } }
+    lab.check(inside, "the language server is not in the program's process group")?
+    lab.same(h.talk.end()?, 0, "the exit code")?
+    let left = group(w, leader)?
+    if !left.is_empty() { fail lab.trouble("something of the group is left: ${left[0].1}") }
+}
+
+priv fn pi_direct() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let h = Talk.start(w.cmd(["host", "--agent"]))?
+    defer Talk.close(move h)
+    h.send("\n")?
+    h.listen(700)?
+    h.quiet("after a blank line")?
+    h.expect(1)
+    h.send("{\"id\":1,\"command\":{\"type\":\"open\"}}\n")?
+    lab.same(lab.text(h.heard(1, "open")?, "answer.type")?, "opened", "the answer")?
+    // An agent's process has no reviewer's side, by whatever protocol.
+    h.expect(2)
+    h.send("{\"id\":2,\"method\":\"open\"}\n")?
+    lab.same(lab.text(h.heard(2, "a method")?, "type")?, "failed", "the answer to a method")?
+    let only = Talk.start(w.cmd(["host", "--agent"]))?
+    defer Talk.close(move only)
+    only.expect(1)
+    only.send("{\"id\":1,\"method\":\"hello\"}\n")?
+    lab.same(lab.text(only.heard(1, "hello")?, "type")?, "failed", "hello to an agent's process")?
+}

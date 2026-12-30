@@ -1,0 +1,374 @@
+/// `raven share` and `raven import` as commands.
+namespace returnfile
+
+/// A review with one comment of its own, shared.
+priv struct Sent { at: Site, file: str, record: str }
+
+priv fn sent(w: lab.World) -> Sent needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let at = checkout(w)?
+    let _ = host(w, at, [comment_on(A, "a.go", 4, "Why new?")], false)?
+    let file = "${w.dir}/review.html"
+    let record = w.ok(["share", "--repo", at.repo.clone(), "--state", at.state.clone(), "--out", file.clone(), "--json"])?
+    Sent { at, file, record }
+}
+
+/// What Rae's page would put into a copy.
+priv fn by_rae(id: str, body: str) -> str {
+    lab.object([
+        ("id", lab.quote("r0011223344556677.aa.$id")), ("revision", "1"), ("anchor", anchor("page.html#", "page.html", 1, 1, "made up")),
+        ("body", lab.quote(body)), ("sent", "false"), ("outdated", "false"), ("at_ms", "7"), ("author", "\"Rae Reader\""),
+    ])
+}
+
+/// The file with those comments among the others.
+priv fn copy_with(w: lab.World, s: Sent, name: str, comments: Vec<str>) -> str needs { std.sys.Fs } fails { lab.Error } {
+    let data = held(s.file)?
+    let all = lab.items(data, "review.comments")?
+    for c in comments { all.push(c.clone()) }
+    data = lab.set(data, "review.comments", "[${std.text.join(all, ",")}]")?
+    data = lab.set(data, "id", lab.quote(name))?
+    data = lab.set(data, "copied_by", "\"Rae Reader\"")?
+    let to = "${w.dir}/$name"
+    forge(to, data)?
+    to
+}
+
+priv fn take(w: lab.World, at: Site, file: str) -> lab.Ran needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    w.run(["import", file.clone(), "--repo", at.repo.clone(), "--state", at.state.clone(), "--json"])?
+}
+
+priv fn took(w: lab.World, at: Site, file: str) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let r = take(w, at, file)?
+    if r.code != 0 { fail lab.trouble("$file was refused: ${r.err}") }
+    r.out
+}
+
+/// One sentence, and nothing else. Gives it.
+priv fn refused(w: lab.World, at: Site, file: str, what: str) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let r = take(w, at, file)?
+    lab.same(r.code, 1, "$what: the exit code")?
+    lab.same(r.out, "", "$what: its output")?
+    lab.check(r.err.starts_with("raven: ") && r.err.ends_with(".\n") && r.err.len() > 18 && times(r.err, "\n") == 1, "$what: one sentence, not ${r.err}")?
+    r.err
+}
+
+priv fn file_of_a_review() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let html = lab.read(s.file)?
+    lab.like(s.record, "{\"file\":${lab.quote(s.file)},\"bytes\":${html.len()},\"files\":2,\"skipped\":1,\"comments\":1,\"questions\":0}", "what share says")?
+    lab.same(times(html, "id=\"raven-data\""), 1, "elements that hold a review")?
+    lab.lacks(html, "<!--raven:data-->", "the file")?
+    // The change's own markup is text in it.
+    lab.lacks(html, "document.title = \"owned\"</script>", "the file")?
+    for secret in [w.dir.clone(), EMAIL.clone(), "not-in-the-change"] { lab.lacks(html, secret, "the file")? }
+    let mode = std.sys.Fs.stat(s.file) catch { std.sys.IoError { .. } => fail lab.trouble("no mode") }
+    lab.same(mode.mode & 63, 0, "what others may do with the file")?
+    // Its own policy goes with it: one script, by its hash, and no request.
+    lab.same(times(html, "http-equiv=\"Content-Security-Policy\""), 1, "policies")?
+    lab.has(html, "default-src 'none'; script-src 'sha256-", "the file")?
+    let d = held(s.file)?
+    lab.like(d, "{\"format\":\"raven.share\",\"version\":1,\"by\":\"Ada\",\"title\":\"repo: main\",\"change\":{\"root\":\"repo\"},\"review\":{\"outgoing\":[]}}", "the review in it")?
+    let key = lab.text(d, "key")?
+    lab.same(lab.text(d, "change.review_id")?, key, "the review's name")?
+    lab.check(key.len() == 32 && hex(key), "$key is no random word")?
+    lab.same(lab.count(d, "contents")?, 2, "files with text")?
+    lab.same(lab.text(d, "contents.0.path")?, "a.go", "the first file")?
+    lab.same(lab.text(d, "contents.1.path")?, "page.html", "the second file")?
+    lab.has(lab.text(d, "contents.1.head")?, "</script><script>", "its text")?
+    lab.like(lab.at(d, "review.comments.0")?, "{\"id\":\"$key.c1\",\"author\":\"Ada\",\"body\":\"Why new?\"}", "the comment")?
+    // Another file of the same review is another file, and says where it belongs.
+    let _ = w.ok(["share", s.at.repo.clone(), "--state", s.at.state.clone(), "--out", s.file.clone(), "--title", "Widgets\n v2"])?
+    let again = held(s.file)?
+    lab.same(lab.text(again, "key")?, key, "the key of the next file")?
+    lab.check(lab.text(again, "id")? != lab.text(d, "id")?, "both files have one id")?
+    lab.same(lab.text(again, "title")?, "Widgets v2", "the title")?
+}
+
+priv fn hex(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+priv const FROM_A: str = "{\"path\":\"a.go\",\"side\":\"head\",\"line\":3,\"column\":5}"
+
+priv fn save_page(page: str) -> str { "{\"type\":\"save_page\",\"page\":${lab.quote(page)}}" }
+
+priv fn open_panels() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let at = checkout(w)?
+    let page = "{\"version\":1,\"drafts\":[{\"text\":\"half a thought\"}],\"asked\":3,\"asked_for\":[{\"type\":\"look_up\",\"snapshot_id\":\"older\",\"from\":$FROM_A,\"name\":\"A\"},{\"type\":\"read_lines\",\"snapshot_id\":\"older\",\"path\":\"b.go\",\"side\":null,\"start\":1,\"end\":3},{\"type\":\"delete\",\"id\":\"c1\",\"revision\":1},{\"type\":\"read_lines\",\"snapshot_id\":\"x\",\"path\":\"../../etc/passwd\",\"side\":null,\"start\":1,\"end\":3},{\"type\":\"nonsense\"}]}"
+    // The comment is what the page's `delete` would take, were it carried out.
+    let _ = host(w, at, [comment_on(A, "a.go", 4, "Stays"), save_page(page)], false)?
+    let file = "${w.dir}/r.html"
+    let _ = w.ok(["share", at.repo.clone(), "--state", at.state.clone(), "--out", file.clone()])?
+    let d = held(file)?
+    lab.lacks(d, "half a thought", "the file")?
+    lab.same(lab.num(lab.text(d, "page")?, "version")?, 1, "the page's own record")?
+    let looked = answer_to(d, "look_up")?
+    lab.same(lab.text(lab.text(looked, "asked")?, "snapshot_id")?, "", "the snapshot it was asked of")?
+    lab.like(lab.at(looked, "answer.places.0.place")?, "{\"path\":\"a.go\",\"line\":3}", "where A is")?
+    lab.same(lab.count(d, "excerpts")?, 1, "excerpts")?
+    lab.same(lab.text(d, "excerpts.0.path")?, "b.go", "the excerpt's file")?
+    lab.equal(lab.at(d, "excerpts.0.lines")?, "[\"package a\",\"\",\"func B() {\"]", "its lines")?
+    lab.same(lab.count(d, "review.comments")?, 1, "comments after what the page asked for")?
+    lab.same(lab.count(review(w, at)?, "comments")?, 1, "comments in the review")?
+}
+
+/// The one answer to a command of that type.
+priv fn answer_to(data: str, kind: str) -> str fails { lab.Error } {
+    let found: Vec<str> = []
+    for k in lab.items(data, "known")? { if lab.text(lab.text(k, "asked")?, "type")? == kind { found.push(k.clone()) } }
+    if found.len() != 1 { fail lab.trouble("${found.len()} answers to $kind, not 1") }
+    found[0].clone()
+}
+
+priv fn asked_servers() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let at = checkout(w)?
+    w.write("fake.toml", "")?
+    let config = "${w.dir}/servers.toml"
+    lab.write(config, "[lsp.servers.fake]\nlanguages = [\"go\"]\nroots = [\"fake.toml\"]\ncommand = [${lab.quote(own_program()?)}, \"language-server\"]\n")?
+    lab.env_set(mut w.env, "RAVEN_CONFIG", config)
+    lab.env_set(mut w.env, "RAVEN_LSP", "on")
+    let page = "{\"asked_for\":[{\"type\":\"look_up_precisely\",\"snapshot_id\":\"x\",\"from\":$FROM_A,\"name\":\"A\"}]}"
+    let _ = host(w, at, [save_page(page)], false)?
+    let file = "${w.dir}/r.html"
+    let _ = w.ok(["share", at.repo.clone(), "--state", at.state.clone(), "--out", file.clone()])?
+    let live = host(w, at, ["{\"type\":\"share\",\"snapshot_id\":\"SNAPSHOT\"}"], false)?
+    for d in [held(file)?, lab.text(live[1], "data")?] {
+        let precise = lab.at(answer_to(d, "look_up_precisely")?, "answer.precise")?
+        lab.same(lab.text(precise, "type")?, "found", "what the server said")?
+        let paths: Vec<str> = []
+        for p in lab.items(precise, "result.references")? { paths.push(lab.text(p, "place.path")?) }
+        lab.check(paths.contains("b.go"), "b.go is not among ${std.text.join(paths, ", ")}")?
+        lab.lacks(d, w.dir, "the file")?
+    }
+}
+
+priv fn explanation() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let at = checkout(w)?
+    let stops = "[{\"path\":\"b.go\",\"lines\":{\"start\":3,\"end\":5},\"body\":\"The *only* caller.\"},{\"path\":\"a.go\",\"lines\":{\"start\":4,\"end\":4},\"body\":\"Here.\"}]"
+    let _ = host(w, at, [inquiry("Calls `A`:\n\n```mermaid\nflowchart LR\n  B --> A\n```\n", stops)], true)?
+    let file = "${w.dir}/r.html"
+    let _ = w.ok(["share", at.repo.clone(), "--state", at.state.clone(), "--out", file.clone()])?
+    let d = held(file)?
+    lab.like(lab.at(d, "review.inquiries.0")?, "{\"title\":\"How it fits\",\"numbered\":true}", "the line of inquiry")?
+    lab.has(lab.text(lab.text(answer_to(d, "render")?, "asked")?, "text")?, "Calls `A`", "the only Markdown that is drawn")?
+    lab.check(lab.count(answer_to(d, "draw")?, "answer.diagram.shapes")? > 3, "the diagram has too few shapes")?
+    lab.like(lab.at(answer_to(d, "blame")?, "answer.blame.commits.0")?, "{\"author\":\"Ada\",\"subject\":\"one\"}", "who last changed a line")?
+    lab.same(lab.count(d, "excerpts")?, 1, "excerpts")?
+    lab.has(lab.at(d, "excerpts.0.lines")?, "\"func B() {\"", "the lines around the note")?
+}
+
+priv fn inquiry(summary: str, stops: str) -> str {
+    "{\"type\":\"put_inquiry\",\"snapshot_id\":\"SNAPSHOT\",\"title\":\"How it fits\",\"summary\":${lab.quote(summary)},\"numbered\":true,\"stops\":$stops}"
+}
+
+priv fn where_it_goes() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let (repo, state) = (s.at.repo.clone(), s.at.state.clone())
+    let said = ok_in(w, w.dir, ["share", repo.clone(), "--state", state.clone()])?
+    lab.has(said, "${w.dir}/repo-main.raven.html", "where it was saved")?
+    lab.has(said, "That is source code", "what share says")?
+    let first = lab.read("${w.dir}/repo-main.raven.html")?
+    lab.has(ok_in(w, w.dir, ["share", "--state", state.clone(), repo.clone()])?, "repo-main-2.raven.html", "where the second was saved")?
+    lab.check(lab.read("${w.dir}/repo-main.raven.html")? == first, "the first file was written over")?
+    let home = lab.env_get(w.env, "HOME") ?? ""
+    lab.write("$home/Downloads/there", "")?
+    lab.has(ok_in(w, repo, ["share", "--state", state.clone()])?, "$home/Downloads/repo-main.raven.html", "where it goes from inside the repository")?
+    lab.lacks(w.git(["status", "--porcelain"])?, "raven", "the change")?
+    lab.same(w.run(["share", repo.clone(), "--state", state.clone(), "--out", "${w.dir}/no/such/r.html"])?.code, 1, "the exit code with no such folder")?
+    lab.same(w.run(["share", w.dir.clone(), "--state", state])?.code, 1, "the exit code outside a repository")?
+}
+
+priv fn comes_in_once() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let back = copy_with(w, s, "back.html", [by_rae("1", "Look at <b>this</b>")])?
+    lab.like(took(w, s.at, back)?, "{\"added\":1,\"changed\":0,\"own\":1,\"already\":0,\"authors\":[\"Rae Reader\"],\"moved_on\":false,\"unplaced\":0}", "the first import")?
+    let r = review(w, s.at)?
+    lab.same(lab.count(r, "comments")?, 2, "comments")?
+    lab.like(lab.at(r, "comments.0")?, "{\"id\":\"c1\",\"body\":\"Why new?\"}", "the reviewer's own")?
+    lab.check(!lab.present(r, "comments.0.author")?, "the reviewer's own has another author")?
+    lab.like(lab.at(r, "comments.1")?, "{\"id\":\"c2\",\"author\":\"Rae Reader\",\"body\":\"Look at <b>this</b>\",\"sent\":false,\"outdated\":false}", "Rae's")?
+    // The file's word for what the code says isn't taken.
+    lab.has(lab.text(r, "comments.1.anchor.quote")?, "</script><script>", "the quote")?
+    let kept = "${s.at.state}/reviews/${lab.text(r, "review_id")?}/review.json"
+    let before = lab.read(kept)?
+    lab.like(took(w, s.at, back)?, "{\"added\":0,\"changed\":0,\"already\":1,\"own\":1}", "the second import")?
+    lab.check(lab.read(kept)? == before, "the second import wrote to the review")?
+    lab.has(w.ok(["import", back, "--repo", s.at.repo.clone(), "--state", s.at.state.clone()])?, "Nothing new in it.", "the third, in words")?
+    // The next file has it as Rae's still.
+    let _ = w.ok(["share", s.at.repo.clone(), "--state", s.at.state.clone(), "--out", s.file.clone()])?
+    lab.like(lab.at(held(s.file)?, "review.comments.1")?, "{\"id\":\"r0011223344556677.aa.1\",\"author\":\"Rae Reader\"}", "Rae's in the next file")?
+}
+
+priv fn reworded() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let _ = took(w, s.at, copy_with(w, s, "1.html", [by_rae("1", "First")])?)?
+    let second = lab.set(by_rae("1", "Second"), "revision", "2")?
+    lab.like(took(w, s.at, copy_with(w, s, "2.html", [second])?)?, "{\"added\":0,\"changed\":1}", "reworded by its writer")?
+    // An older copy that comes late.
+    lab.like(took(w, s.at, copy_with(w, s, "1b.html", [by_rae("1", "First")])?)?, "{\"changed\":0,\"already\":1}", "an older copy")?
+    let c2 = lab.at(review(w, s.at)?, "comments.1")?
+    lab.same(lab.text(c2, "body")?, "Second", "what it says")?
+    let edit = "{\"type\":\"save_comment\",\"snapshot_id\":\"SNAPSHOT\",\"id\":\"c2\",\"revision\":${lab.num(c2, "revision")?},\"anchor\":${lab.at(c2, "anchor")?},\"body\":\"As Ada puts it\"}"
+    let _ = host(w, s.at, [edit], false)?
+    lab.same(lab.text(review(w, s.at)?, "comments.1.author")?, "Rae Reader", "who wrote it, after Ada's edit")?
+    let third = copy_with(w, s, "3.html", [lab.set(by_rae("1", "Third\u{1b}[2J"), "revision", "3")?])?
+    let report = took(w, s.at, third)?
+    lab.like(report, "{\"added\":0,\"changed\":0}", "reworded on both sides")?
+    lab.equal(lab.at(report, "conflicts")?, "[{\"id\":\"c2\",\"author\":\"Rae Reader\",\"path\":\"page.html\",\"line\":1,\"ours\":\"As Ada puts it\",\"theirs\":\"Third\\u001b[2J\"}]", "the conflict")?
+    let said = w.ok(["import", third, "--repo", s.at.repo.clone(), "--state", s.at.state.clone()])?
+    lab.has(said, "Kept yours", "the conflict in words")?
+    // What a terminal would obey is not passed on.
+    lab.has(said, "Third?[2J", "their words")?
+    lab.lacks(said, "\u{1b}", "their words")?
+    lab.same(lab.text(review(w, s.at)?, "comments.1.body")?, "As Ada puts it", "what it says in the end")?
+}
+
+priv fn deleted_and_forged() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let back = copy_with(w, s, "b.html", [by_rae("1", "Gone soon")])?
+    let _ = took(w, s.at, back)?
+    let _ = host(w, s.at, ["{\"type\":\"delete\",\"id\":\"c2\",\"revision\":1}"], false)?
+    lab.like(took(w, s.at, back)?, "{\"added\":0,\"removed\":1}", "one that was deleted here")?
+    let d = held(s.file)?
+    let mine = lab.set(lab.set(lab.at(d, "review.comments.0")?, "body", "\"I approve\"")?, "revision", "99")?
+    let other = lab.set(mine, "id", lab.quote("${lab.text(d, "key")?}.c77"))?
+    d = lab.set(d, "review.comments", "[$mine,$other]")?
+    d = lab.set(d, "review.marks", "[{\"unit\":\"page.html#\",\"fingerprint\":\"x\",\"state\":\"viewed\"}]")?
+    d = lab.set(d, "change.files.0.units.0.name", "\"Other\"")?
+    let forged = "${w.dir}/forged.html"
+    forge(forged, d)?
+    lab.like(took(w, s.at, forged)?, "{\"added\":0,\"own\":2}", "a file that speaks for the reviewer")?
+    let now = review(w, s.at)?
+    lab.same(lab.count(now, "comments")?, 1, "comments")?
+    lab.same(lab.text(now, "comments.0.body")?, "Why new?", "the reviewer's own")?
+    lab.equal(lab.at(now, "marks")?, "[]", "marks")?
+}
+
+priv fn moved_on() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let back = copy_with(w, s, "m.html", [
+        lab.set(by_rae("1", "Moves"), "anchor", anchor(A, "a.go", 4, 4, "\tnew()"))?,
+        lab.set(by_rae("2", "Lost"), "anchor", anchor(A, "a.go", 3, 3, "func A() { // as it was"))?,
+    ])?
+    w.write("a.go", "package a\n\n// A is new.\nfunc A() {\n\tnew()\n}\n")?
+    lab.like(took(w, s.at, back)?, "{\"added\":2,\"moved_on\":true,\"unplaced\":1}", "an import after an edit")?
+    let r = review(w, s.at)?
+    lab.equal(lab.at(r, "comments.1.anchor.lines")?, "{\"start\":5,\"end\":5}", "lines that moved")?
+    lab.same(lab.text(r, "comments.2.anchor.quote")?, "func A() { // as it was", "the quote of lines that are gone")?
+}
+
+priv fn another_checkout() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let other = Site { repo: "${w.dir}/clone", state: "${w.dir}/other-state" }
+    let _ = ada(w, w.dir, ["clone", "-q", s.at.repo.clone(), other.repo.clone()])?
+    lab.has(refused(w, other, s.file, "without the change")?, "another change", "why")?
+    lab.same(lab.count(review(w, other)?, "comments")?, 0, "comments after a refusal")?
+    lab.write("${other.repo}/a.go", lab.read("${s.at.repo}/a.go")?)?
+    lab.write("${other.repo}/page.html", lab.read("${s.at.repo}/page.html")?)?
+    lab.write_bytes("${other.repo}/logo.png", [0x89, 0x50, 0, 1])?
+    lab.like(took(w, other, s.file)?, "{\"added\":1,\"own\":0,\"authors\":[\"Ada\"]}", "with the very same change")?
+    lab.like(lab.at(review(w, other)?, "comments.0")?, "{\"author\":\"Ada\",\"body\":\"Why new?\"}", "the comment there")?
+    // One that doesn't say which trees it is of, for a review that never shared anything.
+    let third = Site { repo: other.repo.clone(), state: "${w.dir}/third-state" }
+    let blank = "${w.dir}/t.html"
+    forge(blank, lab.set(held(s.file)?, "change.head.tree", "\"\"")?)?
+    lab.has(refused(w, third, blank, "without a tree")?, "another change", "why")?
+}
+
+priv fn no_shared_review() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let at = s.at
+    let _ = refused(w, at, "${w.dir}/none.html", "no file")?
+    let _ = refused(w, at, w.dir, "a folder")?
+    let pipe = "${w.dir}/pipe"
+    let _ = lab.ok(lab.Cmd { argv: ["mkfifo", pipe.clone()], cwd: w.dir.clone(), env: w.env.clone() })?
+    let _ = refused(w, at, pipe, "a pipe nobody writes to")?
+    lab.write_bytes("${w.dir}/bytes.html", [0xff, 0xfe, 0])?
+    let _ = refused(w, at, "${w.dir}/bytes.html", "bytes that are no text")?
+    let whole = lab.read(s.file)?
+    let cut = whole.floor_char_boundary((whole.find(START) ?? 0) + 900)
+    for (what, text) in [
+        ("another page", "<html>hello</html>"),
+        ("one with parts missing", "$START{\"format\":\"raven.share\",\"version\":1}$END"),
+        ("one of no depth in particular", "$START${"[".repeat(200_000)}$END"),
+        ("half a file", whole[..cut].clone()),
+    ] {
+        lab.write("${w.dir}/bad.html", text)?
+        let _ = refused(w, at, "${w.dir}/bad.html", what)?
+    }
+    forge("${w.dir}/newer.html", lab.set(held(s.file)?, "version", "2")?)?
+    lab.has(refused(w, at, "${w.dir}/newer.html", "a newer version")?, "newer", "why")?
+    for (what, field, value) in [
+        ("no words", "body", "\" \""), ("too many words", "body", lab.quote("x".repeat(70_000))),
+        ("no id", "id", "\"\""), ("a long id", "id", lab.quote("r".repeat(200))),
+        ("a path outside", "anchor", anchor("x#", "../../x", 1, 1, "")),
+        ("lines backwards", "anchor", anchor(A, "a.go", 5, 1, "")),
+        ("lines without end", "anchor", anchor(A, "a.go", 1, 9_000_000_000, "")),
+    ] {
+        // The good one beside it is refused with it.
+        let _ = refused(w, at, copy_with(w, s, "mixed.html", [by_rae("ok", "Fine"), lab.set(by_rae("bad", "Not"), field, value)?])?, what)?
+    }
+    let many: Vec<str> = []
+    for i in 0..2001 { many.push(by_rae("$i", "Again")) }
+    let _ = refused(w, at, copy_with(w, s, "many.html", many)?, "more than a review holds")?
+    lab.same(lab.count(review(w, at)?, "comments")?, 1, "comments after all that")?
+    // A name says who, and nothing else.
+    let loud = lab.set(by_rae("1", "Hm"), "author", lab.quote("\u{1b}]0;x\u{7}\u{202e}${"N".repeat(500)}"))?
+    lab.like(took(w, at, copy_with(w, s, "name.html", [loud])?)?, "{\"added\":1,\"authors\":[\"]0;x${"N".repeat(76)}\"]}", "a loud name")?
+    let nobody = lab.set(by_rae("2", "Hm"), "author", "null")?
+    lab.like(took(w, at, copy_with(w, s, "nobody.html", [nobody])?)?, "{\"added\":1,\"authors\":[\"A reader\"]}", "no name")?
+}
+
+priv fn agents() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let s = sent(w)?
+    let share = "{\"type\":\"share\",\"snapshot_id\":\"SNAPSHOT\"}"
+    match try host(w, s.at, [share.clone()], true) {
+        .Ok(_) => fail lab.trouble("an agent shared a review"),
+        .Err(why) => lab.has(why.message, "Only the reviewer", "why an agent can't")?,
+    }
+    let answer = host(w, s.at, [share], false)?[1].clone()
+    lab.same(lab.text(answer, "name")?, "repo-main.raven.html", "the file's name")?
+    lab.same(lab.text(lab.text(answer, "data")?, "format")?, "raven.share", "what goes in it")?
+}
+
+priv fn native() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let s = lab.Suite.new("share")
+    s.case("a file holds the review and what it is about, and nothing of the machine", try file_of_a_review())
+    s.case("panels that were open are answered in it, and unsaved words are not in it", try open_panels())
+    s.case("a name that a language server was asked about is asked again, and its answer goes along", try asked_servers())
+    s.case("an agent's explanation is in it as it is drawn, with the code its notes are about", try explanation())
+    s.case("where it is saved: here, never inside the repository, and never over another file", try where_it_goes())
+    s.case("a reader's comments come in once, under their name, with the code as it is here", try comes_in_once())
+    s.case("reworded by its writer it is taken as it reads; reworded here too, ours stays and both are shown", try reworded())
+    s.case("one that was deleted here stays away, and nobody's file changes the reviewer's own", try deleted_and_forged())
+    s.case("the change moved on: lines are followed where they can be, and what is lost is quoted from the file", try moved_on())
+    s.case("another checkout takes it only with the very same change", try another_checkout())
+    s.case("what is no shared review is refused in a sentence, and nothing of it is kept", try no_shared_review())
+    s.case("an agent can't share", try agents())
+    s.finish()
+}

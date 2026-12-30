@@ -1,0 +1,167 @@
+namespace pagebuild
+
+priv fn of(files: [(str, str)]) -> Vec<Module> { [Module { name: n.clone(), source: s.clone() } for (n, s) in files] }
+
+/// Why a module by itself is refused; empty when it isn't.
+priv fn refusal(source: str) -> str {
+    match try bundle("a/x.js", of([("a/x.js", source.clone())])) {
+        .Ok(_) => "",
+        .Err(s) => s.why,
+    }
+}
+
+/// A module as it is put into the script.
+priv fn squeezed(source: str) -> str fails { Stop } { parse(Module { name: "a/x.js", source: source.clone() })?.body }
+
+test "modules run once, after what they import, and see it by the names they gave it" {
+    let out = bundle("a/page.js", of([
+        ("a/page.js", "import * as b from './b.js';\nimport { c,\n  one as two, } from 'built:js/c.js'\nstart(b.x, c, two)\n"),
+        ("a/b.js", "import { c } from 'built:js/c.js'\nexport const x = () => c;\nexport { c }\n"),
+        ("js/c.js", "export function c() {}\nexport async function* one() {}\nexport class D {}\n"),
+    ]))?
+    assert out == """
+        (function(){"use strict";
+        const m0=(function(){
+        function c(){}
+        async function* one(){}
+        class D{}
+        return Object.freeze({c,one,D})})();
+        const m1=(function(){const {c}=m0;
+        const x=()=>c;
+        return Object.freeze({x,c})})();
+        const m2=(function(){const b=m1;const {c,one:two}=m0;
+        start(b.x,c,two)
+        return Object.freeze({})})();
+        })();
+        """.trim_end()
+}
+
+test "comments and spaces go, and what they kept apart stays apart" {
+    assert squeezed("a = 1 // x\nb = 2 /* y\n */ c = a + +b - -a\n")? == "a=1\nb=2\nc=a + +b - -a"
+    assert squeezed("return_ = typeof /re[/]\\/ '/ && x /2/ 3\n")? == "return_=typeof /re[/]\\/ '/ && x /2/ 3"
+    assert squeezed("if (a) /b'/.test(c)\nlet d = (a) / b / 'x'\n")? == "if(a)/b'/.test(c)\nlet d=(a)/ b / 'x'"
+    assert squeezed("let a = b\n++c\nlet d = b\n(e)\n")? == "let a=b\n++c\nlet d=b\n(e)"
+    assert squeezed("f({\n  a: 1,\n  // no\n  b,\n})\n")? == "f({a:1,b,})"
+    // A template is what it was, but for the code in it.
+    assert squeezed("x = `  // a\n  $${ y /* } */ + `<$${ '}' }>` }  /* b */\n`\n")? == "x=`  // a\n  $${y + `<$${'}'}>`}  /* b */\n`"
+    assert squeezed("x = 'a // b' + \"/* c */\" + 1.5e-3 + .5\n")? == "x='a // b' + \"/* c */\" + 1.5e-3 + .5"
+    assert squeezed("o.import = o.export; p = { import: 1, export: 2 }\n")? == "o.import=o.export;p={import:1,export:2}"
+}
+
+test "every other form is refused, with where it is" {
+    let forms = [
+        ("import x from './b.js'", "only"),
+        ("import './b.js'", "only"),
+        ("import x, { y } from './b.js'", "only"),
+        ("import { default as y } from './b.js'", "can't be a name"),
+        ("import { } from './b.js'", "nothing is named"),
+        ("import { 'a b' as y } from './b.js'", "a name should be"),
+        ("import { y } from `./b.js`", "plain string"),
+        ("import { y } from './\\x62.js'", "plain string"),
+        ("import { y } from './b.js' with { type: 'json' }", "new line"),
+        ("import { y } from '../b.js'", "no module"),
+        ("import { y } from './c/b.js'", "no module"),
+        ("import { y } from 'https://x/b.js'", "no module"),
+        ("import { y } from 'fs'", "no module"),
+        ("import { y } from './b.json'", "no module"),
+        ("a; import { y } from './b.js'", "start its line"),
+        ("const a = import('./b.js')", "import()"),
+        ("function f() { return import('./b.js') }", "import()"),
+        ("x(import.meta.url)", "import.meta"),
+        ("export default 1", "only a const"),
+        ("export let a = 1", "only a const"),
+        ("export var a = 1", "only a const"),
+        ("export const { a } = b", "a name should be"),
+        ("export const a = 1, b = 2", "one name"),
+        ("export const a = 1\n  , b = 2", "one name"),
+        ("export const a = f(1, 2),\n  b = 2", "one name"),
+        ("export * from './b.js'", "only a const"),
+        ("export { a as b }", "another name"),
+        ("export { a } from './b.js'", "another module"),
+        ("export function () {}", "a name should be"),
+        ("export const a = 1\nexport { a }", "twice"),
+        ("{ export const a = 1 }", "start its line"),
+        ("await f()", "can't wait"),
+        ("a = 'x", "string is not closed"),
+        ("a = `x$${ 1 ", "bracket is not closed"),
+        ("a = `x", "template is not closed"),
+        ("a = (1", "bracket is not closed"),
+        ("a = (1]", "another kind"),
+        ("a = 1)", "closes nothing"),
+        ("a = /x", "expression is not closed"),
+        ("/* a", "comment is not closed"),
+        ("\\u0061 = 1", "backslash"),
+    ]
+    for (source, why) in forms {
+        let said = refusal("// first\n$source\n")
+        assert said.contains(why)
+        assert said.contains("a/x.js")
+    }
+    assert refusal("// first\nimport './b.js'\n") == "a/x.js:2: only \"import * as name\" and \"import { names }\" are taken"
+    // What looks like one of them and isn't.
+    for fine in ["export const a = [1, 2]", "export const a = f(1, 2)\nlet b = 1, c = 2", "export const a = async () => { await f() }", "a.await = 1", "export const a = `$${f(1, 2)}`", "let b = 'import(x)', c = /import.meta/"] { assert refusal(fine) == "" }
+}
+
+test "a graph that isn't whole is refused" {
+    let circle = try bundle("a/x.js", of([("a/x.js", "import { b } from './b.js'\nexport const a = 1"), ("a/b.js", "import { a } from './x.js'\nexport const b = 1")]))
+    assert circle is .Err(s) && s.why.contains("in a circle")
+    let missing = try bundle("a/x.js", of([("a/x.js", "import { b } from './b.js'")]))
+    assert missing is .Err(m) && m.why.contains("a/b.js is no module")
+    let unnamed = try bundle("a/x.js", of([("a/x.js", "import { c } from './b.js'"), ("a/b.js", "export const b = 1")]))
+    assert unnamed is .Err(u) && u.why == "a/x.js imports c, which a/b.js does not export"
+    let spare = try bundle("a/x.js", of([("a/x.js", "a()"), ("a/b.js", "b()")]))
+    assert spare is .Err(p) && p.why == "a/b.js is used by no module"
+}
+
+test "nothing in the script ends the element it stands in" {
+    let safe = for_html("a = '</script>' + '</SCRIPT x' + `<!-- $${'<script>'}` + /<\\/script/ + 'é</scrip'")?
+    assert safe == "a = '<\\/script>' + '<\\/SCRIPT x' + `\\x3C!-- $${'<script>'}` + /<\\/script/ + 'é</scrip'"
+    assert (try for_html("a <!--b")) is .Err(_)
+    assert (try for_html("a </script/i")) is .Err(_)
+}
+
+test "a page has each part once, in its place, with the hash of its own script" {
+    let html = page_of("<meta \"/*policy*/\">\n<!--\n/*licence*/\n-->\n<style>/*css*/</style><b>/*wasm*/</b><script>/*js*/</script>", "Mine /*css*/", "a{} /*js*/", b"\x00asm", "x = '/*wasm*/$&'")?
+    let hash = std.enc.base64_str(std.crypto.sha256("x = '/*wasm*/$&'"), .Standard)
+    assert html == "<meta \"default-src 'none'; script-src 'sha256-$hash' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'\">\n<!--\nMine /*css*/\n-->\n<style>a{} /*js*/</style><b>AGFzbQ==</b><script>x = '/*wasm*/$&'</script>"
+    assert (try fill("/*a*/ /*a*/", [("a", "1")])) is .Err(_)
+    assert (try fill("x", [("a", "1")])) is .Err(_)
+    assert (try page_of("", "", "a{}</STYLE>", b"", "")) is .Err(_)
+}
+
+test "the licences are known, whole, and can't end their comment" {
+    let whole = licence(Licences { blood: "MIT License\nCopyright x\n", others: "Third-Party y", unicode: "UNICODE LICENSE V3" })?
+    assert whole.contains("MIT License\nCopyright x\n\n----\n\nThird-Party y\n\n----\n\nUNICODE LICENSE V3")
+    assert (try licence(Licences { blood: "Apache", others: "Third-Party", unicode: "UNICODE LICENSE V3" })) is .Err(_)
+    for mark in ["<!--", "-->", "--!>"] { assert (try licence(Licences { blood: "MIT License Copyright", others: "Third-Party $mark", unicode: "UNICODE LICENSE V3" })) is .Err(_) }
+}
+
+test "a file of Blood's is changed where it is expected to be, and only then" {
+    assert adapt("a b a", "f", [Change { from: "a", to: "c", times: 2 }])? == "c b c"
+    let odd = try adapt("a b a", "f", [Change { from: "a", to: "c" }])
+    assert odd is .Err(s) && s.why == "f isn't Blood 0.0.28's: \"a\" is there 2 times, not 1"
+}
+
+test "the stage is written where it changed, and what is stale goes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for (path, body) in [("from/a", "1"), ("from/js/b", "2"), ("from/c/d", "3"), ("stage/pkg/old/e", "4"), ("stage/pkg/a", "0"), ("stage/kept", "5")] {
+            let at = tmp.join(path)?
+            std.sys.Fs.make_dir_all(std.path.parent(at)?)?
+            std.sys.write_text(at, body)?
+        }
+        let s = Stage { root: tmp.join("stage")? }
+        s.take_folder(tmp.join("from")?, "pkg", ["js/"])?
+        s.prune(["pkg"])?
+        assert files(tmp.join("stage")?)? == ["kept", "pkg/a", "pkg/c/d"]
+        assert std.sys.Fs.read_text(tmp.join("stage/pkg/a")?)? == "1"
+        let was = std.sys.Fs.stat(tmp.join("stage/pkg/a")?)?.inode
+        s.put("pkg/a", "1")?
+        assert std.sys.Fs.stat(tmp.join("stage/pkg/a")?)?.inode == was
+        assert (try stage_all(Folders { ours: "/nowhere", blood: "/nowhere", stage: tmp.join("stage")? })) is .Err(n) && n.why.contains("no stage of this build's")
+        // A link in either is no file of ours.
+        std.sys.Fs.symlink("/etc/passwd", tmp.join("from/link")?)?
+        assert (try s.take_folder(tmp.join("from")?, "pkg")) is .Err(_)
+    }
+}

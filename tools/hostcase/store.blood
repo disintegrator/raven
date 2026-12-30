@@ -1,0 +1,128 @@
+// What is on disk, whoever writes it and however they end.
+namespace hostcase
+
+pub fn killed() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let kept: u64 = 0
+    for round in 0..8 { kept = killed_once(w, round, kept)? }
+    lab.check(kept > 0, "some of it was answered")?
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let there = lab.count(h.open()?, "review.comments")?
+    lab.check(there >= kept, "$there comments are there, of $kept that were answered")?
+    h.end()?
+}
+
+/// Kills one in the middle of forty comments. Gives how many have to be there from now on.
+priv fn killed_once(w: lab.World, round: u64, kept: u64) -> u64 needs { Checkout } fails { lab.Error } {
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let opened = h.open()?
+    let before = lab.count(opened, "review.comments")?
+    lab.check(before >= kept, "round $round: $before comments are there, of $kept that were answered")?
+    let change = lab.at(opened, "change")?
+    for i in 0..40 { let _ = h.send(h.new_comment(change, "a.go", 1, "$round.$i")?)? }
+    std.sys.Clock.sleep(std.time.millis((5 + round * 7).to_i64()))
+    h.kill()?
+    // What it said before it was killed is still in the pipe. A last line may be cut short.
+    let done: u64 = 0
+    for line in h.proc.out().split("\n") { if line.starts_with("{\"type\":\"answer\"") && line.ends_with("}}") && line.contains("\"type\":\"review\"") { done += 1 } }
+    before + done
+}
+
+pub fn four_writers() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let a = Host.start(w, [])?
+    defer Host.close(move a)
+    let b = Host.start(w, [])?
+    defer Host.close(move b)
+    let c = Host.start(w, [])?
+    defer Host.close(move c)
+    let d = Host.start(w, [])?
+    defer Host.close(move d)
+    let change = lab.at(a.open()?, "change")?
+    let _ = b.open()?
+    let _ = c.open()?
+    let _ = d.open()?
+    let asked: Vec<u64> = []
+    for i in 0..15 {
+        // All four have written as much, so they number their requests alike.
+        let id = a.send(a.new_comment(change, "a.go", 1, "0.$i")?)?
+        lab.same(b.send(b.new_comment(change, "a.go", 1, "1.$i")?)?, id, "the id")?
+        lab.same(c.send(c.new_comment(change, "a.go", 1, "2.$i")?)?, id, "the id")?
+        lab.same(d.send(d.new_comment(change, "a.go", 1, "3.$i")?)?, id, "the id")?
+        asked.push(id)
+    }
+    for id in asked {
+        text_at(a.hear(id)?, "type", "answer")?
+        text_at(b.hear(id)?, "type", "answer")?
+        text_at(c.hear(id)?, "type", "answer")?
+        text_at(d.hear(id)?, "type", "answer")?
+    }
+    let review = lab.at(a.open()?, "review")?
+    let bodies: Set<str> = Set.new()
+    let ids: Set<str> = Set.new()
+    for one in lab.items(review, "comments")? {
+        bodies.insert(lab.text(one, "body")?)
+        ids.insert(lab.text(one, "id")?)
+    }
+    lab.same(bodies.len(), 60, "the comments")?
+    lab.same(ids.len(), 60, "their ids")?
+    lab.same(lab.num(review, "revision")?, 60, "the revision")?
+    // The same edit from two: one goes in, one is told.
+    let first = a.send(a.edit(change, "a.go", 1, "edit 0", "c1", 1)?)?
+    let second = b.send(b.edit(change, "a.go", 1, "edit 1", "c1", 1)?)?
+    let ends: Vec<str> = []
+    for m in [a.hear(first)?, b.hear(second)?] { ends.push(if lab.text(m, "type")? == "answer" { "ok" } else { lab.text(m, "code")? }) }
+    ends.sort()
+    lab.same(ends, ["conflict", "ok"], "what the two are told")?
+    a.end()?
+    b.end()?
+    c.end()?
+    d.end()?
+}
+
+pub fn on_disk() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let _ = h.view(unit_at(change, "a.go", 4)?, true)?
+    h.end()?
+    let dir = folder(w, change)?
+    let record = std.path.join(dir, "review.json")
+    // 0700 and 0600.
+    for (path, want) in [(shelf(w), 448u16), (dir.clone(), 448), (record.clone(), 384)] {
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail lab.trouble("no $path: ${kind.message()}") }
+        lab.same(st.mode % 512, want, "who may use $path")?
+    }
+    let seen = std.path.join(dir, "seen")
+    let kept = names(seen)?
+    lab.same(kept.len(), 1, "what is kept of what was seen")?
+    lab.same(lab.read(std.path.join(seen, kept[0]))?, "func A() {\n\tnew()\n}", "what was seen")?
+    lab.same(names(dir)?, [".review.json.lock", "review.json", "seen"], "the folder")?
+
+    let damaged = "{\"version\":1,\"rev"
+    lab.write(record, damaged)?
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    let _ = next.no(say("open"), "failed")?
+    lab.same(lab.read(record)?, damaged, "the damaged review")?
+    next.end()?
+}
+
+pub fn state_home() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let input = std.path.join(w.dir, "input")
+    lab.write(input, "{\"id\":1,\"command\":{\"type\":\"open\"}}\n")?
+    let own = std.path.join(w.dir, "own-state")
+    let cmd = from_file(w, ["host", "--repo", w.repo.clone()], input)
+    lab.env_set(mut cmd.env, "XDG_STATE_HOME", own)
+    lab.same(lab.run(cmd)?.code, 0, "how it ended")?
+    lab.same(names(own)?, ["raven-blood"], "the state folder")?
+    lab.check(lab.exists(std.path.join(own, "raven-blood/reviews")), "the reviews are in it")?
+}

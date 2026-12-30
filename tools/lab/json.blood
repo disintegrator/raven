@@ -1,0 +1,238 @@
+/// JSON as the tests read it: text in, and a path to what is asked. A path is `review.comments.0.body`.
+/// `\.` in it is a dot that belongs to a key. The empty path is the whole.
+namespace lab
+
+/// `name` as one step of a path, whatever dots it has.
+pub fn key(name: str) -> str { name.replace("\\", "\\\\").replace(".", "\\.") }
+
+/// `s` as a JSON string.
+pub fn quote(s: str) -> str { std.json.encode(s) }
+
+/// An object of these members. The values are JSON already.
+pub fn object(members: Vec<(str, str)>) -> str {
+    let parts: Vec<str> = []
+    for m in members { parts.push("${quote(m.0)}:${m.1}") }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// The JSON at `path`, as it was written.
+pub fn at(json: str, path: str) -> str fails { Error } {
+    match find(json, path)? {
+        .Some(got) => got,
+        .None => fail Error { message: "no $path in ${clip(json)}" },
+    }
+}
+
+/// Whether there is something at `path`: null is nothing.
+pub fn present(json: str, path: str) -> bool fails { Error } {
+    match find(json, path)? {
+        .Some(got) => got != "null",
+        .None => false,
+    }
+}
+
+pub fn text(json: str, path: str) -> str fails { Error } {
+    let raw = at(json, path)?
+    std.json.Cursor.new(raw).as_str() catch { _ => fail wrong(raw, path, "a string") }
+}
+
+pub fn num(json: str, path: str) -> i64 fails { Error } {
+    let raw = at(json, path)?
+    std.json.Cursor.new(raw).as_i64() catch { _ => fail wrong(raw, path, "a whole number") }
+}
+
+pub fn flag(json: str, path: str) -> bool fails { Error } {
+    let raw = at(json, path)?
+    std.json.Cursor.new(raw).as_bool() catch { _ => fail wrong(raw, path, "true or false") }
+}
+
+/// How many members the array or object at `path` has.
+pub fn count(json: str, path: str) -> u64 fails { Error } {
+    let raw = at(json, path)?
+    if raw.starts_with("{") { fields(raw)?.len() } else { elements(raw, path)?.len() }
+}
+
+/// Each element of the array at `path`, as it was written.
+pub fn items(json: str, path: str) -> Vec<str> fails { Error } { elements(at(json, path)?, path)? }
+
+/// A copy of `json` with `raw` at `path`: in place of what is there, or added. An index equal to the
+/// array's length appends.
+pub fn set(json: str, path: str, raw: str) -> str fails { Error } { put(json, steps(path), 0, path, raw)? }
+
+/// Fails unless the two are the same JSON. The order of members says nothing.
+pub fn equal(got: str, want: str, what: str) fails { Error } { compare(got, want, what, true)? }
+
+/// Fails unless `got` has all that `want` has. Objects may have more members; arrays must be as long.
+pub fn like(got: str, want: str, what: str) fails { Error } { compare(got, want, what, false)? }
+
+priv fn wrong(raw: str, path: str, want: str) -> Error { Error { message: "$path is not $want: ${clip(raw)}" } }
+
+priv fn malformed(json: str) -> Error { Error { message: "not JSON: ${clip(json)}" } }
+
+priv fn owned(raw: [u8]) -> str fails { Error } {
+    std.text.from_utf8_slice(raw) catch { _ => fail trouble("JSON that is not UTF-8") }
+}
+
+priv fn steps(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if path.is_empty() { return out }
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        if path.byte(i) == '\\' { i += 2; continue }
+        if path.byte(i) == '.' {
+            out.push(plain(path[from..i].clone()))
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(plain(path[from..path.len()].clone()))
+    out
+}
+
+priv fn plain(step: str) -> str { step.replace("\\.", ".").replace("\\\\", "\\") }
+
+priv fn find(json: str, path: str) -> Option<str> fails { Error } {
+    let here = whole_of(json)?
+    for step in steps(path) {
+        let next: Option<str> = if here.starts_with("{") { member(here, step)? } else if here.starts_with("[") { element(here, step)? } else { .None }
+        let .Some(v) = next else { return .None }
+        here = v
+    }
+    .Some(here)
+}
+
+/// `json` without the space around it, and only if all of it is JSON.
+priv fn whole_of(json: str) -> str fails { Error } {
+    try {
+        let c = std.json.Cursor.new(json)
+        let raw = c.raw()?
+        c.skip_value()?
+        if !c.at_end() { fail malformed(json) }
+        owned(raw)?
+    } catch {
+        std.json.Bad { .. } => fail malformed(json),
+        Error { message } => fail Error { message },
+    }
+}
+
+priv fn member(raw: str, name: str) -> Option<str> fails { Error } {
+    try {
+        match std.json.Cursor.new(raw).get_field(name)? {
+            .Some(v) => .Some(owned(v.raw()?)?),
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => fail malformed(raw),
+        Error { message } => fail Error { message },
+    }
+}
+
+priv fn element(raw: str, index: str) -> Option<str> fails { Error } {
+    let want = std.num.parse_u64(index) catch { std.Malformed { .. } | std.Overflow => return .None }
+    let c = std.json.Cursor.new(raw)
+    let i: u64 = 0
+    try {
+        while c.next_elem()? is .Some(e) {
+            if i == want { return .Some(owned(e.raw()?)?) }
+            i += 1
+        }
+    } catch {
+        std.json.Bad { .. } => fail malformed(raw),
+        Error { message } => fail Error { message },
+    }
+    .None
+}
+
+priv fn elements(raw: str, path: str) -> Vec<str> fails { Error } {
+    if !raw.starts_with("[") { fail wrong(raw, path, "an array") }
+    let out: Vec<str> = []
+    let c = std.json.Cursor.new(raw)
+    try {
+        while c.next_elem()? is .Some(e) { out.push(owned(e.raw()?)?) }
+    } catch {
+        std.json.Bad { .. } => fail malformed(raw),
+        Error { message } => fail Error { message },
+    }
+    out
+}
+
+priv fn fields(raw: str) -> Vec<(str, str)> fails { Error } {
+    let out: Vec<(str, str)> = []
+    let c = std.json.Cursor.new(raw)
+    try {
+        while c.next_field()? is .Some(f) { out.push((f.key_str()?, owned(f.value.raw()?)?)) }
+    } catch {
+        std.json.Bad { .. } => fail malformed(raw),
+        Error { message } => fail Error { message },
+    }
+    out
+}
+
+priv fn put(json: str, way: Vec<str>, from: u64, path: str, raw: str) -> str fails { Error } {
+    if from == way.len() { return raw.clone() }
+    let step = way[from]
+    let here = at(json, "")?
+    if here.starts_with("{") {
+        let out: Vec<(str, str)> = []
+        let found = false
+        for f in fields(here)? {
+            if f.0 == step {
+                found = true
+                out.push((f.0.clone(), put(f.1, way, from + 1, path, raw)?))
+            } else { out.push((f.0.clone(), f.1.clone())) }
+        }
+        if !found {
+            if from + 1 < way.len() { fail Error { message: "no $step on the way to $path in ${clip(here)}" } }
+            out.push((step.clone(), raw.clone()))
+        }
+        return object(out)
+    }
+    let list = elements(here, path)?
+    let i = std.num.parse_u64(step) catch { _ => fail wrong(here, path, "an object with $step") }
+    if i < list.len() { list[i] = put(list[i], way, from + 1, path, raw)? }
+    else if i == list.len() && from + 1 == way.len() { list.push(raw.clone()) }
+    else { fail Error { message: "no $step on the way to $path in ${clip(here)}" } }
+    "[${std.text.join(list, ",")}]"
+}
+
+priv fn compare(got: str, want: str, what: str, exact: bool) fails { Error } {
+    let g = std.json.Value.parse(got) catch { _ => fail malformed(got) }
+    let w = std.json.Value.parse(want) catch { _ => fail malformed(want) }
+    if differs(g, w, "", exact) is .Some(why) { fail Error { message: "$what: $why\n  got:  ${clip(got)}\n  want: ${clip(want)}" } }
+}
+
+priv fn told(v: std.json.Value) -> str {
+    let s = std.json.encode(v)
+    if s.len() <= 200 { s } else { "${s[0..s.floor_char_boundary(200)]}…" }
+}
+
+/// Where the two part, or nothing.
+priv fn differs(got: std.json.Value, want: std.json.Value, path: str, exact: bool) -> Option<str> {
+    let place = if path.is_empty() { "the whole" } else { path.clone() }
+    if got.is_object() && want.is_object() {
+        let .Object { keys, values } = want else { return .None }
+        for i in 0..keys.len() {
+            let inner = if path.is_empty() { keys[i].clone() } else { "$path.${keys[i]}" }
+            let .Some(v) = got.get_view(keys[i]) else { return .Some("no $inner") }
+            if differs(v, values[i], inner, exact) is .Some(why) { return .Some(why) }
+        }
+        if exact {
+            let .Object { keys: more, values: _ } = got else { return .None }
+            for i in 0..more.len() { if want.get_view(more[i]).is_none() { return .Some("$place has ${more[i]} besides") } }
+        }
+        return .None
+    }
+    if got.is_array() && want.is_array() {
+        if got.len() != want.len() { return .Some("$place has ${got.len()} elements, not ${want.len()}") }
+        for i in 0..want.len() {
+            let .Some(g) = got.at_view(i) else { return .None }
+            let .Some(w) = want.at_view(i) else { return .None }
+            let inner = if path.is_empty() { "$i" } else { "$path.$i" }
+            if differs(g, w, inner, exact) is .Some(why) { return .Some(why) }
+        }
+        return .None
+    }
+    let alike = if got.is_number() && want.is_number() { got == want || got.as_f64() == want.as_f64() } else { got == want }
+    if alike { .None } else { .Some("$place is ${told(got)}, not ${told(want)}") }
+}

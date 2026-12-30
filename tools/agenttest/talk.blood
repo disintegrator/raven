@@ -1,0 +1,154 @@
+namespace agenttest
+
+/// How long an answer may take.
+pub const ANSWER_MS: u64 = 20_000
+
+pub const BASE: str = "package a\n\n// Hi greets.\nfunc Hi() string {\n\treturn \"hi\"\n}\n\nfunc Bye() string {\n\treturn \"bye\"\n}\n"
+pub const HEAD: str = "package a\n\n// Hi greets.\nfunc Hi() string {\n\tname := \"you\"\n\treturn \"hello \" + name\n}\n\nfunc Bye() string {\n\treturn \"bye\"\n}\n\nfunc More() int {\n\treturn 2\n}\n"
+
+/// A checkout on branch `feature`, off `main`, with `greet.go` changed and not committed.
+pub fn checkout() -> lab.World
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    // As on anybody's machine: what is installed there may be run.
+    lab.env_set(mut w.env, "RAVEN_LSP", "on")
+    if (try fill(w)) is .Err(e) {
+        lab.World.close(move w)
+        fail e
+    }
+    w
+}
+
+priv fn fill(w: lab.World) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    w.write("greet.go", BASE)?
+    w.write("other.go", "package a\n\nfunc Other() string { return Hi() }\n")?
+    let _ = w.git(["add", "."])?
+    let _ = w.git(["commit", "-qm", "one"])?
+    let _ = w.git(["checkout", "-q", "-b", "feature"])?
+    w.write("greet.go", HEAD)?
+}
+
+/// A program that answers lines with lines, each by its id, in any order.
+pub linear struct Talk {
+    proc: lab.Proc
+    /// Answers that came and nobody has looked at, by id.
+    came: Vec<(u64, str)>
+    /// Ids that were asked under and have no answer yet.
+    pub asked: Vec<u64>
+    /// Lines that answer nothing that was asked.
+    pub stray: Vec<str>
+    /// The id of the next request.
+    next: u64
+}
+
+pub fn Talk.start(cmd: lab.Cmd, first: u64 = 1) -> Talk needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    Talk { proc: lab.Proc.start(cmd)?, came: [], asked: [], stray: [], next: first }
+}
+
+/// Ends it and all in its group.
+pub fn Talk.close(move t: Talk) needs { std.sys.Process } {
+    let Talk { proc, .. } = move t
+    lab.Proc.close(move proc)
+}
+
+/// An id of its own, whose answer is waited for.
+pub fn Talk.id(mut t: Talk) -> u64 {
+    let id = t.next
+    t.next += 1
+    t.asked.push(id)
+    id
+}
+
+/// Expects an answer under an id the caller chose.
+pub fn Talk.expect(mut t: Talk, id: u64) { t.asked.push(id) }
+
+pub fn Talk.send(mut t: Talk, text: str) needs { std.sys.Clock } fails { lab.Error } { t.proc.send(text)? }
+
+/// Bytes as they are, whether or not they are text by themselves.
+pub fn Talk.send_bytes(mut t: Talk, bytes: [u8]) needs { std.sys.Clock } fails { lab.Error } { t.proc.send_bytes(bytes)? }
+
+/// Takes in one line if one comes in time. Says whether one did.
+pub fn Talk.pump(mut t: Talk, within_ms: u64) -> bool needs { std.sys.Clock } fails { lab.Error } {
+    let .Some(line) = t.proc.line(within_ms)? else { return false }
+    // Anything but JSON on standard output fails here.
+    let id = if lab.present(line, "id")? { lab.at(line, "id")? } else { "" }
+    let n = std.num.parse_u64(id) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX }
+    if t.asked.contains(n) {
+        t.asked.retain { x => x != n }
+        t.came.push((n, line))
+    } else {
+        t.stray.push(line)
+    }
+    true
+}
+
+/// Takes in whatever comes for so long. For what must not happen meanwhile.
+pub fn Talk.listen(mut t: Talk, ms: u64) needs { std.sys.Clock } fails { lab.Error } {
+    let until = lab.now_ms() + ms
+    while lab.now_ms() < until { let _ = t.pump(until - std.num.min(lab.now_ms(), until))? }
+}
+
+/// The answer to `id` if it is here, without waiting for it.
+pub fn Talk.answered(mut t: Talk, id: u64) -> Option<str> needs { std.sys.Clock } fails { lab.Error } {
+    while t.pump(0)? {}
+    t.taken(id)
+}
+
+priv fn Talk.taken(mut t: Talk, id: u64) -> Option<str> {
+    let out: Option<str> = .None
+    for (n, line) in t.came { if n == id { out = .Some(line.clone()) } }
+    t.came.retain { c => c.0 != id }
+    out
+}
+
+/// The answer to `id`, waited for.
+pub fn Talk.heard(mut t: Talk, id: u64, what: str, within_ms: u64 = ANSWER_MS) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let until = lab.now_ms() + within_ms
+    while true {
+        if t.taken(id) is .Some(line) { return line }
+        let now = lab.now_ms()
+        if now >= until { fail lab.trouble("no answer to $what in $within_ms ms\n${t.proc.err()}") }
+        let _ = t.pump(until - now)?
+    }
+    ""
+}
+
+/// Closes its input, and still listens.
+pub fn Talk.finish(mut t: Talk) needs { std.sys.Process } { t.proc.end() }
+
+/// Closes its input. It answers what it still has to, and ends.
+pub fn Talk.end(mut t: Talk) -> i64 needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    t.proc.end()
+    t.proc.wait(ANSWER_MS)?
+}
+
+pub fn Talk.pid(t: Talk) -> u32 { t.proc.pid() }
+pub fn Talk.err(t: Talk) -> str { t.proc.err() }
+
+/// Fails when it said anything that nobody asked for.
+pub fn Talk.quiet(t: Talk, when: str) fails { lab.Error } {
+    if !t.stray.is_empty() { fail lab.trouble("it said something unasked $when: ${t.stray[0]}") }
+}
+
+/// Passes when `got` was refused with words that have `part` in them, and gives those words.
+pub fn refused(got: Result<str, lab.Error>, part: str, what: str) -> str fails { lab.Error } {
+    match got {
+        .Ok(answer) => fail lab.trouble("$what was not refused: $answer"),
+        .Err(e) => {
+            if e.message.is_empty() { fail lab.trouble("$what was refused without a word") }
+            lab.has(e.message, part, what)?
+            e.message.clone()
+        },
+    }
+}
+
+/// An anchor on lines of a changed declaration, from the answer that opened the change.
+pub fn anchor(opened: str, name: str, line: u64) -> str fails { lab.Error } {
+    for file in lab.items(opened, "change.files")? {
+        for unit in lab.items(file, "units")? {
+            if lab.text(unit, "name")? != name { continue }
+            return lab.object([("unit", lab.at(unit, "key")?), ("path", lab.at(file, "path")?), ("side", "\"head\""), ("lines", "{\"start\":$line,\"end\":$line}"), ("quote", "\"\"")])
+        }
+    }
+    fail lab.trouble("the change has no declaration $name")
+}

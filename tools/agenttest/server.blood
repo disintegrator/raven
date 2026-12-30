@@ -1,0 +1,102 @@
+namespace agenttest
+
+/// A language server of the least kind, for one case: `def NAME` defines, any other line with the name uses it.
+/// It knows the files it was given open, and answers until its input ends.
+pub fn language_server() -> u8 needs { std.sys.Stdio } {
+    let docs: Vec<(str, str)> = []
+    let rx = std.bytes.Bytes.new()
+    while true {
+        match try next_message(mut rx) {
+            .Ok(.Some(m)) => if (try take(mut docs, m)) is .Err(e) {
+                std.sys.Stdio.eprintln("language server: ${e.message}")
+                return 1
+            },
+            .Ok(.None) => return 0,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("language server: ${e.message}")
+                return 1
+            },
+        }
+    }
+    0
+}
+
+/// `.None` once its input has ended.
+priv fn next_message(mut rx: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { lab.Error } {
+    while true {
+        let text = std.text.from_utf8_lossy(rx)
+        if (try text.find("\r\n\r\n")) is .Ok(end) {
+            let length: u64 = 0
+            let head: str = text[..end].clone()
+            for line in head.split("\r\n") {
+                if !std.text.ascii_lower_str(line).starts_with("content-length:") { continue }
+                length = std.num.parse_u64(line[15..].trim()) catch { std.Malformed { .. } | std.Overflow { .. } => fail lab.trouble("no length: $line") }
+            }
+            if rx.len() >= end + 4 + length {
+                let body = std.text.from_utf8_lossy(rx.view_of()[end + 4..end + 4 + length])
+                rx.consume(end + 4 + length)
+                return .Some(body)
+            }
+        }
+        let n = std.sys.Stdio.read_in_max(mut rx, 65_536) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { return .None }
+    }
+    .None
+}
+
+priv fn reply(body: str) needs { std.sys.Stdio } fails { lab.Error } {
+    // In two parts, so that a reader that takes a read for a message is found out.
+    for part in ["Content-Length: ${body.len()}\r\n", "\r\n$body"] {
+        std.sys.Stdio.write_out(part) catch { std.sys.IoError { .. } => fail lab.trouble("nobody reads") }
+    }
+}
+
+priv fn take(mut docs: Vec<(str, str)>, m: str) needs { std.sys.Stdio } fails { lab.Error } {
+    if !lab.present(m, "method")? { return }
+    let method = lab.text(m, "method")?
+    let asked = lab.present(m, "id")?
+    let result: str = match method {
+        "initialize" => "{\"capabilities\":{},\"serverInfo\":{\"name\":\"fixture\",\"version\":\"v1.0\"}}",
+        "textDocument/didOpen" => {
+            docs.push((lab.text(m, "params.textDocument.uri")?, lab.text(m, "params.textDocument.text")?))
+            "null"
+        },
+        "textDocument/definition" => places(docs, m, true)?,
+        "textDocument/references" => places(docs, m, false)?,
+        "textDocument/implementation" => "[]",
+        _ => "null",
+    }
+    if asked { reply("{\"jsonrpc\":\"2.0\",\"id\":${lab.at(m, "id")?},\"result\":$result}")? }
+}
+
+priv fn word_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// Where the word asked about is defined, or used. The files of the case are ASCII, so bytes are characters.
+priv fn places(docs: Vec<(str, str)>, m: str, defined: bool) -> str fails { lab.Error } {
+    let uri = lab.text(m, "params.textDocument.uri")?
+    let at = lab.num(m, "params.position.character")?.to_u64()
+    let row = lab.num(m, "params.position.line")?.to_u64()
+    let word = ""
+    for (name, text) in docs {
+        let lines = text.split("\n")
+        if name != uri || row >= lines.len() || at >= lines[row].len() { continue }
+        let line = lines[row]
+        let from = at
+        let to = at
+        while from > 0 && word_byte(line.byte(from - 1)) { from -= 1 }
+        while to < line.len() && word_byte(line.byte(to)) { to += 1 }
+        word = line[from..to].clone()
+    }
+    let out: Vec<str> = []
+    if !word.is_empty() {
+        for (name, text) in docs {
+            let lines = text.split("\n")
+            for i in 0..lines.len() {
+                let found = lines[i].find(word) catch { std.NotFound { .. } => continue }
+                if lines[i].starts_with("def ") != defined { continue }
+                out.push("{\"uri\":${lab.quote(name)},\"range\":{\"start\":{\"line\":$i,\"character\":$found},\"end\":{\"line\":$i,\"character\":${found + word.len()}}}}")
+            }
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}

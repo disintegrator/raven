@@ -1,0 +1,185 @@
+/// The canvas: side trips, lanes, the map, lookups, history.
+namespace webtest
+
+pub fn canvas_cases(mut s: lab.Suite) needs { System } {
+    match move (try Stage.open(Setting { width: 1400 })) {
+        .Err(e) => s.case("canvas: opens", .Err(e)),
+        .Ok(stage) => {
+            let t = move stage
+            defer Stage.close(move t)
+            s.case("a name pressed opens beside the code, joined to where it was", try beside(mut t))
+            s.case("unchanged files are searched when asked, and open read-only", try unchanged(mut t))
+            s.case("a second trip from one panel starts a lane below, and keys go about", try lanes(mut t))
+            s.case("what is open is gone back to, not opened twice", try not_twice(mut t))
+            s.case("the map shows everything, goes to a panel, and closes one with or without what it led to", try map(mut t))
+            s.case("a file’s tree is taken over only when nothing was opened from it", try taken_over(mut t))
+            s.case("the canvas comes back after a reload", try comes_back(mut t))
+            s.case("every tree closes, down to none", try all_closed(mut t))
+            s.case("how a declaration came to be, and its commits", try history(mut t))
+            s.case("the history lane names the commit of each run of lines", try history_lane(mut t))
+            s.case("widths: half, two thirds, all of it", try widths(mut t))
+            s.case("canvas: nothing went wrong unseen", try t.quiet())
+        },
+    }
+}
+
+/// The names of all panels, in order of the alphabet.
+priv fn names(mut t: Stage) -> Vec<str> needs { System } fails { lab.Error } {
+    let all = t.b.texts(t.f.css(".panel .head .name b"))?
+    all.sort()
+    all
+}
+
+/// Presses a name in the code.
+priv fn look(mut t: Stage, text: str, name: str) needs { System } fails { lab.Error } {
+    t.b.click(t.row(text).css(".t a").has(name).first())?
+}
+
+priv fn in_view(mut t: Stage, name: str) needs { System } fails { lab.Error } {
+    let box = t.b.box(t.panel(name))?
+    let sight = t.b.box(t.f.css("#pane"))?
+    lab.check(box.x >= sight.x - 1.0 && box.x + box.width <= sight.x + sight.width + 1.0, "$name is wholly in view: ${box.x} to ${box.x + box.width}")?
+}
+
+priv fn beside(mut t: Stage) needs { System } fails { lab.Error } {
+    look(mut t, "return Hello(name) + \"!!\"", "Hello")?
+    let hello = t.panel("name: Hello")
+    t.b.wait(hello)?
+    t.b.wait(hello.button("greet/greet.go:4"))?
+    t.count(t.f.css(".links path"), 1, "lines from panel to panel")?
+    in_view(mut t, "name: Hello")?
+    in_view(mut t, "file: greet/greet.go")?
+    t.shot("name")?
+}
+
+priv fn unchanged(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.button("Look in unchanged files too"))?
+    t.b.click(t.panel("name: Hello").button("greet/use.go:5"))?
+    t.b.wait(t.panel("place: "))?
+    let line = t.row("return Hello(\"you\")")
+    t.b.wait(line)?
+    lab.same(t.b.text(line.css(".t1"))?, "return", "the keyword in a file outside the change")?
+    // It isn't in the change: nothing of the review can be written on it, but a note can.
+    t.b.wait(t.button("/^Note/"))?
+    t.count(t.button("/^Comment/"), 0, "ways to comment outside the change")?
+    t.shot("place")?
+}
+
+priv fn lanes(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^greet\\.go$/")?
+    look(mut t, "func Shout", "Shout")?
+    let shout = t.panel("name: Shout")
+    t.b.wait(shout)?
+    let a = t.b.box(shout)?
+    let b = t.b.box(t.panel("name: Hello"))?
+    lab.same(a.x, b.x, "both trips start at one place, across")?
+    lab.check(a.y > b.y + b.height, "the second is below the first: ${a.y}, ${b.y + b.height}")?
+    // The file spans both lanes, and stands beside the lower one too.
+    lab.same(t.b.box(t.panel("file: greet/greet.go"))?.y, a.y, "the file beside the lower lane")?
+    t.key("K")?
+    t.until("document.querySelector('.focused .name b').textContent !== 'Shout'")?
+    t.key("h")?
+    lab.same(t.focus_name()?, "greet.go", "the panel it was opened from")?
+    t.key("l")?
+    lab.same(t.focus_name()?, "Hello", "the panel it goes on to")?
+    t.shot("lanes")?
+}
+
+priv fn not_twice(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("Escape")?
+    t.key("Escape")?
+    look(mut t, "func Hello", "Hello")?
+    t.until("document.querySelector('.focused .name b').textContent === 'Hello'")?
+    t.count(t.panel("name: Hello"), 1, "panels of one name")?
+    lab.same(names(mut t)?, ["Hello", "Shout", "greet.go", "use.go:5"], "what is open")?
+}
+
+priv fn map(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("m")?
+    t.b.wait(t.f.css("#pane.map"))?
+    let sight = t.b.box(t.f.css("#pane"))?
+    let panels = t.f.css(".panel")
+    let n = t.b.count(panels)?
+    lab.same(n, 4, "panels on the map")?
+    for i in 0..n {
+        let box = t.b.box(panels.nth(i))?
+        lab.check(box.x >= sight.x && box.y >= sight.y && box.x + box.width <= sight.x + sight.width && box.y + box.height <= sight.y + sight.height, "panel $i is wholly on the map")?
+    }
+    t.shot("map")?
+    t.b.click(t.button("=Close Shout"))?
+    t.b.gone(t.panel("name: Shout"))?
+    t.b.click(t.f.css(".card-name").has("use.go:5"))?
+    t.b.wait(t.f.css("#pane:not(.map)"))?
+    lab.same(t.focus_name()?, "use.go:5", "the panel gone to")?
+    t.key("h")?
+    t.key("x")? // Hello alone: what it led to stays, one step in
+    lab.same(names(mut t)?, ["greet.go", "use.go:5"], "what is open")?
+    lab.same(t.b.text(t.panel("place: ").css(".from"))?, "from greet.go", "what it hangs from now")?
+}
+
+priv fn taken_over(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^web\\/page\\.html/")?
+    t.press("/^data\\/large\\.txt/")?
+    t.until("document.querySelector('.focused .name b').textContent === 'large.txt'")?
+    lab.same(names(mut t)?, ["greet.go", "large.txt", "use.go:5"], "what is open")?
+}
+
+priv fn comes_back(mut t: Stage) needs { System } fails { lab.Error } {
+    t.kept("large.txt beside the rest") { r => (lab.text(focused_in(r)?, "target.path") ?? "") == "data/large.txt" && lab.count(r, "canvas.panels")? == 3 }?
+    t.load()?
+    t.b.wait_attached(t.f.css(".panel[data-kind=\"place\"]"))?
+    lab.same(names(mut t)?, ["greet.go", "large.txt", "use.go:5"], "what is open")?
+    lab.same(t.focus_name()?, "large.txt", "the panel in focus")?
+    t.b.wait(t.row("row 10: the quick brown fox jumps"))?
+}
+
+priv fn all_closed(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("x")?
+    lab.same(t.focus_name()?, "greet.go", "the panel in focus once another tree closed")?
+    t.press("/^Close side trips/")?
+    t.until("document.querySelectorAll('.panel').length === 1")?
+    lab.same(names(mut t)?, ["greet.go"], "what is open")?
+    t.key("x")?
+    t.b.wait(t.f.text("Nothing is open"))?
+    t.press("/^greet\\/greet\\.go/")?
+    t.b.wait(t.row("func Hello"))?
+}
+
+priv fn history(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.focused().css(".unit").has("Hello").button("History"))?
+    let past = t.panel("history: ")
+    t.b.wait(past.text("2 commits shaped these lines"))?
+    t.b.wait(past.css(".row").has("\"Hey, \"").first())?
+    t.shot("history")?
+    t.b.click(past.button("/^#12/"))?
+    let commit = t.panel("commit: ")
+    t.b.wait(commit.role("heading", "/^Greet people less loudly/"))?
+    t.b.click(commit.button("/^greet\\/greet\\.go/"))?
+    t.b.wait(commit.css(".row").has("\"Hi, \""))?
+    t.shot("commit")?
+    t.key("x")?
+    t.b.gone(commit)?
+    t.key("x")?
+    t.b.gone(past)?
+}
+
+priv fn history_lane(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("b")?
+    let lane = t.focused().css(".lane .link")
+    t.b.wait(lane.has("#12").first())?
+    lab.same(t.b.text(t.row("\"Hi, \"").css(".lane"))?, "#12", "the commit of the removed line")?
+    t.b.wait(t.focused().text("This removed line was added in").first())?
+    t.shot("lane")?
+    t.key("b")?
+    t.b.gone(lane)?
+}
+
+priv fn widths(mut t: Stage) needs { System } fails { lab.Error } {
+    let half = t.b.box(t.focused())?.width
+    for (times, words) in [(1.2f64, "two thirds"), (1.7, "all of it")] {
+        t.key("w")?
+        t.until("document.querySelector('.focused').getBoundingClientRect().width > ${half * times}") catch { lab.Error { message } => fail lab.trouble("$words: $message") }
+    }
+    t.key("w")?
+    t.until("Math.abs(document.querySelector('.focused').getBoundingClientRect().width - $half) < 2")?
+}

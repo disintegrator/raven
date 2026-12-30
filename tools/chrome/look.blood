@@ -1,0 +1,296 @@
+namespace chrome
+
+// Scripts in a document, and elements found the way a person or a screen reader would.
+
+/// Elements in a frame, looked for anew each time. A list of steps, which `LOOKER` goes through.
+@derive(Eq, Show)
+pub struct Locator { priv frame: Frame, priv steps: str }
+
+/// In points, from the corner of the page.
+@derive(Copy, Show)
+pub struct Rect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+@derive(Copy)
+pub enum State { Visible, Attached, Hidden, Detached }
+
+pub fn Frame.page(f: Frame) -> Page { f.page }
+pub fn Frame.css(f: Frame, selector: str) -> Locator { Locator { frame: f.clone(), steps: "[\"css\",${js(selector)}]" } }
+/// Those with a role, and a name like `name`. An empty one takes any.
+pub fn Frame.role(f: Frame, role: str, name: str) -> Locator { Locator { frame: f.clone(), steps: "[\"role\",${js(role)},${js(name)}]" } }
+pub fn Frame.button(f: Frame, name: str) -> Locator { f.role("button", name) }
+/// The innermost elements with that text.
+pub fn Frame.text(f: Frame, words: str) -> Locator { Locator { frame: f.clone(), steps: "[\"text\",${js(words)}]" } }
+/// The field with that label.
+pub fn Frame.label(f: Frame, words: str) -> Locator { Locator { frame: f.clone(), steps: "[\"label\",${js(words)}]" } }
+
+priv fn Locator.then(l: Locator, step: str) -> Locator { Locator { frame: l.frame.clone(), steps: "${l.steps},$step" } }
+pub fn Locator.css(l: Locator, selector: str) -> Locator { l.then("[\"css\",${js(selector)}]") }
+pub fn Locator.role(l: Locator, role: str, name: str) -> Locator { l.then("[\"role\",${js(role)},${js(name)}]") }
+pub fn Locator.button(l: Locator, name: str) -> Locator { l.role("button", name) }
+pub fn Locator.text(l: Locator, words: str) -> Locator { l.then("[\"text\",${js(words)}]") }
+pub fn Locator.label(l: Locator, words: str) -> Locator { l.then("[\"label\",${js(words)}]") }
+/// Of these, the ones with that text in them.
+pub fn Locator.has(l: Locator, words: str) -> Locator { l.then("[\"has\",${js(words)}]") }
+pub fn Locator.pressed(l: Locator, on: bool) -> Locator { l.then("[\"pressed\",$on]") }
+pub fn Locator.first(l: Locator) -> Locator { l.nth(0) }
+pub fn Locator.last(l: Locator) -> Locator { l.then("[\"nth\",-1]") }
+pub fn Locator.nth(l: Locator, n: u64) -> Locator { l.then("[\"nth\",$n]") }
+pub fn Locator.and(l: Locator, other: Locator) -> Locator { l.then("[\"and\",[${other.steps}]]") }
+pub fn Locator.or(l: Locator, other: Locator) -> Locator { l.then("[\"or\",[${other.steps}]]") }
+
+/// `R` in every script.
+priv const LOOKER: str = r#"(() => {
+  const mute = 'script,style,noscript,template';
+  const fold = (s) => s.replace(/[\u200b\u00ad]/g, '').replace(/\s+/g, ' ').trim();
+  const text = (e) => {
+    if (e.matches(mute)) return '';
+    if (!e.querySelector(mute)) return fold(e.textContent);
+    return fold([...e.childNodes].map((c) => c.nodeType === 3 ? c.data : c.nodeType === 1 ? text(c) : '').join(''));
+  };
+  const like = (want) => {
+    if (want.startsWith('=')) { const whole = fold(want.slice(1)); return (s) => s === whole; }
+    const re = /^\/([^]+)\/([a-z]*)$/.exec(want);
+    if (re) { const r = new RegExp(re[1], re[2]); return (s) => r.test(s); }
+    const part = fold(want).toLowerCase(); return (s) => s.toLowerCase().includes(part);
+  };
+  const seen = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && e.checkVisibility({ visibilityProperty: true }); };
+  const told = (e) => e.checkVisibility({ visibilityProperty: true }) && !e.closest('[aria-hidden="true"]');
+  const could = {
+    button: 'button,[role],input,summary', region: 'section,[role]', heading: 'h1,h2,h3,h4,h5,h6,[role]', textbox: 'input,textarea,[role],[contenteditable]',
+    link: 'a,area,[role]', checkbox: 'input,[role]', radio: 'input,[role]', dialog: 'dialog,[role]', listitem: 'li,[role]', img: 'img,svg,[role]',
+  };
+  const ordered = (all) => [...new Set(all)].sort((a, b) => a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1);
+  const inside = (roots, find) => roots.length === 1 ? find(roots[0]) : ordered(roots.flatMap(find));
+  const query = (roots, sel) => inside(roots, (r) => [...r.querySelectorAll(sel)]);
+  const innermost = (root, ok) => {
+    const all = [...root.querySelectorAll('*')].filter((e) => !e.closest('head') && ok(text(e)));
+    const set = new Set(all), over = new Set();
+    for (const e of all) for (let up = e.parentElement; up && !over.has(up); up = up.parentElement) if (set.has(up)) over.add(up);
+    return all.filter((e) => !over.has(e));
+  };
+  const all = (steps) => {
+    let at = [document];
+    for (const [what, a, b] of steps) {
+      if (what === 'css') at = query(at, a);
+      else if (what === 'role') { const ok = like(b); at = query(at, could[a] ?? '*').filter((e) => told(e) && e.computedRole === a && (b === '' || ok(fold(e.computedName ?? '')))); }
+      else if (what === 'text') { const ok = like(a); at = inside(at, (r) => innermost(r, ok)); }
+      else if (what === 'label') {
+        const ok = like(a), ids = (e) => (e.getAttribute('aria-labelledby') ?? '').split(/\s+/).map((id) => id && document.getElementById(id)).filter(Boolean);
+        at = query(at, 'input,textarea,select,button,[aria-label],[aria-labelledby]').filter((e) => [...[...(e.labels ?? []), ...ids(e)].map(text), fold(e.getAttribute('aria-label') ?? '')].some((s) => s && ok(s)));
+      }
+      else if (what === 'has') { const ok = like(a); at = at.filter((e) => ok(text(e))); }
+      else if (what === 'pressed') at = at.filter((e) => (e.getAttribute('aria-pressed') === 'true') === a);
+      else if (what === 'nth') at = [at.at(a)].filter(Boolean);
+      else if (what === 'and') { const other = new Set(all(a)); at = at.filter((e) => other.has(e)); }
+      else if (what === 'or') at = ordered([...at, ...all(a)]);
+    }
+    return at;
+  };
+  const say = (e) => { const s = e.cloneNode(false).outerHTML; return s.length > 200 ? s.slice(0, 200) + '…' : s; };
+  /** The one element. None is `undefined`; more than one is a mistake in the test. */
+  const one = (steps) => { const found = all(steps); if (found.length > 1) throw new Error(`strict: ${found.length} elements match: ${found.slice(0, 3).map(say).join(' ')}`); return found[0]; };
+  const off = (e) => e.matches(':disabled') || !!e.closest('[aria-disabled="true"]');
+  const frame = () => new Promise((ok) => { const t = setTimeout(ok, 100); requestAnimationFrame(() => { clearTimeout(t); ok(); }); });
+  /** Where to press an element, as `{x, y}`, or why it can't be yet, as `{not}`. */
+  const aim = async (steps, spot, force) => {
+    const e = one(steps);
+    if (!e) return { not: 'there is none' };
+    if (!seen(e)) return { not: 'it is not visible' };
+    if (!force && off(e)) return { not: 'it is disabled' };
+    e.scrollIntoViewIfNeeded();
+    const was = e.getBoundingClientRect();
+    await frame(); await frame();
+    if (!e.isConnected) return { not: 'it went away' };
+    const box = e.getBoundingClientRect();
+    if (!force && ['x', 'y', 'width', 'height'].some((k) => box[k] !== was[k])) return { not: 'it moves' };
+    let x, y;
+    if (spot) { x = box.x + spot[0]; y = box.y + spot[1]; } else {
+      // A link over two lines has nothing in the middle of its box.
+      const parts = [...e.getClientRects()].map((r) => ({ l: Math.max(r.left, 0), t: Math.max(r.top, 0), r: Math.min(r.right, innerWidth), b: Math.min(r.bottom, innerHeight) })).filter((r) => r.r - r.l > 0.9 && r.b - r.t > 0.9);
+      if (!parts.length) return { not: 'it is outside the view' };
+      x = (parts[0].l + parts[0].r) / 2; y = (parts[0].t + parts[0].b) / 2;
+    }
+    if (!force) {
+      let hit = document.elementFromPoint(x, y);
+      while (hit?.shadowRoot?.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit) hit = hit.shadowRoot.elementFromPoint(x, y);
+      if (!hit) return { not: 'it is outside the view' };
+      const label = hit.closest('label');
+      if (!e.contains(hit) && !hit.contains(e.getRootNode().host ?? null) && label?.control !== e) return { not: `${say(hit)} is over it` };
+    }
+    return { x, y };
+  };
+  return { all, one, text, seen, off, aim, say };
+})()"#
+
+/// The JSON of what an expression comes to, in the document's own world and under its own policy. A promise is
+/// waited for. In it `R` finds elements.
+pub fn Browser.eval(mut b: Browser, f: Frame, expression: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(b.tabs[f.page.n].options.wait_ms)
+    // A document that is being replaced has no world for a moment.
+    while world_of(b, id_of(b, f)) is .None { if !take_in(mut b, until)? { fail trouble("The frame is gone. There are: ${std.text.join(b.frame_urls(f.page), ", ")}") } }
+    run(mut b, f, expression)?
+}
+
+priv fn run(mut b: Browser, f: Frame, expression: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let .Some(w) = world_of(b, id_of(b, f)) else { fail trouble("The frame has no document now") }
+    let said = b.send(w.session, "Runtime.evaluate", "{\"uniqueContextId\":${js(w.unique)},\"awaitPromise\":true,\"returnByValue\":true,\"expression\":${js("(async (R) => (\n$expression\n))($LOOKER)")}}")?
+    value_of(said)?
+}
+
+priv fn value_of(said: str) -> str fails { lab.Error } {
+    if !field(said, "exceptionDetails").is_empty() {
+        let why = field(said, "exceptionDetails.exception.description")
+        if why.is_empty() { why = "${field(said, "exceptionDetails.text")} ${field(said, "exceptionDetails.exception.value")}" }
+        fail trouble("The page threw: $why")
+    }
+    let odd = field(said, "result.unserializableValue")
+    if !odd.is_empty() { return odd }
+    let c = std.json.Cursor.new(std.bytes.of_str(said))
+    try {
+        if c.field("result")?.get_field("value")? is .Some(v) { text_of(v.raw()?) } else { "null" }
+    } catch { std.json.Bad { .. } => "null" }
+}
+
+pub fn Browser.eval_str(mut b: Browser, f: Frame, expression: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { string(b.eval(f, expression)?)? }
+pub fn Browser.eval_bool(mut b: Browser, f: Frame, expression: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.eval(f, "!!($expression)")? == "true" }
+pub fn Browser.eval_f64(mut b: Browser, f: Frame, expression: str) -> f64 needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let said = b.eval(f, expression)?
+    std.num.parse_f64(said) catch { std.Malformed { .. } => fail trouble("$expression is no number: $said") }
+}
+pub fn Browser.eval_u64(mut b: Browser, f: Frame, expression: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let said = b.eval(f, expression)?
+    std.num.parse_u64(said) catch { std.Malformed { .. } | std.Overflow { .. } => fail trouble("$expression is no whole number: $said") }
+}
+
+priv fn string(json: str) -> str fails { lab.Error } { std.json.decode<str>(json) catch { std.json.Bad { .. } => fail trouble("No text, but $json") } }
+
+/// Waits until an expression is true enough for JavaScript, and answers its JSON.
+pub fn Browser.until(mut b: Browser, f: Frame, expression: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.until_for(f, expression, b.tabs[f.page.n].options.wait_ms)? }
+
+/// Also a script that throws is run again: what it looks for may not be there yet.
+pub fn Browser.until_for(mut b: Browser, f: Frame, expression: str, ms: u64) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(ms)
+    let last = ""
+    loop {
+        match try run(mut b, f, "(async (v) => [!!(v = await v), v])($expression)") {
+            .Ok(said) => {
+                if field_at(said, 0) == "true" { return field_at(said, 1) }
+                last = "It was ${field_at(said, 1)}"
+            },
+            .Err(e) => last = e.message,
+        }
+        if std.sys.Clock.now() >= until { fail trouble("It never came to $expression. ${last[..last.floor_char_boundary(std.num.min<u64>(last.len(), 2000))]}") }
+        rest(mut b, until)?
+    }
+}
+
+priv fn field_at(json: str, i: u64) -> str {
+    let c = std.json.Cursor.new(std.bytes.of_str(json))
+    try { text_of(c.index(i)?.raw()?) } catch { std.json.Bad { .. } => "null" }
+}
+
+/// Lets a moment pass before it is looked again, reading what Chrome says meanwhile.
+priv fn rest(mut b: Browser, until: u64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let moment = std.num.min<u64>(after(25), until)
+    while take_in(mut b, moment)? {}
+}
+
+/// What an expression over the one element `e` comes to, once there is one.
+priv fn of_one(mut b: Browser, l: Locator, expression: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(b.tabs[l.frame.page.n].options.wait_ms)
+    let last = "There is none"
+    loop {
+        match try run(mut b, l.frame, "(async (e) => e ? [await ($expression)] : null)(R.one([${l.steps}]))") {
+            .Ok(said) => if said != "null" { return field_at(said, 0) },
+            .Err(e) => { if e.message.contains("strict: ") { fail trouble("$l: ${e.message}") }
+                last = e.message },
+        }
+        if std.sys.Clock.now() >= until { fail trouble("$l: $last") }
+        rest(mut b, until)?
+    }
+}
+
+/// Waits until the one element is as said. For `Hidden`, that nothing visible matches; for `Detached`, nothing at all.
+pub fn Browser.wait_for(mut b: Browser, l: Locator, state: State, ms: u64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let (so, what) = match state {
+        .Visible => ("(e => e ? R.seen(e) : false)(R.one(S))", "visible"),
+        .Attached => ("!!R.one(S)", "there"),
+        .Hidden => ("!R.all(S).some(R.seen)", "hidden"),
+        .Detached => ("!R.all(S).length", "gone"),
+    }
+    let until = after(ms)
+    let last = ""
+    loop {
+        match try run(mut b, l.frame, "((S) => $so)([${l.steps}])") {
+            .Ok(said) => if said == "true" { return },
+            .Err(e) => { if e.message.contains("strict: ") { fail trouble("$l: ${e.message}") }
+                last = " ${e.message}" },
+        }
+        if std.sys.Clock.now() >= until {
+            let there = run(mut b, l.frame, "R.all([${l.steps}]).slice(0, 3).map(R.say).join(' ') || 'nothing'") ?? "no document"
+            fail trouble("$l was never $what in $ms ms. It finds $there.$last")
+        }
+        rest(mut b, until)?
+    }
+}
+
+pub fn Browser.wait(mut b: Browser, l: Locator) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.wait_for(l, .Visible, wait_of(b, l))? }
+pub fn Browser.wait_attached(mut b: Browser, l: Locator) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.wait_for(l, .Attached, wait_of(b, l))? }
+pub fn Browser.gone(mut b: Browser, l: Locator) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.wait_for(l, .Hidden, wait_of(b, l))? }
+priv fn wait_of(b: Browser, l: Locator) -> u64 { b.tabs[l.frame.page.n].options.wait_ms }
+
+/// Whether any is visible now.
+pub fn Browser.holds(mut b: Browser, l: Locator) -> bool needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.eval(l.frame, "R.all([${l.steps}]).some(R.seen)")? == "true" }
+pub fn Browser.visible(mut b: Browser, l: Locator) -> bool needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.holds(l)? }
+pub fn Browser.count(mut b: Browser, l: Locator) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.eval_u64(l.frame, "R.all([${l.steps}]).length")? }
+/// Its whole text, as it is in the document.
+pub fn Browser.text(mut b: Browser, l: Locator) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { string(of_one(mut b, l, "e.textContent")?)? }
+/// The text of each, as many as there are now.
+pub fn Browser.texts(mut b: Browser, l: Locator) -> Vec<str> needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let said = b.eval_all(l, "all => all.map((e) => e.textContent)")?
+    std.json.decode<Vec<str>>(said) catch { std.json.Bad { .. } => fail trouble("No texts, but $said") }
+}
+pub fn Browser.value(mut b: Browser, l: Locator) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { string(of_one(mut b, l, "e.value")?)? }
+pub fn Browser.attr(mut b: Browser, l: Locator, name: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let said = of_one(mut b, l, "e.getAttribute(${js(name)})")?
+    if said == "null" { .None } else { .Some(string(said)?) }
+}
+pub fn Browser.disabled(mut b: Browser, l: Locator) -> bool needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { of_one(mut b, l, "R.off(e)")? == "true" }
+/// Calls a function with the one element.
+pub fn Browser.eval_on(mut b: Browser, l: Locator, function: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { of_one(mut b, l, "($function)(e)")? }
+/// Calls a function with all of them, also with none.
+pub fn Browser.eval_all(mut b: Browser, l: Locator, function: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.eval(l.frame, "($function)(R.all([${l.steps}]))")? }
+
+/// Where the one element is on the page, once it is visible.
+pub fn Browser.box(mut b: Browser, l: Locator) -> Rect needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    b.wait(l)?
+    let r = rect(of_one(mut b, l, "(r => [r.x, r.y, r.width, r.height])(e.getBoundingClientRect())")?)?
+    let (x, y) = offset(mut b, l.frame)?
+    Rect { x: r.x + x, y: r.y + y, ..r }
+}
+
+priv fn rect(said: str) -> Rect fails { lab.Error } {
+    let n = std.json.decode<Vec<f64>>(said) catch { std.json.Bad { .. } => fail trouble("No box, but $said") }
+    if n.len() != 4 { fail trouble("No box, but $said") }
+    Rect { x: n[0], y: n[1], width: n[2], height: n[3] }
+}
+
+/// Where a frame's own corner is on the page: that of every frame it is in, added up.
+priv fn offset(mut b: Browser, f: Frame) -> (f64, f64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let at = id_of(b, f)
+    loop {
+        let parent = ""
+        for v in b.views { if v.id == at { parent = v.parent.clone() } }
+        if parent.is_empty() { return (x, y) }
+        let session = b.session_of(Frame { page: f.page, id: parent.clone() })
+        let node = field(b.send(session, "DOM.getFrameOwner", "{\"frameId\":${js(at)}}")?, "backendNodeId")
+        let object = field(b.send(session, "DOM.resolveNode", "{\"backendNodeId\":$node}")?, "object.objectId")
+        let said = b.send(session, "Runtime.callFunctionOn", "{\"objectId\":${js(object)},\"returnByValue\":true,\"functionDeclaration\":\"function () { const r = this.getBoundingClientRect(), s = getComputedStyle(this); return [r.x + this.clientLeft + parseFloat(s.paddingLeft), r.y + this.clientTop + parseFloat(s.paddingTop), 0, 0]; }\"}")?
+        let r = rect(value_of(said)?)?
+        x += r.x
+        y += r.y
+        at = parent
+    }
+}

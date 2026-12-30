@@ -1,0 +1,271 @@
+/// A shared file in Chrome: made by the page raven serves, read from disk with nothing around it and no
+/// network, and back into the review it came from. Each case goes on from where the last one ended.
+namespace returnfile
+
+priv const WAIT_MS: u64 = 8000
+
+priv struct Trip {
+    at: Site
+    file: str = ""
+    copy: str = ""
+    /// Where the file is read.
+    page: Option<chrome.Page> = .None
+    /// What every page complained of, and asked for.
+    noise: Vec<str> = []
+    asked: Vec<str> = []
+}
+
+/// The reader's page, once the first case gave them the file.
+priv fn Trip.reading(t: Trip) -> chrome.Page fails { lab.Error } {
+    let .Some(p) = t.page else { fail lab.trouble("there is no shared file to read: the case before failed") }
+    p
+}
+
+/// A page closes, and what it did is kept.
+priv fn Trip.leave(mut t: Trip, mut b: chrome.Browser, p: chrome.Page) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    t.hear(b, p)
+    b.close_page(p)?
+}
+
+priv fn Trip.hear(mut t: Trip, b: chrome.Browser, p: chrome.Page) {
+    for n in b.noise(p) { t.noise.push(n.clone()) }
+    for url in b.requests(p) { t.asked.push(url.clone()) }
+}
+
+/// Opens a file in a browser that has never seen the review, with no network.
+priv fn read_file(mut b: chrome.Browser, path: str, script: str, dialogs: chrome.Dialogs) -> chrome.Page needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let p = b.page(chrome.PageOptions { offline: true, wait_ms: WAIT_MS, script: script.clone(), dialogs })?
+    b.goto(p, "file://$path")?
+    b.wait(p.main().button("/^Save a copy/").first())?
+    p
+}
+
+priv fn row(f: chrome.Frame, text: str) -> chrome.Locator { f.css(".row").has(text).first() }
+priv fn card(f: chrome.Frame, text: str) -> chrome.Locator { f.css(".card.comment").has(text) }
+
+/// Writes a comment on a line, as a person does.
+priv fn write_on(mut b: chrome.Browser, p: chrome.Page, f: chrome.Frame, line: str, words: str) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    b.click(row(f, line).css(".t"))?
+    b.key(p, "c")?
+    b.wait(f.css("textarea").first())?
+    b.type(p, words)?
+    b.key(p, "Control+Enter")?
+}
+
+/// Takes a download out of the browser's folder. Its name is what the page called it.
+priv fn downloaded(mut b: chrome.Browser, p: chrome.Page, name: str, to: str) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let got = b.download(p)?
+    lab.same(got.name, name, "the file's name")?
+    lab.write(to, lab.read(got.path)?)?
+}
+
+/// A file but for its review, as text that doesn't tell how a browser writes markup down.
+priv fn shell(path: str) -> str needs { std.sys.Fs } fails { lab.Error } {
+    let html = lab.read(path)?.replace(held(path)?, "").replace("hidden=\"\"", "hidden")
+    let out = std.bytes.Bytes.with_capacity(html.len())
+    let gap = false
+    for b in std.bytes.of_str(html) {
+        if b == ' ' || (b >= 9 && b <= 13) { gap = true; continue }
+        if gap { out.push_byte(' '); gap = false }
+        out.push_byte(b)
+    }
+    let text = std.text.from_utf8_lossy(out)
+    for tag in ["</body>", "</html>", "<head>", "<html lang=\"en\">"] { text = text.replace(" $tag", tag).replace("$tag ", tag) }
+    std.text.ascii_lower_str(text).trim().clone()
+}
+
+priv fn same_page(one: str, two: str) needs { std.sys.Fs } fails { lab.Error } {
+    let (a, b) = (shell(one)?, shell(two)?)
+    let least = std.num.min(a.len(), b.len())
+    let at: u64 = 0
+    while at < least && a.byte(at) == b.byte(at) { at += 1 }
+    if at == a.len() && at == b.len() { return }
+    fail lab.trouble("the two files are different pages from byte $at: ${near(a, at)} and ${near(b, at)}")
+}
+
+priv fn near(text: str, at: u64) -> str {
+    text[text.floor_char_boundary(at)..text.floor_char_boundary(std.num.min(at + 80, text.len()))].clone()
+}
+
+priv fn asked_in(data: str) -> Vec<str> fails { lab.Error } {
+    let out: Vec<str> = []
+    for k in lab.items(data, "known")? { out.push(lab.text(k, "asked")?) }
+    out.sort()
+    out
+}
+
+priv fn shares(mut b: chrome.Browser, mut t: Trip, w: lab.World) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let _ = host(w, t.at, [inquiry("It calls `A`:\n\n```mermaid\nflowchart LR\n  B --> A\n```\n", "[{\"path\":\"b.go\",\"lines\":{\"start\":4,\"end\":4},\"body\":\"The only caller of `A`.\"}]")], true)?
+    let link = w.ok(["review", t.at.repo.clone(), "--no-wait", "--no-pr", "--no-tailscale", "--no-open", "--state", t.at.state.clone()])?
+    let p = b.page(chrome.PageOptions { wait_ms: WAIT_MS })?
+    b.goto(p, link.trim())?
+    let f = b.frame(p, "")?
+    b.wait(f.button("/^a\\.go/").first())?
+    b.press_at(f.button("/^a\\.go/").first())?
+    write_on(mut b, p, f, "new()", "Why new? <img src=x onerror=\"document.title=1\">")?
+    b.wait(card(f, "Not sent"))?
+    b.click(row(f, "func A()").css(".t").text("=A"))?
+    b.wait(f.role("region", "name: A").first())?
+    b.press_at(f.button("=Share").first())?
+    b.click(f.button("Save the file"))?
+    t.file = "${w.dir}/review.html"
+    downloaded(mut b, p, "repo-main.raven.html", t.file)?
+    // This one is served, so its requests say nothing about the file.
+    for n in b.noise(p) { t.noise.push(n.clone()) }
+    b.close_page(p)?
+    // The command makes the same page around it, and asks the same for it.
+    let other = "${w.dir}/command.html"
+    let _ = w.ok(["share", t.at.repo.clone(), "--state", t.at.state.clone(), "--out", other.clone()])?
+    same_page(t.file, other)?
+    lab.lacks(lab.read(t.file)?, w.dir, "the file")?
+    let known = asked_in(held(t.file)?)?
+    lab.same(known, asked_in(held(other)?)?, "what the two files answer")?
+    lab.has(std.text.join(known, "\n"), "\"look_up\"", "what the file answers")?
+    t.page = .Some(read_file(mut b, t.file, "", .Dismiss)?)
+}
+
+priv fn opens(mut b: chrome.Browser, t: Trip) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let p = t.reading()?
+    let f = p.main()
+    b.wait(row(f, "new()"))?
+    lab.same(b.title(p)?, "repo: main, reviewed by Ada", "the title")?
+    let theirs = card(f, "Why new?")
+    b.wait(theirs)?
+    lab.has(b.text(theirs)?, "<img src=x", "the author's words")?
+    lab.same(b.count(theirs.css("img"))?, 0, "images made of them")?
+    lab.same(b.count(theirs.button("/Edit|Delete/"))?, 0, "ways to change them")?
+    for gone in ["/^Refresh/", "/^Ask/", "/^Look again/", "/^Share/", "/^Rules/"] { lab.same(b.count(f.button(gone))?, 0, "buttons called $gone")? }
+    b.wait_attached(f.role("region", "name: A").first())?
+}
+
+priv fn walks(mut b: chrome.Browser, t: Trip) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let p = t.reading()?
+    let f = p.main()
+    b.press_at(f.button("/^Walk How it fits/").first())?
+    b.wait(f.text("It calls").first())?
+    b.wait_attached(f.css("svg").first())?
+    b.wait_attached(f.text("The only caller of").first())?
+    b.wait_attached(row(f, "func B()"))?
+    b.press_at(f.button("/^a\\.go/").first())?
+    b.wait(row(f, "new()"))?
+}
+
+priv fn writes(mut b: chrome.Browser, t: Trip) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let p = t.reading()?
+    let f = p.main()
+    b.click(f.role("textbox", "Your name").first())?
+    b.type(p, "Rae Reader")?
+    b.press_at(f.button("/^Sign with it/").first())?
+    b.gone(f.button("/^Sign with it/"))?
+    write_on(mut b, p, f, "new()", "Is </script> this right?")?
+    let mine = card(f, "this right?")
+    b.wait(mine.button("Edit"))?
+    lab.has(b.text(mine)?, "Rae Reader", "the reader's comment")?
+    b.click(f.css(".panel.focused").button("=Mark viewed").first())?
+    b.wait(f.button("/^a\\.go, modified, viewed/").first())?
+    b.reload(p)?
+    b.wait(mine)?
+    lab.same(b.value(f.role("textbox", "Your name").first())?, "Rae Reader", "the name after a reload")?
+    b.wait(f.button("/^a\\.go, modified, viewed/").first())?
+}
+
+priv fn saves(mut b: chrome.Browser, mut t: Trip, w: lab.World) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let p = t.reading()?
+    let before = lab.read(t.file)?
+    b.press_at(p.main().button("/^Save a copy/").first())?
+    t.copy = "${w.dir}/copy.html"
+    downloaded(mut b, p, "repo-main-rae-reader.raven.html", t.copy)?
+    lab.check(lab.read(t.file)? == before, "the file they were sent changed")?
+    same_page(t.copy, t.file)?
+    lab.same(times(lab.read(t.copy)?, "id=\"raven-data\""), 1, "elements that hold a review")?
+    let (was, now) = (held(t.file)?, held(t.copy)?)
+    lab.same(lab.text(now, "key")?, lab.text(was, "key")?, "the review it belongs to")?
+    lab.check(lab.text(now, "id")? != lab.text(was, "id")?, "the copy has the id of the file it was made from")?
+    lab.like(now, "{\"by\":\"Ada\",\"copied_by\":\"Rae Reader\"}", "whose copy it is")?
+    lab.equal(lab.at(now, "contents")?, lab.at(was, "contents")?, "the files in it")?
+    lab.same(lab.count(now, "review.comments")?, 2, "comments in it")?
+    lab.same(lab.text(now, "review.comments.0.author")?, "Ada", "who wrote the first")?
+    lab.same(lab.text(now, "review.comments.1.author")?, "Rae Reader", "who wrote the second")?
+}
+
+priv fn another_reader(mut b: chrome.Browser, mut t: Trip) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    if t.copy.is_empty() { fail lab.trouble("there is no copy: the case before failed") }
+    let p = read_file(mut b, t.copy, "", .Dismiss)?
+    let f = p.main()
+    b.wait(card(f, "this right?"))?
+    lab.same(b.count(f.css(".card.comment"))?, 2, "comments")?
+    lab.same(b.count(f.css(".card.comment").button("/Edit|Delete/"))?, 0, "ways to change them")?
+    t.leave(mut b, p)?
+}
+
+priv fn comes_home(t: Trip, w: lab.World) needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    if t.copy.is_empty() { fail lab.trouble("there is no copy: the case before failed") }
+    let args: Vec<str> = ["import", t.copy.clone(), "--repo", t.at.repo.clone(), "--state", t.at.state.clone()]
+    lab.same(w.ok(args)?, "Took in 1 new comment, from Rae Reader. Not sent yet.\n", "what import says")?
+    let r = review(w, t.at)?
+    lab.same(lab.count(r, "comments")?, 2, "comments")?
+    lab.like(lab.at(r, "comments.1")?, "{\"author\":\"Rae Reader\",\"body\":\"Is </script> this right?\",\"sent\":false,\"anchor\":${anchor(A, "a.go", 4, 4, "\tnew()")}}", "Rae's comment")?
+    lab.has(w.ok(args)?, "Nothing new in it.", "a second import")?
+}
+
+priv fn keeps_nothing(mut b: chrome.Browser, mut t: Trip) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    if t.file.is_empty() { fail lab.trouble("there is no shared file: the first case failed") }
+    let p = read_file(mut b, t.file, "Object.defineProperty(window, 'localStorage', { get() { throw new Error('refused') } })", .Hold)?
+    let f = p.main()
+    write_on(mut b, p, f, "new()", "Only here")?
+    b.wait(card(f, "Only here"))?
+    // What it says is drawn: this is its way out.
+    b.wait(f.button("/^Dismiss/").first())?
+    b.close_start(p)?
+    lab.same(b.dialog(p)?.kind, "beforeunload", "the question before it closes")?
+    b.answer_dialog(p, false)?
+    b.wait(card(f, "Only here"))?
+    // Once they are in a copy, nothing is lost and nothing is asked.
+    b.press_at(f.button("/^Save a copy/").first())?
+    let _ = b.download(p)?
+    let before = b.loads(p)
+    b.reload_start(p)?
+    b.wait_load(p, before)?
+    b.wait(row(f, "new()"))?
+    lab.same(b.count(card(f, "Only here"))?, 0, "comments that a browser kept which keeps none")?
+    t.leave(mut b, p)?
+}
+
+priv fn reaches_nothing(mut b: chrome.Browser, mut t: Trip) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let p = t.reading()?
+    t.hear(b, p)
+    lab.same(t.noise, [], "what the pages complained of")?
+    for url in t.asked { lab.check(url.starts_with("file:") || url.starts_with("blob:"), "a shared file asked for $url")? }
+    lab.check(!t.asked.is_empty(), "no request was seen, not even for the file")?
+    // Its own policy says no, and not only a browser without a network.
+    let tried = b.eval(p.main(), "(async () => {
+        const broke = []
+        document.addEventListener('securitypolicyviolation', e => broke.push(e.effectiveDirective))
+        const net = await fetch('https://example.com/').then(() => 'in', () => 'refused')
+        const script = document.createElement('script')
+        script.textContent = 'globalThis.ran = true'
+        document.head.append(script)
+        for (let i = 0; i < 100 && broke.length < 2; i++) await new Promise(r => setTimeout(r, 20))
+        return [net, 'ran' in globalThis, broke.sort()]
+    })()")?
+    lab.equal(tried, "[\"refused\",false,[\"connect-src\",\"script-src-elem\"]]", "what a script in it can do")?
+}
+
+priv fn browser() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { lab.Error } {
+    let w = lab.World.new()?
+    defer lab.World.close(move w)
+    let b = chrome.open()?
+    defer chrome.Browser.close(move b)
+    let t = Trip { at: checkout(w)? }
+    let s = lab.Suite.new("shared file")
+    s.case("the author shares from the page, with a comment and a name they looked up", try shares(mut b, mut t, w))
+    s.case("it opens from disk as the author saw it, and says whose it is", try opens(mut b, t))
+    s.case("its lines of inquiry are walked, also through files that didn't change", try walks(mut b, t))
+    s.case("a reader signs, comments and marks, and finds it there again after a reload", try writes(mut b, t))
+    s.case("the copy is the same page with the reader's words in it, and the file they were sent is as it was", try saves(mut b, mut t, w))
+    s.case("somebody else opens the copy, sees both, and can change neither", try another_reader(mut b, mut t))
+    s.case("the copy comes home", try comes_home(t, w))
+    s.case("a browser that keeps nothing says so, and asks before words are lost", try keeps_nothing(mut b, mut t))
+    s.case("it asked for nothing, ran nothing of the review's, and can reach nothing", try reaches_nothing(mut b, mut t))
+    s.finish()
+}

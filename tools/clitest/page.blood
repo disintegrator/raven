@@ -1,0 +1,104 @@
+namespace clitest
+
+/// A review's page as its program talks, with no browser: requests out, answers and events in.
+pub linear struct Page {
+    socket: Socket
+    next: u64
+    /// Messages that answered something, by the number of what was asked.
+    answers: Map<u64, str>
+    events: Vec<str>
+    change: str
+    review: str
+}
+
+pub fn Page.close(move p: Page) needs { Machine } {
+    let Page { socket, .. } = move p
+    Socket.close(move socket)
+}
+
+/// Connects, and opens the change.
+pub fn Page.open(link: str) -> Page needs { Machine } fails { lab.Error } {
+    let p = Page { socket: Socket.open(link)?, next: 1, answers: Map.new(), events: [], change: "", review: "" }
+    errdefer Page.close(move p)
+    p.reread()?
+    p
+}
+
+/// Takes in what came, or comes within that time.
+pub fn Page.hear(mut p: Page, ms: u64) needs { Machine } fails { lab.Error } {
+    let wait = ms
+    while p.socket.next(wait) is .Some(line) {
+        wait = 0
+        if lab.text(line, "type")? == "event" {
+            if lab.present(line, "event.review")? { p.review = lab.at(line, "event.review")? }
+            p.events.push(lab.at(line, "event")?)
+        } else { p.answers.insert(lab.num(line, "id")?.to_u64(), line.clone()) }
+    }
+}
+
+/// Sends a request without waiting for what comes of it. Gives its number.
+pub fn Page.request(mut p: Page, command: str) -> u64 needs { Machine } fails { lab.Error } {
+    let id = p.next
+    p.next += 1
+    p.socket.send("{\"id\":$id,\"command\":$command}")?
+    id
+}
+
+/// The message that answers a command, whatever it says.
+pub fn Page.ask(mut p: Page, command: str) -> str needs { Machine } fails { lab.Error } {
+    let id = p.request(command)?
+    let until = lab.now_ms() + 15_000
+    while true {
+        p.hear(100)?
+        if p.answers.remove(id) is .Some(m) { return m.clone() }
+        if p.socket.closed is .Some((code, why)) { fail lab.trouble("closed ($code $why) before it answered $command") }
+        if lab.now_ms() >= until { fail lab.trouble("no answer to $command") }
+    }
+    ""
+}
+
+/// The answer to a command that has to be carried out.
+pub fn Page.ok(mut p: Page, command: str) -> str needs { Machine } fails { lab.Error } {
+    let m = p.ask(command)?
+    if lab.text(m, "type")? != "answer" { fail lab.trouble("$command was refused: $m") }
+    if lab.present(m, "answer.review")? { p.review = lab.at(m, "answer.review")? }
+    lab.at(m, "answer")?
+}
+
+/// Reads the change afresh, as a reload does.
+pub fn Page.reread(mut p: Page) needs { Machine } fails { lab.Error } { p.change = lab.at(p.ok("{\"type\":\"open\"}")?, "change")? }
+
+pub fn Page.snapshot(p: Page) -> str fails { lab.Error } { lab.at(p.change, "snapshot_id")? }
+
+priv fn anchor(from: u64, to: u64) -> str { "{\"unit\":\"a.go#A\",\"path\":\"a.go\",\"side\":\"head\",\"lines\":{\"start\":$from,\"end\":$to},\"quote\":\"\"}" }
+
+pub fn Page.comment(mut p: Page, body: str) needs { Machine } fails { lab.Error } {
+    let _ = p.ok("{\"type\":\"save_comment\",\"snapshot_id\":${p.snapshot()?},\"anchor\":${anchor(4, 4)},\"body\":${lab.quote(body)}}")?
+}
+
+/// What the page does when the reviewer agrees to what is sent. Gives the ticket, as JSON.
+pub fn Page.answer(mut p: Page, decision: str) -> str needs { Machine } fails { lab.Error } {
+    let ticket = lab.at(p.ok("{\"type\":\"prepare\",\"snapshot_id\":${p.snapshot()?},\"decision\":\"$decision\"}")?, "ticket")?
+    let _ = p.ok("{\"type\":\"send\",\"ticket\":$ticket}")?
+    ticket
+}
+
+/// Waits for the review to have that at a path. `want` is JSON.
+pub fn Page.shows(mut p: Page, what: str, path: str, want: str) needs { Machine } fails { lab.Error } {
+    lab.until<lab.Error>(what, 10_000) { =>
+        p.hear(0)?
+        lab.present(p.review, path)? && lab.at(p.review, path)? == want
+    } catch { lab.Error { message } => fail lab.trouble("$message. The review:\n${p.review}") }
+}
+
+/// Waits until the server closes it, for that reason.
+pub fn Page.ends(mut p: Page, code: u64) needs { Machine } fails { lab.Error } {
+    lab.until<lab.Error>("the page is told that it ended", 10_000) { => p.hear(0)?; p.socket.closed is .Some(_) }?
+    if p.socket.closed is .Some((got, why)) { lab.same(got, code, "why it ended ($why)")? }
+}
+
+/// Closes it as somebody does who closes the tab, and waits until that is known.
+pub fn Page.leave(mut p: Page) needs { Machine } fails { lab.Error } {
+    p.socket.leave()?
+    lab.until<lab.Error>("the socket closes", 10_000) { => p.hear(0)?; p.socket.closed is .Some(_) }?
+}

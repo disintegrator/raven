@@ -1,0 +1,180 @@
+// The page's packages in a workspace of their own, with copies of the contract and of Blood's UI, so that
+// neither this checkout's workspace nor Blood's changes.
+namespace pagebuild
+
+/// The version of Blood whose sources the changes below were written for.
+pub const VERSION: str = "0.0.28"
+
+priv const MAX_SOURCE_BYTES: u64 = 16_777_216
+priv const MAX_FILES: u64 = 20_000
+
+/// Where everything is.
+pub struct Folders {
+    /// This repository's `blood/`.
+    pub ours: str
+    /// A checkout of Blood.
+    pub blood: str
+    pub stage: str
+}
+
+/// One change to a file of Blood's: what must be there that many times, and what goes there instead.
+priv struct Change { from: str, to: str, times: u64 = 1 }
+
+/// Changes a copy of Blood's own file, and stops when it isn't the file this was written for.
+pub fn adapt(source: str, file: str, changes: Vec<Change>) -> str fails { Stop } {
+    let out = source.clone()
+    for c in changes {
+        let found = std.text.count(out, c.from)
+        if found != c.times { fail stop("$file isn't Blood $VERSION's: ${std.json.encode(c.from)} is there $found times, not ${c.times}") }
+        out = out.replace(c.from, c.to)
+    }
+    out
+}
+
+priv fn disk(e: std.sys.IoError, what: str) -> Stop { stop("could not $what ${e.path}") }
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    try { std.sys.Fs.read_regular_bounded(path, MAX_SOURCE_BYTES)?.to_str()? } catch {
+        std.sys.IoError { .. } => fail stop("could not read $path"),
+        std.Malformed { .. } => fail stop("$path is not UTF-8"),
+    }
+}
+
+/// Every file under `folder`, by its path from there. Links are not followed: there should be none.
+pub fn files(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let out: Vec<str> = []
+    let folders: Vec<str> = [""]
+    while (try folders.pop()).ok() is .Some(within) {
+        let at = if within.is_empty() { "${folder}" } else { std.path.join(folder, within) }
+        for e in std.sys.Fs.list(at) catch { e => fail disk(e, "list") } {
+            let path = if within.is_empty() { "${e.name}" } else { "$within/${e.name}" }
+            match e.kind {
+                .Dir => folders.push(path),
+                .File => out.push(path),
+                _ => fail stop("${std.path.join(folder, path)} is no plain file"),
+            }
+            if out.len() > MAX_FILES { fail stop("$folder has too many files") }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// What is staged so far, by path in the stage.
+pub struct Stage { pub root: str, pub kept: Set<str> = Set.new() }
+
+/// Writes only what changed, so that Blood checks and builds only that again.
+pub fn Stage.put(mut s: Stage, path: str, bytes: [u8]) needs { std.sys.Fs } fails { Stop } {
+    let to = std.path.join(s.root, path)
+    let _ = s.kept.insert(path.clone())
+    if (try std.sys.Fs.read_regular_bounded_nofollow(to, MAX_SOURCE_BYTES)) is .Ok(had) && std.bytes.eq(had.view_of(), bytes) { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? s.root.clone())?
+        std.sys.Fs.write_atomic(to, bytes)?
+    } catch { e => fail disk(e, "write") }
+}
+
+/// Copies the files of a folder, but for those that `skip` names or whose folder it does.
+pub fn Stage.take_folder(mut s: Stage, from: str, to: str, skip: Vec<str> = []) needs { std.sys.Fs } fails { Stop } {
+    for file in files(from)? {
+        let passed = false
+        for k in skip { if file == k || (k.ends_with("/") && file.starts_with(k)) { passed = true } }
+        if passed { continue }
+        let bytes = std.sys.Fs.read_regular_bounded(std.path.join(from, file), MAX_SOURCE_BYTES) catch { e => fail disk(e, "read") }
+        s.put("$to/$file", bytes.view_of())?
+    }
+}
+
+/// Takes out what an earlier build staged and this one doesn't.
+pub fn Stage.prune(s: Stage, folders: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+    for folder in folders {
+        for file in files(std.path.join(s.root, folder))? {
+            if !s.kept.contains("$folder/$file") { std.sys.Fs.remove(std.path.join(s.root, "$folder/$file")) catch { e => fail disk(e, "remove") } }
+        }
+    }
+}
+
+priv const LIBRARIES: [str; 7] = ["std", "pkg/verify", "pkg/abi", "pkg/color", "pkg/gpu", "pkg/motion", "pkg/ui"]
+
+/// Fills the stage. Gives the page's own source files, by their paths there.
+pub fn stage_all(f: Folders) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let s = Stage { root: f.stage.clone() }
+    // What is stale is deleted, so a folder of that name should be one that this made.
+    if is_there("${f.stage}/pkg") && !is_there("${f.stage}/workspace.blood") { fail stop("${f.stage} is no stage of this build's: name another folder with RAVEN_WEB_DIST") }
+    let members: Vec<str> = []
+    for l in LIBRARIES { members.push(std.json.encode(l)) }
+    for p in ["pkg/ui/tokens", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/web", "pkg/contract", "pkg/raven"] { members.push(std.json.encode(p)) }
+    s.put("workspace.blood", "Workspace { members: [${std.text.join(members, ", ")}] }\n")?
+    for l in LIBRARIES {
+        s.take_folder(std.path.join(f.blood, l), l, if l == "pkg/ui" { ["web/js/", "web/surface.blood"] } else { [] })?
+    }
+    s.put("pkg/ui/web/measured.blood", read(std.path.join(f.ours, "web/browser/measured.blood"))?)?
+    // Labels are as wide as this browser draws them.
+    s.put("pkg/ui/web/surface.blood", adapt(read(std.path.join(f.blood, "pkg/ui/web/surface.blood"))?, "surface.blood", [
+        Change { from: "    last_was_pointer: bool = false\n", to: "    last_was_pointer: bool = false\n    pub text: Measured = Measured {}\n" },
+        Change { from: "ui.OutlineText {}", to: "s.text", times: 2 },
+    ])?)?
+    s.take_folder(std.path.join(f.ours, "contract"), "pkg/contract")?
+    let app = std.path.join(f.ours, "web/app")
+    s.take_folder(app, "pkg/raven")?
+    s.put("pkg/raven/frame.blood", adapt(read(std.path.join(f.blood, "tools/ui-preview/frame.blood"))?, "frame.blood", [Change { from: "namespace preview", to: "namespace raven.web" }])?)?
+    s.prune(["std", "pkg"])?
+    ["pkg/raven/$file" for file in files(app)?]
+}
+
+// The browser's side --------------------------------------------------------------------------------
+
+/// The modules the page is made of: ours, and Blood's browser host with what the page adds: calls of its
+/// own, a pane in the frame, nothing fetched.
+pub fn browser_modules(f: Folders) -> Vec<Module> needs { std.sys.Fs } fails { Stop } {
+    let out: Vec<Module> = []
+    let own = std.path.join(f.ours, "web/browser")
+    for file in files(own)? { if file.ends_with(".js") { out.push(Module { name: "browser/$file", source: read(std.path.join(own, file))? }) } }
+    let shader = read(std.path.join(f.blood, "pkg/ui/linux/shaders.wgsl.inc"))?
+    for name in ["abi", "editor", "host", "render", "trap", "window"] {
+        let source = read(std.path.join(f.blood, "pkg/ui/web/js/$name.js"))?
+        out.push(Module { name: "js/$name.js", source: adapt(source, "$name.js", changes_to(name, shader))? })
+    }
+    out
+}
+
+priv fn changes_to(name: str, shader: str) -> Vec<Change> {
+    match name {
+        "render" => [
+            Change { from: "await (await load(new URL('ui.wgsl', import.meta.url))).text()", to: std.json.encode(shader) },
+            // The fonts are the page's, and may be those of the program around it.
+            Change { from: "const FACES = {", to: "export const FONTS = { ui: 'system-ui,sans-serif', mono: 'ui-monospace,SFMono-Regular,Menlo,monospace' }\nconst FACES = {" },
+            Change { from: ".replace('{s}', String(size))", to: ".replace('{s}', String(size)).replace('ui-monospace,SFMono-Regular,Menlo,monospace', () => FONTS.mono).replace('system-ui,sans-serif', () => FONTS.ui)" },
+        ],
+        "window" => [Change { from: "    get dead() { return dead },\n", to: WINDOW_CALLS.clone() }],
+        "host" => [
+            Change { from: "load('surface.wasm').then(r => r.arrayBuffer())", to: "Promise.resolve(opts.wasm)" },
+            Change { from: "matchMedia('(prefers-reduced-motion: reduce)').matches)\n", to: "matchMedia('(prefers-reduced-motion: reduce)').matches)\n    opts.opened(ui, () => send())\n" },
+            Change { from: "      sync(frame, type === ev.down)\n", to: "      sync(frame, type === ev.down)\n      opts.framed(frame)\n" },
+            // The page starts it, once it has somebody to talk to.
+            Change { from: "if (typeof document !== 'undefined' && document.getElementById('surface')) {\n  start().catch(fail)\n}", to: "" },
+        ],
+        _ => [],
+    }
+}
+
+priv const WINDOW_CALLS: str = r#"    get dead() { return dead },
+    /** Calls an export of the page's with the surface, and text when there is some. */
+    call(name, text, ...rest) {
+      if (text === undefined) return callExport(() => e[name](handle, ...rest))
+      const data = encoder.encode(text)
+      const ptr = alloc(Math.max(data.length, 1))
+      new Uint8Array(e.memory.buffer, ptr, data.length).set(data)
+      try { return callExport(() => e[name](handle, ptr, data.length)) } finally { if (!dead) e.blood_free(ptr, Math.max(data.length, 1)) }
+    },
+    /** What raven_take readied, or nothing. */
+    take(what) {
+      const n = callExport(() => e.raven_take(handle, what)) >>> 0
+      if (!n) return ''
+      const ptr = alloc(n)
+      const got = callExport(() => e.raven_copy(handle, ptr, n)) >>> 0
+      const text = decoder.decode(new Uint8Array(e.memory.buffer, ptr, got))
+      e.blood_free(ptr, n)
+      return text
+    },
+"#

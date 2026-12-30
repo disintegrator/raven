@@ -1,0 +1,216 @@
+namespace ship
+
+/// Stands for the compiler: checks how it is called and "builds" a program that says the version in the text.
+priv const COMPILER: str = """
+#!/bin/sh
+set -eu
+[ "$$1 $$2 $$3 $$4 $$5" = "--db db build raven.main -o" ] && [ -z "$$BLOOD_DB" ] && [ -f workspace.blood ]
+echo "$$PWD|$${BLOOD_CPU:-}|$$*" >> ../calls
+[ ! -e ../../fail ] || { echo half > "$$6"; exit 3; }
+v=$$(sed -n 's/^pub fn built_version() -> str { "\\(.*\\)" }$$/\\1/p' app/page_text.blood)
+[ ! -e ../../lie ] || v=other
+printf '#!/bin/sh\\necho "raven %s"\\n' "$$v" > "$$6"
+
+"""
+
+priv const PAGER: str = """
+#!/bin/sh
+set -eu
+[ "$$RAVEN_WEB_DIST" = "$$PWD/blood/web/dist" ] && [ -f "$$BLOOD_SRC/LICENSE" ]
+mkdir -p "$$RAVEN_WEB_DIST"
+printf '<p>$$new</p>' > "$$RAVEN_WEB_DIST/page.html"
+
+"""
+
+/// A checkout with everything that a build reads, and tools that build nothing.
+priv fn fixture(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let texts: Vec<(str, str)> = [
+        ("LICENSE", "Raven's license\n"), ("skills/raven/SKILL.md", "a skill\n"),
+        ("blood/workspace.blood", "Workspace {\n    members: [\"contract\", \"app\"]\n}\n"),
+        ("blood/package.lock", lock_with(ORIGIN, COMMIT)),
+        ("blood/contract/a.blood", "namespace a\n"), ("blood/contract/deep/b.blood", "namespace a\n"), ("blood/contract/notes.md", "no code"),
+        ("blood/app/main.blood", "namespace raven\n"), ("blood/app/page_text.blood", "the checkout's own\n"),
+        ("blood/web/dist/page.html", "<p>\"old\"</p>\n"),
+        ("source/LICENSE", "\nMIT License\nBlood\n\n"), ("source/THIRD-PARTY-NOTICES.md", "# Third-Party Notices\n"), ("source/UNICODE-LICENSE.txt", "UNICODE LICENSE V3\n"),
+        ("compiler", COMPILER), ("pager", PAGER),
+    ]
+    for t in texts {
+        std.sys.Fs.make_dir_all(parent("$root/${t.0}"))?
+        std.sys.write_text("$root/${t.0}", t.1)?
+    }
+    mode("$root/compiler", 0o755)?
+    mode("$root/pager", 0o755)?
+}
+
+priv fn lock_with(url: str, commit: str) -> str {
+    let one = "LockedDep {\n url: \"$ORIGIN\"\n commit: \"$COMMIT\"\n }\n"
+    "Lock { deps: [ $one LockedDep {\n url: \"$url\"\n commit: \"$commit\"\n }\n ] }"
+}
+
+priv fn plain(root: str) -> Embed {
+    Embed { out: "$root/bin/raven", version: "v1.2.3", page: "$root/blood/web/dist/page.html", skill: "$root/skills/raven/SKILL.md", blood: "$root/compiler" }
+}
+
+priv fn full(root: str) -> Release {
+    Release { out: "$root/dist", version: "v1.2.3", target: "linux-arm64", host: "linux-arm64", source: "$root/source", pagebuild: "$root/pager", blood: "$root/compiler" }
+}
+
+priv fn embeds(root: str, how: Embed) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    try { embed(root, how)? } catch { Stop { why } => "stopped: $why", _ => ?, }
+}
+
+priv fn releases(root: str, how: Release) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    try { release(root, how)? } catch { Stop { why } => "stopped: $why", _ => ?, }
+}
+
+priv fn names(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.join([e.name.clone() for e in std.sys.Fs.list(dir)?], " ")
+}
+
+test "a literal keeps every character out of the way of the lexer" {
+    assert literal("") == "\"\""
+    assert literal("a\\b\"c$$d$${e}\n\r\t") == "\"a\\\\b\\\"c$$$$d$$$${e}\\n\\r\\t\""
+    assert literal("\u{0}\u{1b}\u{7f}|\u{2028}\u{2029}\u{feff}") == "\"\\u{00}\\u{1b}\\u{7f}|\\u{2028}\\u{2029}\\u{feff}\""
+    // What only starts like one of them, and what ends in the middle of the text, stays.
+    assert literal("é…\u{2027}\u{202a}\u{fefe}ﬁ😀") == "\"é…\u{2027}\u{202a}\u{fefe}ﬁ😀\""
+}
+
+test "a version is a short plain name" {
+    for v in ["dev", "v1.2.3", "ci-0a_b+c", "7"] { assert is_version(v) }
+    for v in ["", "-v", ".1", "a b", "a/b", "a\"", "é", "a\n"] { assert !is_version(v) }
+    assert is_version("a".repeat(64)) && !is_version("a".repeat(65))
+}
+
+test "members are read from the workspace, and are nothing but folders in it" {
+    assert std.text.join(members_of("Workspace {\n members: [\"contract\", \"a/b_c\",\n \"app\"]\n toolchain: \"0\" }")?, " ") == "contract a/b_c app"
+    for w in ["", "members: []", "members: [\"host\"]", "members: [\"../x\", \"app\"]", "members: [\"app\""] {
+        let r = try members_of(w)
+        assert r.is_err()
+    }
+}
+
+test "only packages of the pinned Blood are covered" {
+    check_lock(lock_with(ORIGIN, COMMIT))?
+    for lock in ["", "Lock { deps: [] }", lock_with("https://example.org/x.git", COMMIT), lock_with(ORIGIN, "0000"), lock_with("$ORIGIN.example", COMMIT)] {
+        let r = try check_lock(lock)
+        assert r.is_err()
+    }
+}
+
+test "embed builds in a copy, with the text, and leaves the checkout as it is" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        fixture(root)?
+        std.sys.Fs.symlink("$root/LICENSE", "$root/blood/app/link.blood")?
+        assert embeds(root, plain(root))? == "$root/bin/raven: raven v1.2.3, 0.0 MB"
+        let ran = std.sys.Process.run(std.sys.command("$root/bin/raven"))?
+        assert ran.stdout == "raven v1.2.3\n"
+        assert std.sys.Fs.stat("$root/bin/raven")?.mode & 0o777 == 0o755
+        assert names("$root/bin")? == "raven"
+        let stage = "$root/blood/out/stage"
+        assert names("$stage/app")? == "main.blood page_text.blood" && names("$stage/contract")? == "a.blood deep"
+        let text = std.sys.Fs.read_text("$stage/app/page_text.blood")?
+        assert text.starts_with("namespace raven\n") && text.contains("{ \"<p>\\\"old\\\"</p>\\n\" }") && text.contains("{ \"a skill\\n\" }")
+        assert std.sys.Fs.read_text("$root/blood/app/page_text.blood")? == "the checkout's own\n"
+
+        // The next build writes what changed and nothing else, and drops what is gone.
+        let before = std.sys.Fs.stat("$stage/contract/a.blood")?.inode
+        std.sys.write_text("$root/blood/app/main.blood", "namespace raven // new\n")?
+        std.sys.Fs.remove("$root/blood/contract/deep/b.blood")?
+        let more = plain(root)
+        more.target = .Some("x86_64-linux-gnu")
+        more.dev = true
+        assert !embeds(root, more)?.starts_with("stopped")
+        assert std.sys.Fs.stat("$stage/contract/a.blood")?.inode == before
+        assert std.sys.Fs.read_text("$stage/app/main.blood")?.contains("new") && !std.sys.Fs.exists("$stage/contract/deep/b.blood")?
+        let calls = std.sys.Fs.read_text("$root/blood/out/calls")?.lines()
+        assert calls.len() == 2 && calls[0].starts_with("$stage||") && calls[0].ends_with(".new") && calls[1].ends_with(".new --target x86_64-linux-gnu --dev")
+    }
+}
+
+test "a build that fails leaves the old program, and nothing beside it" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        fixture(root)?
+        std.sys.Fs.make_dir_all("$root/bin")?
+        std.sys.write_text("$root/bin/raven", "old")?
+        std.sys.write_text("$root/blood/fail", "")?
+        assert embeds(root, plain(root))? == "stopped: $root/compiler ended with 3"
+        assert names("$root/bin")? == "raven" && std.sys.Fs.read_text("$root/bin/raven")? == "old"
+        std.sys.Fs.remove("$root/blood/fail")?
+        let bad = plain(root)
+        bad.version = "a\""
+        assert embeds(root, bad)? == "stopped: a\" is not a version"
+        std.sys.Fs.write("$root/skills/raven/SKILL.md", [0xff])?
+        assert embeds(root, plain(root))? == "stopped: $root/skills/raven/SKILL.md is not UTF-8"
+        std.sys.Fs.remove("$root/blood/web/dist/page.html")?
+        assert embeds(root, plain(root))?.starts_with("stopped: no $root/blood/web/dist/page.html")
+        // The lock is free again after all that.
+        assert std.sys.Fs.read_text("$root/bin/raven")? == "old"
+    }
+}
+
+test "a release has the program, its licenses and its checksum" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        fixture(root)?
+        std.sys.Fs.make_dir_all("$root/dist")?
+        std.sys.write_text("$root/dist/mine", "kept")?
+        assert releases(root, full(root))? == "Built $root/dist/raven-linux-arm64 (raven v1.2.3)"
+        assert names("$root/dist")? == "LICENSE SHA256SUMS THIRD-PARTY-NOTICES.md mine raven-linux-arm64"
+        assert std.sys.Fs.read_text("$root/dist/LICENSE")? == "Raven's license\n"
+        let sum = std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read("$root/dist/raven-linux-arm64")?))
+        assert std.sys.Fs.read_text("$root/dist/SHA256SUMS")? == "$sum  raven-linux-arm64\n"
+        assert std.sys.Fs.read_text("$root/dist/THIRD-PARTY-NOTICES.md")? == "# Raven: third-party notices\n\nBlood v0.0.28, its libraries and browser host: <https://github.com/anomalyco/blood/tree/v0.0.28>. The license and notices below are Blood's; the Unicode license follows them.\n\nMIT License\nBlood\n\n# Third-Party Notices\n\nUNICODE LICENSE V3\n"
+        // Any processor on Linux; the page is the one just built.
+        assert std.sys.Fs.read_text("$root/blood/out/calls")?.contains("|generic|")
+        assert std.sys.Fs.read_text("$root/blood/out/stage/app/page_text.blood")?.contains("<p>$$$$new</p>")
+        let mac = full(root)
+        mac.target = "darwin-arm64"
+        mac.host = "darwin-arm64"
+        assert !releases(root, mac)?.starts_with("stopped")
+        assert std.sys.Fs.read_text("$root/blood/out/calls")?.lines()[1].contains("||")
+    }
+}
+
+test "a release that cannot be made changes nothing in its folder" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("ship")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        fixture(root)?
+        for target in ["linux-x64", "windows-x64"] {
+            let other = full(root)
+            other.target = target.clone()
+            assert releases(root, other)?.contains("build on the target platform")
+        }
+        let odd = full(root)
+        odd.target = "darwin-x64"
+        odd.host = "darwin-x64"
+        assert releases(root, odd)?.contains("build on the target platform")
+        assert !std.sys.Fs.exists("$root/dist")?
+
+        std.sys.Fs.make_dir_all("$root/dist")?
+        std.sys.write_text("$root/dist/raven-linux-arm64", "old")?
+        std.sys.write_text("$root/blood/lie", "")?
+        assert releases(root, full(root))? == "stopped: expected raven v1.2.3, got raven other"
+        std.sys.Fs.remove("$root/blood/lie")?
+        std.sys.write_text("$root/blood/fail", "")?
+        assert releases(root, full(root))? == "stopped: $root/compiler ended with 3"
+        std.sys.Fs.remove("$root/blood/fail")?
+        std.sys.write_text("$root/pager", "#!/bin/sh\nexit 4\n")?
+        assert releases(root, full(root))? == "stopped: $root/pager ended with 4"
+        std.sys.write_text("$root/source/LICENSE", "Another license")?
+        assert releases(root, full(root))? == "stopped: unexpected Blood notices; check BLOOD_SRC"
+        std.sys.write_text("$root/source/LICENSE", "MIT License")?
+        std.sys.write_text("$root/blood/package.lock", lock_with("https://example.org", COMMIT))?
+        assert releases(root, full(root))?.contains("check the third-party notices")
+        assert names("$root/dist")? == "raven-linux-arm64" && std.sys.Fs.read_text("$root/dist/raven-linux-arm64")? == "old"
+    }
+}

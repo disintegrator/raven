@@ -1,0 +1,76 @@
+// The whole way, with nothing stood in for but the person's hands and the agent's mind: `raven mcp`, the
+// background process it starts, and the page at the link it gives, in Chrome.
+namespace panetest
+
+/// Another `raven mcp` on the same checkout, which has met its host.
+priv fn connected(w: lab.World) -> Talk needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let t = Talk.start(w, ["mcp"])?
+    errdefer Talk.close(move t)
+    t.meet()?
+    t
+}
+
+fn together() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = visit(w)?
+    defer Desk.close(move d)
+    let link = lab.text(d.opened, "link")?
+    let review = "\"review_id\":${lab.at(d.opened, "review_id")?}"
+    d.wait(d.row(HELLO), "the code")?
+
+    // It explains first. The page that is open shows it, and a question under it comes back.
+    let told = d.talk.tool("add_inquiry", "{$review,\"title\":\"How does Hi greet?\",\"summary\":\"It adds a name.\",\"stops\":[{\"path\":\"greet.go\",\"line\":5,\"end_line\":6,\"note\":\"Set here.\"}]}")?
+    lab.check(lab.text(told, "inquiry_id")? != "", "the line of inquiry has no id")?
+    d.wait(d.frame.text("Set here.").first(), "the agent's note")?
+
+    let waiting = d.talk.begin("wait_for_review", "{$review,\"timeout_seconds\":50}")?
+    d.write(HELLO, "Why a variable?")?
+    d.browser.key(d.page, "s")?
+    d.press("Prepare comments")?
+    d.wait(d.frame.css("pre").has("Why a variable?").first(), "the text that will be sent")?
+    d.shot("mcp-prepared")?
+    d.press("=Send")?
+    lab.like(record(d.talk.wait(waiting, 60_000)?)?, r#"{"decision":"commented","comments":[{"path":"greet.go","line":6,"body":"Why a variable?"}]}"#, "the answer the agent waited for")?
+    let _ = d.until(ALL_SENT)?
+    d.shot("mcp-taken")?
+
+    // A question, taken while the agent works on something else, and answered under its line.
+    d.leave()?
+    d.write("name := \"you\"", "Who is you?", "a")?
+    d.browser.key(d.page, "s")?
+    d.press("Prepare questions")?
+    d.press("=Send")?
+    let asked = d.talk.tool("wait_for_review", "{$review}")?
+    lab.like(asked, r#"{"decision":"asked","followups":[{"asks":"Who is you?","path":"greet.go","line":5}]}"#, "the question")?
+    d.leave()?
+    let _ = d.talk.tool("reply_to_followups", "{$review,\"replies\":[{\"followup_id\":${lab.at(asked, "followups.0.followup_id")?},\"reply\":\"Nobody in **particular**.\"}]}")?
+    d.wait(d.frame.css(".card.question").css("strong").has("particular").first(), "the reply, with its Markdown drawn")?
+
+    // The agent changes the code. The page says so, and what is approved is what is there.
+    w.write("greet.go", HEAD.replace("\tname := \"you\"\n\treturn \"hello \" + name", "\treturn \"hello you\""))?
+    d.wait(d.frame.button("/^Read again/").first(), "that the files changed")?
+    d.browser.key(d.page, "r")?
+    d.wait(d.row("return \"hello you\""), "the new code")?
+    d.browser.key(d.page, "s")?
+    d.press("Prepare approval")?
+    d.press("=Send")?
+    // Given while nobody waits, also to a process that wasn't there.
+    approved(w, review)?
+    d.shot("mcp-approved")?
+    d.quiet()?
+
+    // The page outlives the agent's host, and the link stays the same.
+    d.talk.end()?
+    lab.same(lab.http("GET", link, [], "")?.status, 200, "the page, without the agent's host")?
+    let last = connected(w)?
+    defer Talk.close(move last)
+    lab.like(last.tool("open_review", "{}")?, "{\"link\":${lab.quote(link)},\"already_open\":true}", "the review, opened again")?
+}
+
+priv fn approved(w: lab.World, review: str) needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let again = connected(w)?
+    defer Talk.close(move again)
+    lab.like(again.tool("wait_for_review", "{$review}")?, r#"{"decision":"approved"}"#, "the approval")?
+    again.end()?
+}

@@ -1,0 +1,51 @@
+namespace pagebuild
+
+/// Fills a template's `/*name*/` places, each of which must be there once. What goes in is not looked at
+/// again, so nothing in it is taken for a place.
+pub fn fill(template: str, parts: Vec<(str, str)>) -> str fails { Stop } {
+    let places: Vec<(u64, u64, u64)> = []
+    for i in 0..parts.len() {
+        let mark = "/*${parts[i].0}*/"
+        if std.text.count(template, mark) != 1 { fail stop("page.html should have $mark once") }
+        let at = template.find(mark) ?? 0
+        places.push((at, at + mark.len(), i))
+    }
+    places.sort_by { a, b => a.0.cmp(b.0) }
+    let out = ""
+    let from: u64 = 0
+    for (start, end, i) in places {
+        out.push(template[from..start])
+        out.push(parts[i].1)
+        from = end
+    }
+    out.push(template[from..])
+    out
+}
+
+/// The file has no server to say this when somebody opens it from a disk: it may run its own script and
+/// nothing else, and reach nothing. A program that frames it says as much again, and may say more.
+pub fn policy(script: str) -> str {
+    let bytes: [u8] = script
+    let hash = std.enc.base64_str(std.crypto.sha256(bytes), .Standard)
+    "default-src 'none'; script-src 'sha256-$hash' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
+}
+
+/// Blood's own, those of what it was made from, and that of Unicode's tables.
+pub struct Licences { pub blood: str, pub others: str, pub unicode: str }
+
+/// The page carries Blood's code, compiled and as it is, and what that was made from: their licences go along,
+/// in every copy somebody saves of it. They stand past the first kilobyte, where a browser looks for the charset.
+pub fn licence(l: Licences) -> str fails { Stop } {
+    let known = l.blood.starts_with("MIT License") && l.blood.contains("Copyright") && l.others.contains("Third-Party") && std.text.ascii_lower_str(l.unicode).contains("unicode license v3")
+    if !known { fail stop("the licences in BLOOD_SRC are not the ones expected") }
+    let all = "${l.blood.trim()}\n\n----\n\n${l.others.trim()}\n\n----\n\n${l.unicode.trim()}"
+    for mark in ["<!--", "-->", "--!>"] { if all.contains(mark) { fail stop("a licence in BLOOD_SRC would end the comment it stands in") } }
+    "Parts of this page are Blood (github.com/anomalyco/blood, v$VERSION):\n\n$all"
+}
+
+/// The page, from its parts.
+pub fn page_of(template: str, notice: str, css: str, wasm: [u8], script: str) -> str fails { Stop } {
+    let safe = for_html(script)?
+    if std.text.ascii_lower_str(css).contains("</style") { fail stop("page.css would end the element it stands in") }
+    fill(template, [("policy", policy(safe)), ("licence", notice.clone()), ("css", css.clone()), ("wasm", std.enc.base64_str(wasm, .Standard)), ("js", safe.clone())])?
+}

@@ -1,0 +1,92 @@
+/// A review that is sent away as one file and comes back: `raven share`, the file in a browser, `raven import`.
+namespace returnfile
+
+priv const EMAIL: str = "ada@secret.example"
+/// The unit the changed line of `a.go` is in.
+priv const A: str = "a.go#A"
+priv const START: str = "<script type=\"application/json\" id=\"raven-data\">"
+priv const END: str = "</script>"
+
+/// A checkout, and the folder its reviews are kept in.
+priv struct Site { repo: str, state: str }
+
+/// Gives the world a commit, and an edit on top of it that isn't committed. With Ada as its reviewer.
+priv fn checkout(w: lab.World) -> Site needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let _ = w.git(["config", "user.name", "Ada"])?
+    let _ = w.git(["config", "user.email", EMAIL])?
+    w.write("a.go", "package a\n\nfunc A() {\n\told()\n}\n")?
+    w.write("b.go", "package a\n\nfunc B() {\n\tA()\n}\n")?
+    w.write("secret.env", "TOKEN=not-in-the-change\n")?
+    let _ = ada(w, w.repo, ["add", "."])?
+    let _ = ada(w, w.repo, ["commit", "-qm", "one"])?
+    w.write("a.go", "package a\n\nfunc A() {\n\tnew()\n}\n")?
+    w.write("page.html", "</script><script>document.title = \"owned\"</script><!-- <script> \u{2028} é\n")?
+    lab.write_bytes("${w.repo}/logo.png", [0x89, 0x50, 0, 1])?
+    Site { repo: w.repo.clone(), state: "${w.dir}/kept" }
+}
+
+priv fn ada(w: lab.World, dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    lab.git(dir, w.env, "Ada", EMAIL, args)?
+}
+
+/// `raven` in a folder of its own choosing.
+priv fn ok_in(w: lab.World, dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    lab.ok(lab.Cmd { cwd: dir.clone(), within_ms: 60_000, ..w.cmd(args) })?
+}
+
+/// Opens the review and says each command, over a host of its own: the page's, or with `agent` an agent's.
+/// `SNAPSHOT` in a command stands for the one that is open. The answers, the opening's first.
+priv fn host(w: lab.World, at: Site, commands: Vec<str>, agent: bool) -> Vec<str> needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let opening = say(w, at, ["{\"type\":\"open\"}"], agent)?
+    if commands.is_empty() { return opening }
+    let snapshot = lab.text(opening[0], "change.snapshot_id")?
+    let all: Vec<str> = ["{\"type\":\"open\"}"]
+    for c in commands { all.push(c.replace("SNAPSHOT", snapshot)) }
+    say(w, at, all, agent)?
+}
+
+priv fn say(w: lab.World, at: Site, commands: Vec<str>, agent: bool) -> Vec<str> needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let args: Vec<str> = ["host", "--repo", at.repo.clone(), "--state", at.state.clone()]
+    if agent { args.push("--agent") }
+    let lines = ""
+    for i in 0..commands.len() { lines.push("{\"id\":${i + 1},\"command\":${commands[i]}}\n") }
+    let said = lab.ok(lab.Cmd { stdin: lines, within_ms: 60_000, ..w.cmd(args) })?
+    let out: Vec<str> = []
+    for line in said.trim().split("\n") {
+        match lab.text(line, "type")? {
+            "event" => (),
+            "answer" => out.push(lab.at(line, "answer")?),
+            _ => fail lab.trouble("the host refused: $line"),
+        }
+    }
+    if out.len() != commands.len() { fail lab.trouble("the host gave ${out.len()} answers to ${commands.len()} commands") }
+    out
+}
+
+priv fn review(w: lab.World, at: Site) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    lab.at(host(w, at, [], false)?[0], "review")?
+}
+
+priv fn anchor(unit: str, path: str, start: u64, end: u64, quote: str) -> str {
+    "{\"unit\":${lab.quote(unit)},\"path\":${lab.quote(path)},\"side\":\"head\",\"lines\":{\"start\":$start,\"end\":$end},\"quote\":${lab.quote(quote)}}"
+}
+
+priv fn comment_on(unit: str, path: str, line: u64, body: str) -> str {
+    "{\"type\":\"save_comment\",\"snapshot_id\":\"SNAPSHOT\",\"anchor\":${anchor(unit, path, line, line, "")},\"body\":${lab.quote(body)}}"
+}
+
+/// What a file holds, as JSON.
+priv fn held(file: str) -> str needs { std.sys.Fs } fails { lab.Error } {
+    let html = lab.read(file)?
+    let at = html.find(START) catch { NotFound { .. } => fail lab.trouble("$file holds no review") }
+    let from = at + START.len()
+    let to = html.find_from(END, from) catch { NotFound { .. } => fail lab.trouble("$file ends in the middle") }
+    html[from..to].clone()
+}
+
+/// A file with that in it, as a reader's page or somebody with a grudge would write it.
+priv fn forge(to: str, json: str) needs { std.sys.Fs } fails { lab.Error } {
+    lab.write(to, "<!doctype html><head>$START${json.replace("<", "\\u003c")}$END</head>")?
+}
+
+priv fn times(text: str, part: str) -> u64 { text.split(part).len() - 1 }

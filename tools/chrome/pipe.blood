@@ -1,0 +1,288 @@
+namespace chrome
+
+// Chrome's own protocol, over the pipe: each message is JSON with a NUL after it.
+
+/// Runs a command and waits for its answer, the JSON of its `result`. An empty `session` is the browser's.
+pub fn Browser.send(mut b: Browser, session: str, method: str, params: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    b.ask(session, method, params, after(ANSWER_MS), false)?
+}
+
+/// Input that makes a page ask something is answered only after that was: then this doesn't wait.
+priv fn send_input(mut b: Browser, p: Page, method: str, params: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let _ = b.ask(b.tabs[p.n].session.clone(), method, params, after(ANSWER_MS), true)?
+}
+
+priv fn Browser.ask(mut b: Browser, session: str, method: str, params: str, until: u64, input: bool) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    b.answer = .None
+    b.post(session, method, params)?
+    b.awaited = b.last
+    loop {
+        if b.answer is .Some(a) {
+            let Answer { ok, json } = a.clone()
+            b.answer = .None
+            if ok { return json }
+            fail trouble("$method: ${field(json, "message")}")
+        }
+        if input && tab_of(b, session) is .Some(n) && !b.tabs[n].dialogs.is_empty() { return "" }
+        if !take_in(mut b, until)? { fail trouble("Chrome did not answer $method in time") }
+    }
+}
+
+/// Runs a command without waiting. Nobody hears it if it fails.
+pub fn Browser.post(mut b: Browser, session: str, method: str, params: str) fails { lab.Error } {
+    b.last += 1
+    let to = if session.is_empty() { "" } else { ",\"sessionId\":${js(session)}" }
+    b.child.write_all(std.bytes.of_str("{\"id\":${b.last},\"method\":${js(method)},\"params\":$params$to}\0")) catch { std.sys.IoError { kind, .. } => fail trouble("Chrome is gone: ${kind.message()}") }
+}
+
+/// Keeps events of this kind, from every session, for `take_events`.
+pub fn Browser.watch(mut b: Browser, method: str) { if !b.watched.contains(method) { b.watched.push(method.clone()) } }
+
+pub fn Browser.take_events(mut b: Browser) -> Vec<Event> { std.mem.replace(mut b.events, []) }
+
+/// Takes in what Chrome says, waiting at most `ms` for it to say something.
+pub fn Browser.pump(mut b: Browser, ms: u64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { let _ = take_in(mut b, after(ms))? }
+
+pub fn Browser.session(b: Browser, p: Page) -> str { b.tabs[p.n].session.clone() }
+
+/// The session a frame's document is in: the page's, or one of its own.
+pub fn Browser.session_of(b: Browser, f: Frame) -> str {
+    let id = id_of(b, f)
+    for v in b.views { if v.id == id { return v.session.clone() } }
+    ""
+}
+
+priv fn id_of(b: Browser, f: Frame) -> str { if f.id.is_empty() { b.tabs[f.page.n].target.clone() } else { f.id.clone() }
+}
+
+priv fn after(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * 1_000_000 }
+
+/// Reads once and handles every message that is whole. False when nothing came until then.
+priv fn take_in(mut b: Browser, until: u64) -> bool needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let now = std.sys.Clock.now()
+    let got = b.child.read_stdout_within(mut b.unread, if until > now { until - now } else { 0 }) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut | .WouldBlock { return false }
+            fail trouble("Chrome's pipe: ${kind.message()}")
+        }
+    }
+    if got == 0 {
+        let said = std.sys.Fs.read_text("${b.dir.path()}/said") ?? ""
+        fail trouble("Chrome ended. It said: ${said[said.floor_char_boundary(said.len().saturating_sub(2000))..]}")
+    }
+    let start: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(b.unread.view_of(), b.seen, b.unread.len(), 0)
+        if end >= b.unread.len() { break }
+        let message = b.unread.view_of()[start..end].to_vec()
+        b.handle(message)?
+        start = end + 1
+        b.seen = start
+    }
+    if start > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(b.unread.view_of()[start..])
+        b.unread = rest
+    }
+    b.seen = b.unread.len()
+    true
+}
+
+priv fn Browser.handle(mut b: Browser, message: [u8]) fails { lab.Error } {
+    let c = std.json.Cursor.new(message)
+    try {
+        if c.opt_u64("id")? is .Some(id) {
+            if id != b.awaited { return }
+            b.answer = match c.opt_field("error")? {
+                .Some(e) => .Some(Answer { ok: false, json: text_of(e.raw()?) }),
+                .None => .Some(Answer { ok: true, json: text_of(c.field("result")?.raw()?) }),
+            }
+            return
+        }
+    } catch { std.json.Bad { .. } => fail trouble("Chrome said something that is no JSON") }
+    let session = at(message, "sessionId")
+    let method = at(message, "method")
+    if b.watched.contains(method) { b.events.push(Event { session: session.clone(), method: method.clone(), params: at(message, "params") }) }
+    b.heard(session, method, message)?
+}
+
+priv fn text_of(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "" }
+
+/// What is at a path of names (`params.frame.id`): a string's text, anything else as JSON, `""` for nothing.
+priv fn at(json: [u8], path: str) -> str { within(std.json.Cursor.new(json), path) ?? "" }
+
+priv fn within(c: std.json.Cursor, path: str) -> str fails { std.json.Bad } {
+    if path.is_empty() { return if c.kind()? is .Str { c.as_str()? } else { text_of(c.raw()?) } }
+    let dot = path.find(".") ?? path.len()
+    let .Some(next) = c.opt_field(path[..dot].clone())? else { return "" }
+    within(next, if dot < path.len() { path[dot + 1..].clone() } else { "" })?
+}
+
+priv fn field(json: str, path: str) -> str { at(std.bytes.of_str(json), path) }
+
+priv fn number(json: [u8], path: str) -> u64 { std.num.parse_u64(at(json, path)) catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
+
+priv fn tab_of(b: Browser, session: str) -> Option<u64> {
+    for s in b.sessions { if s.id == session { return .Some(s.tab) } }
+    .None
+}
+
+priv fn sessions_of(b: Browser, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in b.sessions { if s.tab == n { out.push(s.id.clone()) } }
+    out
+}
+
+priv fn world_of(b: Browser, frame: str) -> Option<World> {
+    for w in b.worlds { if w.frame == frame { return .Some(w.clone()) } }
+    .None
+}
+
+/// Keeps up with what happens. Nothing here may wait: something else may be waiting already.
+priv fn Browser.heard(mut b: Browser, session: str, method: str, m: [u8]) fails { lab.Error } {
+    // Files are the browser's own affair, and named by the frame they came from.
+    match method {
+        "Browser.downloadWillBegin" => {
+            let frame = at(m, "params.frameId")
+            // The frame may be gone by now: then it is the newest page's.
+            let n = b.tabs.len().saturating_sub(1)
+            for v in b.views { if v.id == frame { n = v.tab } }
+            if n >= b.tabs.len() { return }
+            let guid = at(m, "params.guid")
+            b.tabs[n].downloads.push(Saving { guid: guid.clone(), done: false, failed: false, file: Download { name: at(m, "params.suggestedFilename"), path: "${b.dir.path()}/$guid", url: at(m, "params.url") } })
+            return
+        },
+        "Browser.downloadProgress" => {
+            let guid = at(m, "params.guid")
+            let state = at(m, "params.state")
+            for t in mut b.tabs { for d in mut t.downloads { if d.guid == guid { d.done = state == "completed"; d.failed = state == "canceled" } } }
+            return
+        },
+        _ => (),
+    }
+    let .Some(n) = tab_of(b, session) else { return }
+    match method {
+        "Target.attachedToTarget" => {
+            let id = at(m, "params.sessionId")
+            if at(m, "params.targetInfo.type") == "iframe" {
+                let frame = at(m, "params.targetInfo.targetId")
+                b.sessions.push(Session { id: id.clone(), tab: n })
+                b.worlds.retain { w => w.frame != frame }
+                let known = false
+                for v in mut b.views { if v.id == frame { v.session = id.clone(); known = true } }
+                if !known { b.views.push(View { id: frame, parent: at(m, "params.targetInfo.parentFrameId"), session: id.clone(), url: at(m, "params.targetInfo.url"), tab: n }) }
+                set_up(mut b, n, id)?
+            }
+            b.post(id, "Runtime.runIfWaitingForDebugger", "{}")?
+        },
+        "Target.detachedFromTarget" => {
+            let id = at(m, "params.sessionId")
+            b.sessions.retain { s => s.id != id }
+            b.worlds.retain { w => w.session != id }
+            b.views.retain { v => v.session != id }
+        },
+        "Page.frameAttached" => {
+            let id = at(m, "params.frameId")
+            if !b.views.any({ v => v.id == id }) { b.views.push(View { id, parent: at(m, "params.parentFrameId"), session: session.clone(), url: "", tab: n }) }
+        },
+        "Page.frameNavigated" => {
+            let id = at(m, "params.frame.id")
+            let url = "${at(m, "params.frame.url")}${at(m, "params.frame.urlFragment")}"
+            let known = false
+            for v in mut b.views { if v.id == id { v.url = url.clone(); v.session = session.clone(); known = true } }
+            if !known { b.views.push(View { id: id.clone(), parent: at(m, "params.frame.parentId"), session: session.clone(), url, tab: n }) }
+            if id == b.tabs[n].target { b.tabs[n].document = at(m, "params.frame.loaderId") }
+        },
+        "Page.navigatedWithinDocument" => {
+            let id = at(m, "params.frameId")
+            for v in mut b.views { if v.id == id { v.url = at(m, "params.url") } }
+        },
+        "Page.frameDetached" => {
+            // Swapped, it lives on in a process of its own.
+            if at(m, "params.reason") == "swap" { return }
+            let id = at(m, "params.frameId")
+            b.views.retain { v => v.id != id && v.parent != id }
+            b.worlds.retain { w => w.frame != id }
+        },
+        "Page.lifecycleEvent" => {
+            // Those of the document that was there before are said again when they are asked for.
+            if at(m, "params.name") == "load" && at(m, "params.frameId") == b.tabs[n].target {
+                let document = at(m, "params.loaderId")
+                if b.tabs[n].loaded != document { b.tabs[n].loaded = document; b.tabs[n].loads += 1 }
+            }
+        },
+        "Runtime.executionContextCreated" => {
+            if at(m, "params.context.auxData.isDefault") != "true" { return }
+            let frame = at(m, "params.context.auxData.frameId")
+            b.worlds.retain { w => w.frame != frame }
+            b.worlds.push(World { session: session.clone(), id: number(m, "params.context.id"), unique: at(m, "params.context.uniqueId"), frame })
+        },
+        "Runtime.executionContextDestroyed" => {
+            let id = number(m, "params.executionContextId")
+            b.worlds.retain { w => !(w.session == session && w.id == id) }
+        },
+        "Runtime.executionContextsCleared" => { b.worlds.retain { w => w.session != session } },
+        "Runtime.exceptionThrown" => {
+            let said = at(m, "params.exceptionDetails.exception.description")
+            if said.is_empty() { said = "${at(m, "params.exceptionDetails.text")} ${at(m, "params.exceptionDetails.exception.value")}" }
+            b.tabs[n].noise.push(said)
+        },
+        "Runtime.consoleAPICalled" => {
+            if at(m, "params.type") != "error" && at(m, "params.type") != "assert" { return }
+            b.tabs[n].noise.push(console_text(m))
+        },
+        "Log.entryAdded" => {
+            // Chrome asks for an icon by itself, which no page can help.
+            if at(m, "params.entry.level") == "error" && !at(m, "params.entry.url").ends_with("/favicon.ico") { b.tabs[n].noise.push("${at(m, "params.entry.text")} ${at(m, "params.entry.url")}".trim().clone()) }
+        },
+        "Runtime.bindingCalled" => {
+            let name = at(m, "params.name")
+            if !name.ends_with("__call") { return }
+            let payload = std.bytes.of_str(at(m, "params.payload"))
+            // Anything else than what `bound` sends is somebody else's.
+            let id = std.json.Cursor.new(payload).index(0) catch { std.json.Bad { .. } => return }
+            let args = std.json.Cursor.new(payload).index(1) catch { std.json.Bad { .. } => return }
+            b.tabs[n].calls.push(Call { session: session.clone(), world: number(m, "params.executionContextId"), id: id.as_u64() ?? 0, name: name[..name.len() - 6].clone(), args: text_of(args.raw() ?? payload) })
+        },
+        "Network.requestWillBeSent" => b.tabs[n].requests.push(at(m, "params.request.url")),
+        "Page.javascriptDialogOpening" => match b.tabs[n].options.dialogs {
+            .Hold => b.tabs[n].dialogs.push(OpenDialog { session: session.clone(), dialog: Dialog { kind: at(m, "params.type"), message: at(m, "params.message") } }),
+            .Accept => b.post(session, "Page.handleJavaScriptDialog", "{\"accept\":true}")?,
+            .Dismiss => b.post(session, "Page.handleJavaScriptDialog", "{\"accept\":false}")?,
+        },
+        "Fetch.requestPaused" => {
+            let id = js(at(m, "params.requestId"))
+            let url = at(m, "params.request.url")
+            for r in b.tabs[n].replies.clone() {
+                let hit = if r.url.ends_with("*") { url.starts_with(r.url[..r.url.len() - 1]) } else { url == r.url }
+                if !hit { continue }
+                let headers: Vec<str> = []
+                for h in r.reply.headers { headers.push("{\"name\":${js(h.0)},\"value\":${js(h.1)}}") }
+                b.post(session, "Fetch.fulfillRequest", "{\"requestId\":$id,\"responseCode\":${r.reply.status},\"responseHeaders\":[${std.text.join(headers, ",")}],\"body\":${js(std.enc.base64_str(std.bytes.of_str(r.reply.body), .Standard))}}")?
+                return
+            }
+            b.post(session, "Fetch.continueRequest", "{\"requestId\":$id}")?
+        },
+        _ => (),
+    }
+}
+
+/// What was written on the console, its parts with a space between.
+priv fn console_text(m: [u8]) -> str { said_args(m) ?? "an error that can't be read" }
+
+priv fn said_args(m: [u8]) -> str fails { std.json.Bad } {
+    let out: Vec<str> = []
+    let args = std.json.Cursor.new(m).field("params")?.field("args")?
+    while args.next_elem()? is .Some(a) {
+        let one = a.raw()?
+        let said = at(one, "value")
+        out.push(if said.is_empty() { at(one, "description") } else { said })
+    }
+    std.text.join(out, " ")
+}
+
+test "what Chrome says is read by path" {
+    let m = std.bytes.of_str(r#"{"params":{"frame":{"id":"A\"1","n":4},"ok":true,"none":null}}"#)
+    assert at(m, "params.frame.id") == "A\"1" && at(m, "params.frame.n") == "4" && at(m, "params.ok") == "true"
+    assert at(m, "params.gone.id") == "" && number(m, "params.frame.n") == 4 && number(m, "params.ok") == 0
+}

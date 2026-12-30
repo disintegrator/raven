@@ -1,0 +1,47 @@
+// Language servers behind the built `raven host`, and the commands about them.
+//   navtest                          against a small server of our own, which is this program too (server.blood)
+//   navtest typescript /path/to/tsc  against TypeScript 7's, where one is installed: the `lib/tsc` of its package,
+//                                    or npm's launcher, which needs node
+namespace navtest
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        match if args.is_empty() { "" } else { args[0].clone() } {
+            "" => suite(),
+            "serve" => serve(args.slice(1, args.len()))?,
+            "typescript" => {
+                if args.len() != 2 || !args[1].starts_with("/") { return misused("typescript needs the full path of tsc") }
+                let s = lab.Suite.new("TypeScript server")
+                s.case("TypeScript's own server answers, across files, with characters of every width", try typescript(args[1]))
+                s.finish()
+            },
+            other => misused("there are no $other tests"),
+        }
+    }
+}
+
+priv fn misused(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("navtest: $what")
+    2
+}
+
+priv fn suite() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let s = lab.Suite.new("language server")
+    s.case("a name in a changed file is found in files that did not change, with columns in bytes", try unchanged_files())
+    s.case("a lookup that takes long holds nothing up, can be cut off, and is cut off by a new reading", try long_ones())
+    s.case("a server is told what moved on disk, and asked about the text under review", try moves_on())
+    s.case("what can't be asked is said as how things are, not as a fault", try not_asked())
+    s.case("a server that will not start says why, and the next command is tried", try no_start())
+    s.case("one that dies fails what was asked of it, starts again, and is left alone at the third time", try deaths())
+    s.case("nothing is left behind, not even by a server that doesn't listen or one with a child", try nothing_left())
+    s.case("each project folder has a server of its own, started ahead where the page is", try folders())
+    s.case("a definition outside the checkout is named and shown, also through a link", try outside())
+    s.case("a method sqlc generated leads to its query", try generated())
+    s.case("the checkout's own programs run only once the reviewer allows it, and stop when that is taken back", try own_tools())
+    s.case("a server that runs what a project says waits for the same answer", try runs_the_project())
+    s.case("mise is asked for a project's environment only where the repository is allowed, and never to install", try mise())
+    s.case("settings: a mistake is shown, servers can be off, and the environment says so too", try settings())
+    s.case("raven nav, servers, config and trust say on the command line what the page says", try commands())
+    s.finish()
+}

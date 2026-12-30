@@ -1,0 +1,149 @@
+/// A checkout, and homes where no other raven is: nothing a test does reaches this machine's own reviews,
+/// settings or Git configuration, and nothing it started is left.
+namespace lab
+
+/// Always `defer lab.World.close(move w)`.
+pub linear struct World {
+    dir: str
+    repo: str
+    env: Vec<str>
+    raven: str
+    priv temp: std.r#test.TempDir
+    priv keeper: Proc
+}
+
+/// Outlives a test program that is stopped before its `defer`s: by Ctrl-C, a signal or a trap. Its input
+/// ends with the program. Then it does what `World.close` would have done, to `$1` and nothing else.
+priv const KEEPER: str = """
+while read -r _; do :; done
+case "$$1" in */.rvn.blood-tmp-*) ;; *) exit 1 ;; esac
+for _ in 1 2 3; do
+  if [ -d /proc/self ]; then
+    pids=$$(grep -lzxF "XDG_STATE_HOME=$$1/state" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+  else
+    pids=$$(ps -axww -o pid=,args= | grep -F "$$1/bin/raven" | grep -v grep | awk '{print $$1}')
+  fi
+  [ -n "$$pids" ] || break
+  kill -9 $$pids 2>/dev/null
+  sleep 0.1
+done
+rm -rf -- "$$1"
+"""
+
+/// Git in `dir`, as the person named. No hooks and no signing.
+pub fn git(dir: str, env: Vec<str>, name: str, email: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let argv: Vec<str> = ["git", "-c", "user.name=$name", "-c", "user.email=$email", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+    for a in args { argv.push(a.clone()) }
+    ok(Cmd { argv, cwd: dir.clone(), env: env.clone(), within_ms: 60_000 })?
+}
+
+/// The binary to test: `RAVEN_BIN`, an absolute path.
+pub fn raven_bin() -> str needs { std.sys.Env } fails { Error } {
+    let .Some(path) = std.sys.Env.var("RAVEN_BIN") else { fail trouble("set RAVEN_BIN to the raven to test") }
+    if !path.starts_with("/") { fail Error { message: "RAVEN_BIN is not an absolute path: $path" } }
+    path
+}
+
+/// A port for a `config.toml`, not the 7283 of the reviewer's own raven. Raven refuses a 0 there. When the
+/// port is taken its background process takes any other.
+pub fn some_port() -> u64 needs { std.sys.Clock } { 20_000 + std.rand.splitmix_mix(std.sys.Clock.now()) % 12_000 }
+
+/// An empty repository on `main` in a folder of its own, `config.toml` with a port of its own, and a `gh` and a
+/// `tailscale` that fail.
+pub fn World.new() -> World needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Error } { World.of(raven_bin()?)? }
+
+/// The same, for another binary.
+pub fn World.of(bin: str) -> World needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Error } {
+    // Not TMPDIR: a socket's path has 104 bytes on macOS.
+    let temp = std.r#test.TempDir.new_in("/tmp", "rvn") catch { e => fail refused("make a temporary folder", e) }
+    let dir = temp.path()
+    let env: Vec<str> = [
+        "PATH=$dir/bin:${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}", "HOME=$dir/home", "TMPDIR=$dir/tmp", "LANG=C.UTF-8",
+        "XDG_STATE_HOME=$dir/state", "XDG_CONFIG_HOME=$dir/config", "XDG_CACHE_HOME=$dir/cache", "XDG_RUNTIME_DIR=$dir/run",
+        "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "BROWSER=none", "RAVEN_LSP=off",
+    ]
+    for name in ["RAVEN_PAGE", "RAVEN_SKILL"] { if std.sys.Env.var(name) is .Some(v) { env_set(mut env, name, v) } }
+    let keeper = Proc.start(Cmd { argv: ["/bin/sh", "-c", KEEPER, "keeper", dir.clone()], cwd: "/", env: ["PATH=/usr/bin:/bin"] }) catch {
+        Error { message } => {
+            std.r#test.TempDir.close_quiet(move temp)
+            fail Error { message }
+        },
+    }
+    let w = World { repo: "$dir/repo", raven: bin.clone(), dir, env, temp: move temp, keeper: move keeper }
+    // Before setup succeeds there are no processes of this world to stop. In particular,
+    // do not try to find processes by a shared binary's path if copying it failed.
+    errdefer World.discard(move w)
+    for name in ["repo", "home", "state", "config", "cache", "run", "tmp", "bin"] { folder("${w.dir}/$name", 0o700)? }
+    write("${w.dir}/config/raven/config.toml", "[web]\nport = ${some_port()}\n")?
+    w.program("gh", "exit 1")?
+    w.program("tailscale", "exit 1")?
+    if !(std.os.target() is .Linux) {
+        // There a process is told by the file it runs, so each world has a copy.
+        let own = "${w.dir}/bin/raven"
+        std.sys.Fs.copy_file(bin, own) catch { e => fail refused("copy raven", e) }
+        mode(own, 0o755)?
+        w.raven = own
+    }
+    w.git(["init", "-q", "-b", "main"])?
+    w
+}
+
+/// Stops the background process, kills what else still runs for this world, and removes it all.
+pub fn World.close(move w: World) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let stop = w.cmd(["background", "stop"])
+    stop.within_ms = 10_000
+    if exists("${w.dir}/state/raven-blood") { run(stop) catch { Error { .. } => Ran { code: -1, out: "", err: "" } } }
+    for pid in w.processes() ?? [] { signal(pid, 9) }
+    World.discard(move w)
+}
+
+priv fn World.discard(move w: World) needs { std.sys.Process, std.sys.Fs } {
+    let World { temp, keeper, .. } = move w
+    Proc.close(move keeper)
+    std.r#test.TempDir.close_quiet(move temp)
+}
+
+/// Writes a file of the repository.
+pub fn World.write(w: World, path: str, text: str) needs { std.sys.Fs } fails { Error } { write("${w.repo}/$path", text)? }
+
+/// A `sh` script that is found before any other program of its name.
+pub fn World.program(w: World, name: str, script: str) needs { std.sys.Fs } fails { Error } {
+    let path = "${w.dir}/bin/$name"
+    write(path, "#!/bin/sh\n$script\n")?
+    mode(path, 0o755)?
+}
+
+/// Git in the repository, as `T <t@example.com>`.
+pub fn World.git(w: World, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    git(w.repo, w.env, "T", "t@example.com", args)?
+}
+
+/// `raven` with these arguments, in the repository.
+pub fn World.cmd(w: World, args: Vec<str>) -> Cmd {
+    let argv: Vec<str> = [w.raven.clone()]
+    for a in args { argv.push(a.clone()) }
+    Cmd { argv, cwd: w.repo.clone(), env: w.env.clone() }
+}
+
+pub fn World.run(w: World, args: Vec<str>) -> Ran needs { std.sys.Process, std.sys.Clock } fails { Error } { run(w.cmd(args))? }
+
+pub fn World.ok(w: World, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } { ok(w.cmd(args))? }
+
+pub fn World.start(w: World, args: Vec<str>) -> Proc needs { std.sys.Process, std.sys.Clock } fails { Error } { Proc.start(w.cmd(args))? }
+
+/// Those that run for this world.
+pub fn World.processes(w: World) -> Vec<u32> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Error } {
+    let out: Vec<u32> = []
+    let linux = std.os.target() is .Linux
+    let mine = "XDG_STATE_HOME=${w.dir}/state"
+    for r in running()? {
+        if r.pid <= 1 { continue }
+        // Only inspect a candidate's environment, not every process on the machine.
+        if linux {
+            if !r.args.starts_with("${w.raven} ") && !r.args.contains("${w.dir}/") { continue }
+            let env = std.sys.Fs.read("/proc/${r.pid}/environ") catch { std.sys.IoError { .. } => continue }
+            if std.text.from_utf8_lossy(env).split("\0").contains(mine) { out.push(r.pid) }
+        } else if r.args.starts_with("${w.dir}/bin/raven ") { out.push(r.pid) }
+    }
+    out
+}

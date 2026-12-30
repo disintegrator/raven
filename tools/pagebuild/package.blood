@@ -1,0 +1,5 @@
+Package {
+    name: "pagebuild"
+    entry: "pagebuild.main"
+    caps: [.Process, .Fs, .Env, .Stdio]
+}

@@ -1,0 +1,44 @@
+/// Files, by their whole paths.
+namespace lab
+
+/// Writes text, and the folders above it.
+pub fn write(path: str, text: str) needs { std.sys.Fs } fails { Error } { write_bytes(path, std.bytes.of_str(text))? }
+
+pub fn write_bytes(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Error } {
+    try {
+        if (try std.path.parent(path)) is .Ok(up) { std.sys.Fs.make_dir_all(up)? }
+        std.sys.Fs.write(path, bytes)?
+    } catch { e => fail refused("write $path", e) }
+}
+
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: at } => fail refused("read $path", std.sys.IoError { kind, path: at }),
+        std.Malformed { .. } => fail Error { message: "$path is not UTF-8" },
+    }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Makes a folder and those above it, the last with these permissions.
+pub fn folder(path: str, mode: u32) needs { std.sys.Fs } fails { Error } {
+    try {
+        if (try std.path.parent(path)) is .Ok(up) { std.sys.Fs.make_dir_all(up)? }
+        std.sys.Fs.create_dir_mode(path, mode)?
+    } catch { e => fail refused("make $path", e) }
+}
+
+/// Gives a file or folder these permissions.
+pub fn mode(path: str, bits: u32) needs { std.sys.Fs } fails { Error } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.set_file_mode(fd, bits)?
+    } catch { e => fail refused("chmod $path", e) }
+}
+
+/// Removes a file or a whole folder. One that isn't there is no failure.
+pub fn remove(path: str) needs { std.sys.Fs } fails { Error } {
+    if !exists(path) { return }
+    std.sys.Fs.remove_tree(path) catch { e => fail refused("remove $path", e) }
+}

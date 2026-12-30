@@ -1,0 +1,388 @@
+/// A private Chrome, driven over a pipe: pages, frames, elements as a person finds them, and real input.
+/// Nothing listens on a port, and nothing of the machine's own browser is touched.
+///
+/// Everything is in one linear `Browser`, on one thread. What Chrome says is read while a call waits and in
+/// `pump`; between calls it stays in the pipe. Every wait has an end.
+namespace chrome
+
+/// How long Chrome has to start, and to answer anything that isn't a wait for a page.
+priv const ANSWER_MS: u64 = 30_000
+priv const LEAVE_NS: u64 = 5_000_000_000
+
+pub linear struct Browser {
+    priv child: std.sys.IoChild
+    priv dir: std.r#test.TempDir
+    /// What Chrome says that has no end yet, and how far it was looked through.
+    priv unread: std.bytes.Bytes
+    priv seen: u64
+    priv last: u64
+    /// The command somebody waits for, and its answer. Those that were only posted are passed over.
+    priv awaited: u64
+    priv answer: Option<Answer>
+    priv tabs: Vec<Tab>
+    priv sessions: Vec<Session>
+    priv views: Vec<View>
+    priv worlds: Vec<World>
+    priv watched: Vec<str>
+    priv events: Vec<Event>
+}
+
+priv struct Answer { ok: bool, json: str }
+
+/// A page: its place among the browser's.
+@derive(Copy, Eq, Show)
+pub struct Page { priv n: u64 }
+
+/// A document's place in a page. It stays the same as the document in it changes. The page's own has no id.
+@derive(Eq, Show)
+pub struct Frame { priv page: Page, priv id: str }
+
+/// Who answers when a page asks `alert`, `confirm` or whether to leave.
+@derive(Copy, Eq, Show)
+pub enum Dialogs { Dismiss, Accept, Hold }
+
+pub struct PageOptions {
+    pub width: u64 = 1280
+    pub height: u64 = 800
+    pub dark: bool = false
+    pub reduced_motion: bool = false
+    pub offline: bool = false
+    /// How long this page's waits last, unless they say.
+    pub wait_ms: u64 = 5000
+    /// Run in every document before anything of its own.
+    pub script: str = ""
+    /// Shares cookies and storage with that page.
+    pub beside: Option<Page> = .None
+    pub dialogs: Dialogs = .Dismiss
+}
+
+/// What a session (a page, or a frame with a process of its own) is part of.
+priv struct Session { id: str, tab: u64 }
+
+priv struct View { id: str, parent: str, session: str, url: str, tab: u64 }
+
+/// Where a frame's scripts run now.
+priv struct World { session: str, id: u64, unique: str, frame: str }
+
+priv struct Tab {
+    context: str
+    owns_context: bool
+    /// Also the id of its first frame.
+    target: str
+    session: str
+    options: PageOptions
+    closed: bool
+    /// The document in it, the last one that finished loading, and how many did.
+    document: str
+    loaded: str
+    loads: u64
+    noise: Vec<str>
+    requests: Vec<str>
+    dialogs: Vec<OpenDialog>
+    downloads: Vec<Saving>
+    replies: Vec<Served>
+    bound: Vec<str>
+    calls: Vec<Call>
+}
+
+@derive(Eq, Show)
+pub struct Dialog { pub kind: str, pub message: str }
+priv struct OpenDialog { session: str, dialog: Dialog }
+
+/// A file the page gave. It goes with the browser: copy what should stay.
+@derive(Eq, Show)
+pub struct Download { pub name: str, pub path: str, pub url: str }
+priv struct Saving { guid: str, file: Download, done: bool, failed: bool }
+
+/// What is answered instead of the network.
+pub struct Reply {
+    pub status: u64 = 200
+    pub headers: Vec<(str, str)> = Vec.new<(str, str)>()
+    pub body: str = ""
+}
+priv struct Served { url: str, reply: Reply }
+
+/// A page's call of a function `Browser.bind` gave it. `args` is a JSON array.
+@derive(Eq, Show)
+pub struct Call { priv session: str, priv world: u64, pub id: u64, pub name: str, pub args: str }
+
+@derive(Eq, Show)
+pub struct Event { pub session: str, pub method: str, pub params: str }
+
+priv fn trouble(message: str) -> lab.Error { lab.Error { message: message.clone() } }
+
+/// `text` as a string in JavaScript, and in JSON.
+pub fn js(text: str) -> str { std.json.encode<str>(text) }
+
+/// The Chrome to start: RAVEN_TEST_CHROME, or where it is usually installed.
+pub fn program() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("RAVEN_TEST_CHROME") is .Some(named) { return named }
+    if std.os.target() is .MacOs { return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" }
+    "/usr/bin/google-chrome"
+}
+
+// Chrome reads commands from descriptor 3 and answers on 4. `$1` is a home of its own. On macOS that would
+// hide the login keychain, which it is told not to use anyway.
+priv const START: str = r#"home=$1; shift
+unset DBUS_SESSION_BUS_ADDRESS
+if [ "$(uname)" != Darwin ]; then export HOME="$home" XDG_CONFIG_HOME="$home/config" XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data"; fi
+exec "$@" 3<&0 4>&1 0</dev/null 1>&2"#
+
+priv const FLAGS: [str; 26] = [
+    "--headless", "--remote-debugging-pipe", "--no-startup-window", "--no-first-run", "--no-default-browser-check",
+    "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-extensions", "--disable-sync",
+    "--disable-breakpad", "--disable-search-engine-choice-screen", "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-ipc-flooding-protection",
+    "--metrics-recording-only", "--password-store=basic", "--use-mock-keychain", "--force-color-profile=srgb",
+    "--no-proxy-server", "--hide-scrollbars", "--mute-audio", "--enable-unsafe-swiftshader",
+    // An element says its role and its name as a screen reader gets them.
+    "--enable-blink-features=ComputedAccessibilityInfo",
+    "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,HttpsUpgrades",
+]
+
+/// Starts Chrome with a new, empty profile. Its sandbox stays on.
+pub fn open() -> Browser needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let chrome = program()
+    if !(std.sys.Fs.exists(chrome) ?? false) { fail trouble("There is no Chrome at $chrome. RAVEN_TEST_CHROME names another.") }
+    let dir = std.r#test.TempDir.with_prefix("raven-chrome-") catch { std.sys.IoError { kind, .. } => fail trouble("No folder for Chrome: ${kind.message()}") }
+    let home = dir.path()
+    let cmd = std.sys.command("/bin/sh")
+    for a in ["-c", START, "sh", home.clone(), chrome, "--user-data-dir=$home/profile"] { std.sys.arg(mut cmd, a) }
+    for a in FLAGS { std.sys.arg(mut cmd, a) }
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: "$home/said" }, own_group: true, reset_sigpipe: true }
+    match move (try std.sys.spawn_io(cmd, how)) {
+        .Ok(child) => {
+            let b = Browser {
+                child: move child, dir: move dir, unread: std.bytes.Bytes.new(), seen: 0, last: 0, awaited: 0, answer: .None,
+                tabs: [], sessions: [], views: [], worlds: [], watched: [], events: [],
+            }
+            match try b.send("", "Browser.getVersion", "{}") {
+                .Ok(_) => move b,
+                .Err(e) => { Browser.close(move b); fail e },
+            }
+        },
+        .Err(e) => { std.r#test.TempDir.close_quiet(move dir); fail trouble("Chrome did not start: ${e.kind.message()}") },
+    }
+}
+
+/// Ends Chrome with all its processes, and removes everything it kept.
+pub fn Browser.close(move b: Browser) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let Browser { child, dir, .. } = move b
+    let c = move child
+    // Asked first, so that its processes are gone before their folder is.
+    c.write_all(std.bytes.of_str("{\"id\":0,\"method\":\"Browser.close\"}\0")) ?? ()
+    let _ = c.wait_within(LEAVE_NS) ?? .None
+    std.sys.IoChild.abort(move c)
+    let path = std.r#test.TempDir.keep(move dir)
+    // One that was killed may still have been writing.
+    for _ in 0..20 {
+        if (try lab.remove(path)) is .Ok(_) { return }
+        std.time.sleep(std.time.millis(50))
+    }
+}
+
+/// A new page, empty until `goto`.
+pub fn Browser.page(mut b: Browser, options: PageOptions) -> Page needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let owns = options.beside is .None
+    let context = match options.beside {
+        .Some(p) => b.tabs[p.n].context.clone(),
+        .None => field(b.send("", "Target.createBrowserContext", "{\"disposeOnDetach\":true}")?, "browserContextId"),
+    }
+    let n = b.tabs.len()
+    if owns {
+        let _ = b.send("", "Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",\"browserContextId\":${js(context)},\"downloadPath\":${js(b.dir.path())},\"eventsEnabled\":true}")?
+    }
+    let target = field(b.send("", "Target.createTarget", "{\"url\":\"about:blank\",\"browserContextId\":${js(context)},\"width\":${options.width},\"height\":${options.height},\"newWindow\":true}")?, "targetId")
+    let session = field(b.send("", "Target.attachToTarget", "{\"targetId\":${js(target)},\"flatten\":true}")?, "sessionId")
+    b.sessions.push(Session { id: session.clone(), tab: n })
+    b.views.push(View { id: target.clone(), parent: "", session: session.clone(), url: "about:blank", tab: n })
+    b.tabs.push(Tab {
+        context, owns_context: owns, target, session: session.clone(), options: options.clone(), closed: false, document: "", loaded: "", loads: 0,
+        noise: [], requests: [], dialogs: [], downloads: [], replies: [], bound: [], calls: [],
+    })
+    set_up(mut b, n, session)?
+    let p = Page { n }
+    b.resize(p, options.width, options.height)?
+    let _ = b.send(session, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}")?
+    p
+}
+
+/// Readies a session, a page's or a frame's. Only posted: it is also done while something else is waited for.
+priv fn set_up(mut b: Browser, n: u64, session: str) fails { lab.Error } {
+    let o = b.tabs[n].options.clone()
+    for method in ["Page.enable", "Runtime.enable", "Log.enable", "Network.enable"] { b.post(session, method, "{}")? }
+    b.post(session, "Page.setLifecycleEventsEnabled", "{\"enabled\":true}")?
+    b.post(session, "Emulation.setEmulatedMedia", "{\"features\":[{\"name\":\"prefers-color-scheme\",\"value\":\"${if o.dark { "dark" } else { "light" }}\"},{\"name\":\"prefers-reduced-motion\",\"value\":\"${if o.reduced_motion { "reduce" } else { "no-preference" }}\"}]}")?
+    if o.offline { b.post(session, "Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}")? }
+    if !o.script.is_empty() { b.post(session, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${js(o.script)}}")? }
+    for name in b.tabs[n].bound.clone() { post_binding(mut b, session, name)? }
+    if !b.tabs[n].replies.is_empty() { post_replies(mut b, n, session)? }
+    b.post(session, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}")?
+}
+
+pub fn Browser.close_page(mut b: Browser, p: Page) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    if b.tabs[p.n].closed { return }
+    b.tabs[p.n].closed = true
+    let _ = b.send("", "Target.closeTarget", "{\"targetId\":${js(b.tabs[p.n].target)}}")?
+    if b.tabs[p.n].owns_context && !b.tabs.any({ t => !t.closed && t.context == b.tabs[p.n].context }) {
+        let _ = b.send("", "Target.disposeBrowserContext", "{\"browserContextId\":${js(b.tabs[p.n].context)}}")?
+    }
+}
+
+pub fn Browser.resize(mut b: Browser, p: Page, width: u64, height: u64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let _ = b.send(b.tabs[p.n].session.clone(), "Emulation.setDeviceMetricsOverride", "{\"width\":$width,\"height\":$height,\"deviceScaleFactor\":1,\"mobile\":false}")?
+}
+
+pub fn Browser.front(mut b: Browser, p: Page) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let _ = b.send(b.tabs[p.n].session.clone(), "Page.bringToFront", "{}")?
+}
+
+/// Writes what the page looks like to `path`, as a PNG.
+pub fn Browser.shot(mut b: Browser, p: Page, path: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let data = field(b.send(b.tabs[p.n].session.clone(), "Page.captureScreenshot", "{\"format\":\"png\"}")?, "data")
+    let png = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { std.Malformed { .. } => fail trouble("Chrome gave no picture") }
+    std.sys.Fs.write(path, png) catch { std.sys.IoError { kind, .. } => fail trouble("$path: ${kind.message()}") }
+}
+
+pub fn Browser.title(mut b: Browser, p: Page) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.eval_str(p.main(), "document.title")? }
+
+pub fn Browser.url(mut b: Browser, p: Page) -> str needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } { b.eval_str(p.main(), "location.href")? }
+
+/// The page's own document.
+pub fn Page.main(p: Page) -> Frame { Frame { page: p, id: "" } }
+
+/// The first frame in the page whose address ends with `url`, once it is there.
+pub fn Browser.frame(mut b: Browser, p: Page, url: str) -> Frame needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(b.tabs[p.n].options.wait_ms)
+    loop {
+        for v in b.views {
+            // One without an address has nothing in it yet.
+            if v.tab == p.n && !v.parent.is_empty() && !v.url.is_empty() && v.url != "about:blank" && v.url.ends_with(url) && world_of(b, v.id) is .Some(_) { return Frame { page: p, id: v.id.clone() } }
+        }
+        if !take_in(mut b, until)? { fail trouble("No frame at …$url in time. There are: ${std.text.join(b.frame_urls(p), ", ")}") }
+    }
+}
+
+/// The address of every document in the page, its own first.
+pub fn Browser.frame_urls(b: Browser, p: Page) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in b.views { if v.tab == p.n { out.push(v.url.clone()) } }
+    out
+}
+
+/// Opens an address, and waits until it loaded.
+pub fn Browser.goto(mut b: Browser, p: Page, url: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let said = b.send(b.tabs[p.n].session.clone(), "Page.navigate", "{\"url\":${js(url)}}")?
+    let error = field(said, "errorText")
+    if !error.is_empty() { fail trouble("$url: $error") }
+    let document = field(said, "loaderId")
+    if document.is_empty() { return } // the same document, at another place in it
+    let until = after(b.tabs[p.n].options.wait_ms)
+    while b.tabs[p.n].loaded != document { if !take_in(mut b, until)? { fail trouble("$url did not load in time") } }
+}
+
+pub fn Browser.reload(mut b: Browser, p: Page) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let before = b.loads(p)
+    b.reload_start(p)?
+    b.wait_load(p, before)?
+}
+
+/// Asks the page to load again and doesn't wait, as it may ask back.
+pub fn Browser.reload_start(mut b: Browser, p: Page) fails { lab.Error } { b.post(b.tabs[p.n].session.clone(), "Page.reload", "{}")? }
+
+/// Asks the page to close and doesn't wait, as it may ask back.
+pub fn Browser.close_start(mut b: Browser, p: Page) fails { lab.Error } { b.post(b.tabs[p.n].session.clone(), "Page.close", "{}")? }
+
+/// How many documents loaded in the page so far.
+pub fn Browser.loads(b: Browser, p: Page) -> u64 { b.tabs[p.n].loads }
+
+/// Waits until another one than those `before` did.
+pub fn Browser.wait_load(mut b: Browser, p: Page, before: u64) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(b.tabs[p.n].options.wait_ms)
+    while b.tabs[p.n].loads <= before { if !take_in(mut b, until)? { fail trouble("The page did not load again in time") } }
+}
+
+/// What the page and its frames complained of: exceptions nobody caught, and errors on the console.
+pub fn Browser.noise(b: Browser, p: Page) -> Vec<str> { b.tabs[p.n].noise.clone() }
+pub fn Browser.clear_noise(mut b: Browser, p: Page) { b.tabs[p.n].noise = [] }
+
+/// The address of everything the page and its frames asked for.
+pub fn Browser.requests(b: Browser, p: Page) -> Vec<str> { b.tabs[p.n].requests.clone() }
+
+/// What the page asks, once it does. Only a page with `dialogs: .Hold` leaves it to you.
+pub fn Browser.dialog(mut b: Browser, p: Page) -> Dialog needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(b.tabs[p.n].options.wait_ms)
+    while b.tabs[p.n].dialogs.is_empty() { if !take_in(mut b, until)? { fail trouble("The page asked nothing in time") } }
+    b.tabs[p.n].dialogs[0].dialog.clone()
+}
+
+pub fn Browser.answer_dialog(mut b: Browser, p: Page, accept: bool) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    if b.tabs[p.n].dialogs.is_empty() { fail trouble("The page asks nothing") }
+    let open = next(mut b.tabs[p.n].dialogs)?
+    let _ = b.send(open.session, "Page.handleJavaScriptDialog", "{\"accept\":$accept}")?
+}
+
+/// The next file the page gave that is whole. Each is answered once.
+pub fn Browser.download(mut b: Browser, p: Page) -> Download needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(b.tabs[p.n].options.wait_ms)
+    loop {
+        if !b.tabs[p.n].downloads.is_empty() {
+            if b.tabs[p.n].downloads[0].failed { fail trouble("The download of ${b.tabs[p.n].downloads[0].file.name} failed") }
+            if b.tabs[p.n].downloads[0].done { return next(mut b.tabs[p.n].downloads)?.file }
+        }
+        if !take_in(mut b, until)? { fail trouble("The page gave no file in time") }
+    }
+}
+
+priv fn next<T>(mut queue: Vec<T>) -> T fails { lab.Error } { queue.remove(0) catch { std.NotFound { .. } => fail trouble("There is none") } }
+
+/// Answers requests for `url` with `reply` instead of the network. A `*` at its end stands for anything.
+pub fn Browser.serve(mut b: Browser, p: Page, url: str, reply: Reply) fails { lab.Error } {
+    b.tabs[p.n].replies.push(Served { url: url.clone(), reply: reply.clone() })
+    for s in sessions_of(b, p.n) { post_replies(mut b, p.n, s)? }
+}
+
+priv fn post_replies(mut b: Browser, n: u64, session: str) fails { lab.Error } {
+    let patterns: Vec<str> = []
+    for r in b.tabs[n].replies { patterns.push("{\"urlPattern\":${js(r.url)}}") }
+    b.post(session, "Fetch.enable", "{\"patterns\":[${std.text.join(patterns, ",")}]}")?
+}
+
+/// Gives every document of the page a function `name`. A call of it waits for `answer_call`.
+pub fn Browser.bind(mut b: Browser, p: Page, name: str) fails { lab.Error } {
+    b.tabs[p.n].bound.push(name.clone())
+    for s in sessions_of(b, p.n) { post_binding(mut b, s, name)? }
+    for w in b.worlds.clone() {
+        if tab_of(b, w.session) == .Some(p.n) { b.post(w.session, "Runtime.evaluate", "{\"contextId\":${w.id},\"expression\":${js(bound(name))}}")? }
+    }
+}
+
+priv fn post_binding(mut b: Browser, session: str, name: str) fails { lab.Error } {
+    b.post(session, "Runtime.addBinding", "{\"name\":${js("${name}__call")}}")?
+    b.post(session, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${js(bound(name))}}")?
+}
+
+priv fn bound(name: str) -> str {
+    r#"(() => {
+        const open = new Map(); let last = 0;
+        globalThis.NAME = (...args) => new Promise((ok, no) => { open.set(++last, [ok, no]); globalThis.NAME__call(JSON.stringify([last, args])); });
+        Object.defineProperty(globalThis, 'NAME__answer', { value: (id, good, said) => { open.get(id)?.[good ? 0 : 1](good ? said : new Error(said)); open.delete(id); } });
+    })()"#.replace("NAME", name)
+}
+
+/// The page's next call, or none within `ms`.
+pub fn Browser.take_call(mut b: Browser, p: Page, ms: u64) -> Option<Call> needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let until = after(ms)
+    while b.tabs[p.n].calls.is_empty() { if !take_in(mut b, until)? { return .None } }
+    .Some(next(mut b.tabs[p.n].calls)?)
+}
+
+/// Answers a call with a value, as JSON.
+pub fn Browser.answer_call(mut b: Browser, call: Call, json: str) fails { lab.Error } { b.settle(call, true, json)? }
+
+/// The call fails in the page, with an Error that says `why`.
+pub fn Browser.refuse_call(mut b: Browser, call: Call, why: str) fails { lab.Error } { b.settle(call, false, js(why))? }
+
+priv fn Browser.settle(mut b: Browser, call: Call, good: bool, said: str) fails { lab.Error } {
+    b.post(call.session, "Runtime.evaluate", "{\"contextId\":${call.world},\"expression\":${js("${call.name}__answer(${call.id}, $good, $said)")}}")?
+}

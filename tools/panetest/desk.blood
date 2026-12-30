@@ -1,0 +1,307 @@
+namespace panetest
+
+/// Where the program around the page is, in this Chrome only.
+priv const PLACE: str = "http://pi.test/"
+priv const WAIT_MS: u64 = 15_000
+
+/// What is still to happen before one of the frame's questions is answered.
+priv enum Then {
+    /// Hand the answer on.
+    Pass
+    /// The same, and note which change it shows.
+    Show
+    /// An answer to the conversation: ask the person.
+    Ask { input: str }
+    /// They agreed to `text`: it has to be the same still.
+    Again { ticket: str, text: str }
+}
+
+priv struct Held { id: str, call: chrome.Call, then: Then }
+
+/// A page of Raven's in Chrome, and the Raven beside it. With `pane` that is the program around the page,
+/// with the plugin's way of doing things; with `visit` it is an agent's host, and the page has a server.
+pub linear struct Desk {
+    pub browser: chrome.Browser
+    pub talk: Talk
+    pub page: chrome.Page
+    pub frame: chrome.Frame
+    priv held: Vec<Held>
+    /// What was put in the conversation, as the person.
+    pub sent: Vec<str>
+    /// The questions put to the person, as JSON.
+    pub questions: Vec<str>
+    /// The methods the frame asked for.
+    pub asked: Vec<str>
+    /// Whether the person agrees.
+    pub agrees: bool
+    /// The change the plugin takes the page to show.
+    pub shown: str
+    /// What `open_review` gave the agent.
+    pub opened: str
+}
+
+pub struct Look {
+    /// What the program says of its looks when it connects: an expression, or nothing.
+    pub theme: str = ""
+    /// The frame's policy for scripts. Empty: as the patch has it.
+    pub script: str = ""
+    /// What is in the frame. Empty: the page `raven host` gives.
+    pub html: str = ""
+    pub width: u64 = 1200
+}
+
+/// What the plugin allows scripts, as the patch in blood/agent has it after (`+`) and before (`-`).
+pub fn scripts(sign: str) -> str needs { std.sys.Fs } fails { lab.Error } {
+    let start = "$sign\t\"script-src "
+    for line in lab.read("blood/agent/regolith-csp.patch")?.lines() {
+        if line.starts_with(start) && line.ends_with("\",") { return line[start.len() - 11..line.len() - 2].clone() }
+    }
+    fail lab.trouble("the patch says nothing of scripts")
+}
+
+priv const OUTSIDE: str = r#"<!doctype html><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}</style><body></body>"#
+
+/// Frames the page and gives it a port, as the plugin does. What comes through it goes to `toPlugin`.
+priv const CONNECT: str = r#"((look) => {
+  const el = document.createElement('iframe')
+  el.setAttribute('sandbox', 'allow-scripts allow-forms')
+  let connected = false
+  addEventListener('message', (event) => {
+    if (connected || event.source !== el.contentWindow || event.origin !== 'null' || event.data?.kind !== 'raven.ready' || event.data.version !== 1) return
+    connected = true
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = async ({ data }) => { port1.postMessage({ id: data.id, ...(await window.toPlugin(data.method, data.input ?? {})) }) }
+    window.port = port1
+    el.contentWindow.postMessage({ kind: 'raven.connect', version: 1, ...(look === undefined ? {} : { theme: look }) }, '*', [port2])
+  })
+  el.src = '/frame'
+  document.body.append(el)
+})"#
+
+/// A stand-in for Pi Roam's Raven pane: the plugin's way with Raven's page, on a real `raven host`. The page
+/// has the headers the plugin gives it, is in the sandbox it puts it in, and gets a port of three methods.
+pub fn pane(w: lab.World, look: Look = Look {}) -> Desk needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let script = if look.script == "" { scripts("+")? } else { look.script.clone() }
+    let talk = Talk.start(w, ["host"])?
+    errdefer Talk.close(move talk)
+    let html = if look.html == "" {
+        let id = talk.send("frame", "{}")?
+        lab.text(talk.wait(id)?, "result.html")?
+    } else { look.html.clone() }
+    let browser = chrome.open()?
+    errdefer chrome.Browser.close(move browser)
+    let page = browser.page(chrome.PageOptions { width: look.width, height: 800, dark: true })?
+    let policy = "default-src 'none'; $script; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms; frame-ancestors 'self'"
+    browser.serve(page, "${PLACE}favicon.ico", chrome.Reply { status: 204, headers: [], body: "" })?
+    browser.serve(page, PLACE, chrome.Reply { status: 200, headers: [("content-type", "text/html")], body: OUTSIDE })?
+    browser.serve(page, "${PLACE}frame", chrome.Reply {
+        status: 200, headers: [("content-type", "text/html; charset=utf-8"), ("content-security-policy", move policy), ("x-frame-options", "SAMEORIGIN")], body: move html,
+    })?
+    browser.bind(page, "toPlugin")?
+    browser.goto(page, PLACE)?
+    let _ = browser.eval(page.main(), "$CONNECT(${if look.theme == "" { "undefined" } else { look.theme }})")?
+    let frame = browser.frame(page, "/frame")?
+    Desk { browser: move browser, talk: move talk, page, frame, held: [], sent: [], questions: [], asked: [], agrees: true, shown: "", opened: "" }
+}
+
+/// Asks for a review as an agent does, through `raven mcp`, and opens the link it gives.
+pub fn visit(w: lab.World) -> Desk needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let talk = connected(w)?
+    errdefer Talk.close(move talk)
+    let opened = talk.tool("open_review", "{}")?
+    let browser = chrome.open()?
+    errdefer chrome.Browser.close(move browser)
+    let page = browser.page(chrome.PageOptions { width: 1280, height: 860 })?
+    browser.goto(page, lab.text(opened, "link")?)?
+    let frame = browser.frame(page, "")?
+    Desk { browser: move browser, talk: move talk, page, frame, held: [], sent: [], questions: [], asked: [], agrees: true, shown: "", opened: move opened }
+}
+
+pub fn Desk.close(move d: Desk) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let Desk { browser, talk, .. } = move d
+    chrome.Browser.close(move browser)
+    Talk.close(move talk)
+}
+
+priv fn refused(why: str) -> str { "{\"error\":${lab.quote(why)}}" }
+
+/// What the plugin does with one question of the frame's.
+priv fn Desk.take(mut d: Desk, move call: chrome.Call) needs { std.sys.Clock } fails { lab.Error } {
+    let method = lab.text(call.args, "0")?
+    let input = lab.at(call.args, "1")?
+    let inner = if method == "rpc" && lab.present(input, "method")? { lab.text(input, "method")? } else { "" }
+    d.asked.push(if method == "rpc" { "rpc $inner" } else { method.clone() })
+    if !(method is "open" | "rpc" | "prepare") { return d.browser.answer_call(call, refused("Raven asked for something Pi doesn’t offer it."))? }
+    if input.len() > 512 * 1024 { return d.browser.answer_call(call, refused("This is too much to send at once."))? }
+    let then: Then = .Pass
+    if inner == "lsp.trust" {
+        d.questions.push(input.clone())
+        if !d.agrees { return d.browser.answer_call(call, refused("Not allowed."))? }
+    } else if method == "prepare" {
+        then = .Ask { input: input.clone() }
+    } else if inner == "review.setBase" || (method == "open" && !(lab.present(input, "scope")? && lab.text(input, "scope")? == "committed")) {
+        then = .Show
+    }
+    let id = d.talk.send(method, input)?
+    d.held.push(Held { id: move id, call: move call, then: move then })
+}
+
+/// What the plugin does with the answer to it.
+priv fn Desk.settle(mut d: Desk, move one: Held, line: str) needs { std.sys.Clock } fails { lab.Error } {
+    let Held { call, then, .. } = move one
+    if lab.present(line, "error")? { return d.browser.answer_call(call, refused(lab.text(line, "error")?))? }
+    let result = lab.at(line, "result")?
+    match then {
+        .Pass => {},
+        .Show => { if lab.present(result, "key")? { d.shown = lab.text(result, "key")? } },
+        .Ask { input } => {
+            let text = lab.text(result, "text")?
+            d.questions.push(lab.object([("decision", lab.at(input, "decision")?), ("text", lab.quote(text))]))
+            if !d.agrees { return d.browser.answer_call(call, refused("Not sent."))? }
+            // As the plugin does: asked again right before sending, it has to be what the person saw.
+            let id = d.talk.send("prepare", input)?
+            d.held.push(Held { id: move id, call: move call, then: .Again { ticket: lab.text(result, "ticket")?, text: move text } })
+            return
+        },
+        .Again { ticket, text } => {
+            if lab.text(result, "ticket")? != ticket || lab.text(result, "text")? != text { return d.browser.answer_call(call, refused("The review changed meanwhile."))? }
+            d.sent.push(text.clone())
+            let id = d.talk.send("ack", "{\"ticket\":${lab.quote(ticket)}}")?
+            d.held.push(Held { id: move id, call: move call, then: .Pass })
+            return
+        },
+    }
+    d.browser.answer_call(call, "{\"result\":$result}")?
+}
+
+/// Looks after both sides once: what the page asks, and what Raven says. Nothing moves without it.
+pub fn Desk.turn(mut d: Desk) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let busy = d.talk.listen()?
+    let waiting = std.mem.take(mut d.held)
+    for one in move waiting {
+        if d.talk.reply(one.id) is .Some(line) { d.settle(move one, line)? } else { d.held.push(move one) }
+    }
+    while d.browser.take_call(d.page, 0)? is .Some(call) {
+        busy = true
+        d.take(call.clone())?
+    }
+    if !busy { d.browser.pump(10)? }
+}
+
+/// Asks Raven itself, as the program around the page or its agent, while the page is looked after.
+pub fn Desk.ask(mut d: Desk, method: str, input: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let id = d.talk.send(method, input)?
+    let end = lab.now_ms() + ANSWER_MS
+    loop {
+        d.turn()?
+        if d.talk.reply(id) is .Some(line) {
+            if lab.present(line, "error")? { fail lab.trouble("$method: ${lab.text(line, "error")?}") }
+            return lab.at(line, "result")?
+        }
+        if lab.now_ms() > end { fail lab.trouble("no answer to $method") }
+    }
+}
+
+/// Fails saying what was waited for, and what the page shows and complained of instead.
+priv fn Desk.gave_up(mut d: Desk, what: str) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let said = d.browser.eval_str(d.frame, "(document.body?.innerText ?? '').slice(0, 1500)") catch { e => e.message }
+    fail lab.trouble("never came to it: $what\nerrors: ${std.text.join(d.browser.noise(d.page), "\n")}\nthe page: $said")
+}
+
+/// Until `js` is true in the frame. Answers its value, as JSON.
+pub fn Desk.until(mut d: Desk, js: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let end = lab.now_ms() + WAIT_MS
+    loop {
+        d.turn()?
+        let got = d.browser.eval(d.frame, js)?
+        if !(got is "null" | "false" | "0" | "\"\"") { return got }
+        if lab.now_ms() > end { d.gave_up(js)? }
+    }
+}
+
+/// Until it can be seen.
+pub fn Desk.wait(mut d: Desk, l: chrome.Locator, what: str) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let end = lab.now_ms() + WAIT_MS
+    loop {
+        d.turn()?
+        if d.browser.holds(l)? { return }
+        if lab.now_ms() > end { d.gave_up(what)? }
+    }
+}
+
+/// Until the person was asked `n` questions, or the conversation has `n` messages.
+pub fn Desk.until_told(mut d: Desk, questions: u64, sent: u64) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let end = lab.now_ms() + WAIT_MS
+    while d.questions.len() < questions || d.sent.len() < sent {
+        d.turn()?
+        if lab.now_ms() > end { d.gave_up("$questions questions and $sent messages; there are ${d.questions.len()} and ${d.sent.len()}")? }
+    }
+}
+
+/// Lets `ms` go by, looking after both sides: for what must not happen in it.
+pub fn Desk.linger(mut d: Desk, ms: u64) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let end = lab.now_ms() + ms
+    while lab.now_ms() < end { d.turn()? }
+}
+
+/// A control, pressed with the mouse where it is drawn.
+pub fn Desk.press(mut d: Desk, name: str) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let one = d.frame.button(name).first()
+    d.wait(one, "the button $name")?
+    d.browser.press_at(one)?
+}
+
+pub fn Desk.row(d: Desk, text: str) -> chrome.Locator { d.frame.css(".row").has(text).first() }
+
+/// Closes the sheet over the code, which an answer that just came may have opened again.
+pub fn Desk.leave(mut d: Desk) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    for _ in 0..20 {
+        if !d.browser.eval_bool(d.frame, "document.querySelector('.row')?.closest('[inert]') !== null")? { return }
+        d.browser.key(d.page, "Escape")?
+        d.linger(100)?
+    }
+    d.gave_up("the sheet closed")?
+}
+
+/// Writes under a line, by its key: `c` a comment, `a` a question.
+pub fn Desk.write(mut d: Desk, on: str, body: str, key: str = "c") needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let line = d.row(on)
+    d.wait(line, "the line $on")?
+    d.browser.click(line.css(".t"))?
+    d.browser.key(d.page, key)?
+    let area = d.frame.css("textarea")
+    d.wait(area, "somewhere to write")?
+    d.browser.fill(area, body)?
+    d.browser.key(d.page, "Control+Enter")?
+    d.wait(d.frame.css(".card").has(body).first(), "the card that says $body")?
+}
+
+/// Says something on the port that answers nothing. `message` is an expression.
+pub fn Desk.say(mut d: Desk, message: str) needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let _ = d.browser.eval(d.page.main(), "window.port.postMessage($message)")?
+}
+
+/// What Chrome says when a frame nobody pressed anything in asks for the focus. It isn't given it, which is right.
+priv const UNFOCUSED: str = "Permissions policy violation: focus-without-user-activation is not allowed in this document."
+
+/// That nothing went wrong in the page or its frame: nothing thrown, and no error in the console.
+pub fn Desk.quiet(d: Desk) fails { lab.Error } {
+    let none: Vec<str> = []
+    lab.same(d.browser.noise(d.page).filter { line => !line.starts_with(UNFOCUSED) }, none, "what the page complained of")?
+}
+
+/// A picture, where RAVEN_TEST_SHOTS names a folder.
+pub fn Desk.shot(mut d: Desk, name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let folder = std.os.env("RAVEN_TEST_SHOTS") ?? ""
+    if folder == "" { return }
+    d.linger(250)?
+    d.browser.shot(d.page, std.path.join(folder, "$name.png"))?
+}
+
+/// The methods the frame asked for, each once, in order of name.
+pub fn Desk.methods(d: Desk) -> Vec<str> {
+    let once: Vec<str> = []
+    for name in d.asked { if !once.contains(name) { once.push(name.clone()) } }
+    once.sort()
+    once
+}

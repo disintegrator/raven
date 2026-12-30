@@ -1,0 +1,4 @@
+Package {
+    name: "lab"
+    caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Net]
+}

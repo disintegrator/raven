@@ -1,0 +1,187 @@
+namespace clitest
+
+// The tailnet, with a stand-in for `tailscale`: nothing here reaches a real one.
+
+priv const CONNECTED: str = r#"{"BackendState":"Running","Self":{"DNSName":"box.example.ts.net."}}"#
+priv const NAME: str = "box.example.ts.net"
+
+priv fn tailnet_published() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let calls = "${w.dir}/calls"
+    w.program("tailscale", """
+        echo "$$@" >> "$calls"
+        case $$1 in
+          status) echo '{"BackendState":"Running","Self":{"DNSName":"Box.example.ts.net."}}' ;;
+          serve) trap 'echo ended >> "$calls"; exit 0' INT TERM
+            echo "See https://login.tailscale.com/f/serve"; sleep 0.3; echo "Available within your tailnet:"; echo "https://$NAME:$${2#--https=}/"
+            while :; do sleep 0.1; done ;;
+        esac
+        """)?
+    let link = leaves(w, 0, ["review", "--no-wait", "--tailscale"])?.out
+    let port = lab.num(running(w)?, "port")?.to_u64()
+    lab.check(link.starts_with("https://$NAME:$port/r/"), "the link is $link")?
+    lab.same(leaves(w, 0, ["review", "--no-wait", "--tailscale"])?.out, link, "the link, the second time")?
+    let served = ""
+    for l in lab.read(calls)?.lines() { if l.starts_with("serve") { served.push("$l\n") } }
+    lab.same(served, "serve --https=$port http://127.0.0.1:$port\n", "how tailscale serve was called")?
+    let path = link[8 + "$NAME:$port".len()..].trim().clone()
+    let page = fetch(port, "GET", path, ["host: $NAME:$port"])?
+    lab.same(page.status, 200, "the page, under its name on the tailnet")?
+    lab.has(header(page, "content-security-policy"), "connect-src wss://$NAME:$port", "the policy")?
+    lab.same(fetch(port, "GET", path, ["host: other.example.ts.net:$port"])?.status, 403, "under another name")?
+    lab.same(fetch(port, "GET", path, ["host: $NAME:$port", "origin: http://127.0.0.1:$port"])?.status, 403, "asked from another address")?
+    let _ = leaves(w, 0, ["background", "stop"])?
+    lab.has(lab.read(calls)?, "ended", "what tailscale was told")?
+}
+
+priv fn tailnet_missing() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    settings(w, lab.some_port(), "tailscale = true")?
+    lab.has(says_without(w)?, "not on your tailnet", "what it says without tailscale")?
+    w.program("tailscale", "case $$1 in status) echo '${CONNECTED.replace("Running", "Stopped")}' ;; esac")?
+    lab.has(says_without(w)?, "not connected", "what it says when it isn't connected")?
+    w.program("tailscale", "case $$1 in status) echo '$CONNECTED' ;; serve) echo 'Serve is not enabled on your tailnet.'; echo 'To enable, visit https://login.tailscale.com/f/serve'; exit 1 ;; esac")?
+    lab.has(says_without(w)?, "To enable, visit https://login.tailscale.com/f/serve", "what it says when Tailscale won't")?
+    lab.lacks(leaves(w, 0, ["review", "--no-wait", "--no-tailscale"])?.err, "tailnet", "what it says when it isn't asked for")?
+}
+
+/// Asks for a page that the tailnet doesn't get. Gives what the command said.
+priv fn says_without(w: lab.World) -> str needs { Machine } fails { lab.Error } {
+    let r = leaves(w, 0, ["review", "--no-wait"])?
+    lab.check(r.out.starts_with("http://127.0.0.1:"), "the link is ${r.out}")?
+    r.err.clone()
+}
+
+/// A stand-in that serves until it is ended. It notes its own number, and that of a program it started.
+priv fn serving(w: lab.World, on_end: str) needs { Machine } fails { lab.Error } {
+    w.program("tailscale", """
+        case $$1 in
+          status) echo '$CONNECTED' ;;
+          serve) $on_end
+            sleep 300 & echo "$$$$ $$!" > "${w.dir}/serving"
+            echo "Available within your tailnet:"; echo "https://$NAME:$${2#--https=}/"
+            while :; do sleep 0.1; done ;;
+        esac
+        """)?
+}
+
+priv const STUBBORN: str = "trap '' INT TERM HUP"
+
+/// Those two.
+priv fn served_by(w: lab.World) -> Vec<u32> needs { Machine } fails { lab.Error } {
+    let out: Vec<u32> = []
+    for n in lab.read("${w.dir}/serving")?.trim().split(" ") { out.push((std.num.parse_u64(n) ?? 0).to_u32()) }
+    lab.same(out.len(), 2, "what the stand-in noted")?
+    out
+}
+
+/// Has the page published, and gives the background process.
+priv fn published(w: lab.World) -> u32 needs { Machine } fails { lab.Error } {
+    let link = leaves(w, 0, ["review", "--no-wait", "--tailscale"])?.out
+    lab.check(link.starts_with("https://$NAME:"), "the link is $link")?
+    background(w)?
+}
+
+priv fn tailnet_after_kill() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    serving(w, "trap 'kill $$!; echo asked > \"${w.dir}/asked\"; exit 0' INT")?
+    let pid = published(w)?
+    let all = served_by(w)?
+    for p in all { lab.check(lab.alive(p)?, "the stand-in's $p doesn't run")? }
+    lab.signal(pid, KILL)
+    gone(all, "tailscale serve ends", 3000)?
+    lab.check(lab.exists("${w.dir}/asked"), "it wasn't asked to end first")?
+    nothing_left(w, 3000)?
+}
+
+priv fn stubborn_tailscale() needs { Machine } fails { lab.Error } {
+    for how in [KILL, TERM, 0] {
+        let w = world()?
+        defer lab.World.close(move w)
+        serving(w, STUBBORN)?
+        let pid = published(w)?
+        let all = served_by(w)?
+        if how == 0 { let _ = leaves(w, 0, ["background", "stop"])? } else { lab.signal(pid, how) }
+        gone(all, "tailscale serve ends after ${if how == 0 { "stop" } else { "signal $how" }}", 6000)?
+        nothing_left(w, 3000)?
+    }
+}
+
+priv fn keeper_killed() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    serving(w, "")?
+    let pid = published(w)?
+    let first = served_by(w)?[0]
+    lab.signal(only(w, " background tailnet ")?, KILL)
+    gone([first], "tailscale serve ends", 3000)?
+    let status = running(w)?
+    lab.same(pid_in(status)?, pid, "the background process")?
+    lab.check(!lab.flag(status, "publishing")? && !lab.present(status, "published")?, "it says that it is published: $status")?
+    lab.has(lab.text(status, "unpublished")?, "not on your tailnet", "why it isn't")?
+    let _ = published(w)?
+    let second = served_by(w)?[0]
+    lab.check(lab.alive(second)?, "tailscale serve wasn't started again")?
+    // Told to end, it ends what it watches over first.
+    lab.signal(only(w, " background tailnet ")?, TERM)
+    gone([second], "tailscale serve ends", 3000)?
+}
+
+priv fn tailscale_not_installed() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    // It answers once, and is gone when it is to serve.
+    w.program("tailscale", "rm \"$$0\"; echo '$CONNECTED'")?
+    let few = "${w.dir}/few"
+    lab.folder(few, 448)?
+    for name in ["git", "rm"] {
+        let at = std.sys.which(name, .BinaryOnly) ?? fail lab.trouble("no $name on PATH")
+        lab.write("$few/$name", "#!/bin/sh\nexec '$at' \"$$@\"\n")?
+        lab.mode("$few/$name", 493)?
+    }
+    let r = leaves_in(w, 0, ["review", "--no-wait", "--tailscale"], "PATH", "${w.dir}/bin:$few")?
+    lab.check(r.out.starts_with("http://127.0.0.1:"), "the link is ${r.out}")?
+    lab.has(r.err, "tailscale could not be started: No such file", "what it says")?
+}
+
+priv fn still_ending() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    // Its tailscale has to be killed, so it has no socket any more for a second before it is gone.
+    serving(w, STUBBORN)?
+    let first = published(w)?
+    lab.has(leaves(w, 0, ["background", "stop"])?.out, "has ended", "what stop says")?
+    // Said once it is so: whoever takes the port next is on no tailnet.
+    lab.check(!any_alive(served_by(w)?)?, "tailscale serve is still there after stop")?
+    // It lets go of its lock as the very last thing.
+    gone([first], "the background process is gone", 500)?
+
+    let second = published(w)?
+    lab.signal(second, TERM)
+    unreachable(w)?
+    lab.check(lab.alive(second)?, "it was gone at once, so this shows nothing")?
+    // Several at once: one of them starts the next, and the others find it.
+    let _ = together(w, 4, ["review", "--no-wait"])?
+    lab.check(!lab.alive(second)?, "two background processes at a time")?
+    lab.check(background(w)? != second, "it is still the same")?
+    lab.until<lab.Error>("the others have left", 3000) { => those(w, "background run")?.len() == 1 }?
+}
+
+priv fn stop_and_start() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    serving(w, STUBBORN)?
+    for _ in 0..5 {
+        let pid = published(w)?
+        let stop = w.start(["background", "stop"])?
+        defer lab.Proc.close(move stop)
+        unreachable(w)?
+        let _ = together(w, 3, ["review", "--no-wait"])?
+        lab.has(ends(mut stop, 0, 6000)?, "has ended", "what stop says")?
+        lab.check(background(w)? != pid, "it is still the same")?
+        lab.check(!lab.alive(pid)?, "the one that was stopped is still there")?
+    }
+}

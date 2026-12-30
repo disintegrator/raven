@@ -1,0 +1,348 @@
+/// The review: files, lines, comments, sending.
+namespace webtest
+
+pub fn page_cases(mut s: lab.Suite) needs { System } {
+    match move (try Stage.open(Setting {})) {
+        .Err(e) => s.case("page: opens", .Err(e)),
+        .Ok(stage) => {
+            let t = move stage
+            defer Stage.close(move t)
+            s.case("opens on the first file, with only its text read, coloured, and Git’s own rows", try opens(mut t))
+            s.case("the whole of a long file, and back at the same line", try whole_file(mut t))
+            s.case("lines left out open where they are", try left_out(mut t))
+            s.case("finds in a file, and goes from one to the next", try finds(mut t))
+            s.case("text is text, wraps, and can be selected", try text_is_text(mut t))
+            s.case("a file’s declarations are units of their own", try units(mut t))
+            s.case("a comment and a question under their lines, by key and by mouse, kept over a reload", try comments(mut t))
+            s.case("sending shows the text first, and what was sent can be taken back until somebody has it", try sending(mut t))
+            s.case("by hand, nothing is marked before its text left the page", try by_hand(mut t))
+            s.case("an agent’s answer arrives by itself, as Markdown and never as markup", try an_answer(mut t))
+            s.case("what was viewed and changed since says so after a refresh, says what, and what is being written stays", try changed_since(mut t))
+            s.case("a draft on lines that changed is not saved until it is put on others, and an approval grows old", try lost_lines(mut t))
+            s.case("an edit is noticed, and read when the reviewer says so", try an_edit(mut t))
+            s.case("files without text can still be marked and written about", try no_text(mut t))
+            s.case("a button keeps the focus when something above it goes away", try keeps_focus(mut t))
+            s.case("the files filter, and are listed by folder or by size", try files_listed(mut t))
+            s.case("a pane of 390 points has everything in reach", try narrow(mut t))
+            s.case("only this page gets in, and it can reach nothing", try closed_in(mut t))
+            s.case("nothing went wrong unseen, and no host is left", try nothing_left(mut t))
+        },
+    }
+}
+
+priv fn opens(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.wait(t.row("\"Hello, \""))?
+    lab.same(t.b.text(t.row("\"Hi, \""))?, "5−\treturn \"Hi, \" + name", "the removed row")?
+    lab.same(t.b.text(t.row("\"Hello, \"").css(".t1"))?, "return", "the keyword")?
+    lab.same(t.b.text(t.row("\"Hello, \"").css(".t2"))?, "\"Hello, \"", "the text")?
+    t.shot("diff")?
+}
+
+priv fn whole_file(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^data\\/large\\.txt/")?
+    t.b.wait(t.row("row 10: the quick brown fox jumps"))?
+    t.key("n")?
+    t.key("f")?
+    t.b.wait_attached(t.row("row 4000: the quick"))?
+    t.count(t.focused().css(".row"), 4002, "every line, and the two removed")?
+    let chosen = t.focused().css(".row.chosen")
+    lab.has(t.b.text(chosen)?, "row 3001", "the chosen line")?
+    let box = t.b.box(chosen)?
+    lab.check(box.y > 80.0 && box.y < 760.0, "the chosen line is in view, at ${box.y}")?
+    t.b.click(t.focused().button("=Diff"))?
+    t.until("document.querySelectorAll('.focused .row').length === 16")?
+}
+
+priv fn left_out(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.focused().button("/^Show 2984 lines/"))?
+    t.b.wait_attached(t.row("row 1500: the"))?
+}
+
+priv fn finds(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("/")?
+    t.b.wait(t.focused().css(".find input"))?
+    t.type("fox JUMPS")?
+    t.b.wait(t.focused().text("2 of 2"))? // from the line that was chosen on
+    t.key("Enter")?
+    t.b.wait(t.focused().text("1 of 2"))?
+    lab.has(t.b.text(t.focused().css(".row.chosen"))?, "row 10:", "the chosen line")?
+    t.shot("find")?
+    t.key("Escape")?
+    t.b.gone(t.focused().css(".find"))?
+    t.count(t.focused().css(".found"), 0, "rows marked once finding is over")?
+}
+
+priv fn text_is_text(mut t: Stage) needs { System } fails { lab.Error } {
+    let title = t.b.title(t.p)?
+    t.press("/^web\\/page\\.html/")?
+    t.b.wait(t.row("owned"))?
+    lab.same(t.b.title(t.p)?, title, "the page's title, which a file can't set")?
+    lab.lacks(title, "owned", "the page's title")?
+    lab.check(t.b.box(t.row("long long"))?.height > 20.0, "a long line wraps")?
+    lab.same(t.b.eval_on(t.focused().css(".scroller"), "e => e.scrollWidth <= e.clientWidth")?, "true", "nothing to scroll across")?
+    // Where the word is depends on the machine's fonts, so its place is asked for.
+    let at = t.b.eval_on(t.row("漢字").css(".t"), "e => { const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); let text; do text = walk.nextNode(); while (!text.data.includes('name')); const i = text.data.indexOf('name'); const r = new Range(); r.setStart(text, i); r.setEnd(text, i + 4); const w = r.getBoundingClientRect(), b = e.getBoundingClientRect(); return [w.x + w.width / 2 - b.x, w.y + w.height / 2 - b.y]; }")?
+    t.b.click_with(t.row("漢字").css(".t"), chrome.Click { count: 2, at: .Some((number(at, "0")?, number(at, "1")?)) })?
+    lab.same(t.b.eval_str(t.f, "getSelection().toString().trim()")?, "name", "what a double click selects")?
+    t.b.wait(t.button("/^Look up name/"))?
+}
+
+priv fn number(json: str, path: str) -> f64 fails { lab.Error } {
+    let text = lab.at(json, path)?
+    std.num.parse_f64(text) catch { std.Malformed { .. } => fail lab.trouble("no number at $path: $text") }
+}
+
+priv fn units(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^greet\\/greet\\.go/")?
+    t.b.wait(t.focused().css(".unit").first())?
+    lab.same(t.b.texts(t.focused().css(".unit h2"))?, ["Hello", "Shout"], "the units")?
+    t.b.click(t.focused().css(".unit").has("Hello").button("Mark viewed"))?
+    t.b.wait(t.button("/^Hello, viewed/"))?
+    t.shot("units")?
+    t.key("v")?
+    t.b.wait(t.button("/greet\\.go, modified, viewed/"))?
+}
+
+priv fn comments(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.row("\"Hello, \"").css(".n").last())?
+    t.key("c")?
+    t.b.wait(t.f.css("textarea"))?
+    t.type("Why change jkv <b>?")?
+    t.key("Control+Enter")?
+    let card = t.f.css(".card.comment")
+    t.b.wait(card.has("Not sent"))?
+    lab.same(t.b.text(card.css(".body"))?, "Why change jkv <b>?", "the comment, as it was typed")?
+    t.b.click(t.row("func Shout").css(".n").first())?
+    t.b.click_with(t.row("Hello(name) + \"!!\"").css(".n").first(), chrome.Click { mods: "Shift" })?
+    t.press("/^Ask/")?
+    t.b.wait(t.f.css("textarea"))?
+    t.type("Who calls this?")?
+    t.b.click(t.button("Add question"))?
+    t.b.wait(t.f.css(".card.question").has("lines 12–13"))?
+    t.shot("comments")?
+    t.kept("greet.go") { r => (lab.text(focused_in(r)?, "target.path") ?? "") == "greet/greet.go" }?
+    t.load()?
+    t.b.wait(t.f.css(".card.question"))? // the same file, too
+    t.b.click(t.f.css(".card.comment").button("Edit"))?
+    t.b.fill(t.f.css("textarea"), "Why change the greeting?")?
+    t.b.click(t.button("=Save"))?
+    t.b.wait(t.f.css(".card.comment").has("Why change the greeting?"))?
+}
+
+priv fn sending(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("s")?
+    t.b.wait(t.f.role("heading", "Your review"))?
+    t.off(t.button("Prepare approval"), true, "approving with a comment unsent")?
+    t.shot("review")?
+    t.b.click(t.button("Prepare comments"))?
+    let text = t.b.text(t.over().css(".text pre"))?
+    lab.has(text, "Why change the greeting?", "what is sent")?
+    lab.lacks(text, "Who calls this?", "what is sent")?
+    t.shot("prepared")?
+    t.b.click(t.button("=Send"))?
+    t.b.wait(t.over().text("wait for the next command or agent"))?
+    // Nobody changes under an agent's hands what it may be taking.
+    t.count(t.over().css(".card.comment").button("Edit"), 0, "ways to edit a comment that waits to be taken")?
+    t.b.click(t.button("Take it back"))?
+    t.b.wait(t.over().css(".card.comment").has("Not sent"))?
+
+    t.b.click(t.button("Prepare comments"))?
+    t.b.click(t.button("=Send"))?
+    t.b.wait(t.over().text("wait for the next command or agent"))?
+    let taken = t.agent(["{\"type\":\"take\"}"])?[1].clone()
+    lab.same(lab.text(taken, "answer.answer.text")?, text, "what an agent takes is what was shown")?
+    let _ = t.agent(["{\"type\":\"took\",\"ticket\":${lab.at(taken, "answer.answer.ticket")?}}"])?
+    // "Not sent" has the word too, so the whole of what it says is compared.
+    t.until("[...document.querySelectorAll('#over .card.comment header .tag')].some((e) => e.textContent === 'Sent')")?
+    t.b.wait(t.over().css(".card.question").has("Not asked yet"))?
+}
+
+priv fn by_hand(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.button("Prepare questions"))?
+    let sent = t.button("/^I delivered it/")
+    t.off(sent, true, "saying it was delivered before it left the page")?
+    t.b.click(t.button("=Copy"))?
+    t.b.wait(t.over().text("Copied"))?
+    let text = t.b.text(t.over().css(".text pre"))?
+    t.b.click(t.button("Save as a file"))?
+    let file = t.b.download(t.p)?
+    lab.same(lab.read(file.path)?, text, "the file that was saved")?
+    t.b.click(sent)?
+    t.b.wait(t.over().css(".card.question").has("Waiting for an answer"))?
+}
+
+priv fn an_answer(mut t: Stage) needs { System } fails { lab.Error } {
+    let question = lab.at(t.agent([])?[0], "answer.review.questions.0.id")?
+    let body = "Only **`main`**. <img src=x onerror=alert(1)>\n\n- [docs](https://example.com/a)\n- [bad](javascript:alert(1))"
+    let _ = t.agent(["{\"type\":\"reply\",\"replies\":[{\"question\":$question,\"body\":${lab.quote(body)}}]}"])?
+    let said = t.over().css(".reply")
+    t.b.wait(said.css("strong code").has("main"))?
+    lab.has(t.b.text(said)?, "<img src=x onerror=alert(1)>", "markup in an answer is text")?
+    t.count(said.css("img"), 0, "images of an answer's")?
+    lab.equal(t.b.eval_all(said.css("a"), "all => all.map((a) => a.href)")?, "[\"https://example.com/a\"]", "the links of an answer")?
+    t.b.wait_attached(t.f.css("#said").has("answered: “Who calls this?”"))?
+    t.key("Escape")?
+    t.b.gone(t.over())?
+}
+
+priv fn changed_since(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.row("func Shout").css(".n").first())?
+    t.key("c")?
+    t.b.wait(t.f.css("textarea"))?
+    t.type("Half a thought")?
+    t.put("greet/greet.go", greet("Good day", "!"))?
+    t.press("/^Refresh/")?
+    t.b.wait(t.button("/greet\\.go, modified, changed since/"))?
+    t.b.wait(t.row("\"Good day, \""))?
+    lab.same(t.b.value(t.f.css("textarea"))?, "Half a thought", "what is being written")?
+    t.b.wait(t.button("/^Shout, viewed/"))?
+    t.shot("changed")?
+    t.b.reload_start(t.p)?
+    lab.same(t.b.dialog(t.p)?.kind, "beforeunload", "what asks before it is lost")?
+    t.b.answer_dialog(t.p, false)? // it stays, as the answer is no
+    lab.same(t.b.value(t.f.css("textarea"))?, "Half a thought", "what is being written, once the answer was no")?
+    t.b.click(t.button("Discard"))?
+
+    t.b.click(t.focused().css(".unit").has("Hello").button("What changed since"))?
+    let since = t.panel("since viewed: ")
+    t.b.wait(since.css(".row").has("\"Good day, \""))?
+    // Against what was seen, not against the base.
+    lab.has(t.b.text(since.css(".row.delete"))?, "\"Hello, \"", "what it was when it was viewed")?
+    t.b.click(since.button("Mark viewed"))?
+    t.b.wait(t.button("/^greet\\/greet\\.go, modified, viewed/"))?
+    t.key("x")?
+    t.b.gone(since)?
+}
+
+priv fn lost_lines(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.row("\"Good day, \"").css(".n").last())?
+    t.key("a")?
+    t.b.wait(t.f.css("textarea"))?
+    t.type("Why this one?")?
+    t.put("greet/greet.go", greet("Howdy", "!"))?
+    t.press("/^Refresh/")?
+    t.b.wait(t.row("\"Howdy, \""))?
+    t.b.click(t.button("Add question"))?
+    let draft = t.f.css(".draft")
+    t.b.wait(draft.text("have changed, so it wasn’t saved"))?
+    lab.same(t.b.value(draft.css("textarea"))?, "Why this one?", "the words of a draft that lost its lines")?
+    lab.has(t.b.text(draft.css(".quote"))?, "Good day", "its quote")?
+    t.shot("lost")?
+    t.b.click(t.row("\"Howdy, \"").css(".n").last())?
+    t.b.click(draft.button("Put it on the chosen lines"))?
+    t.b.click(t.button("Add question"))?
+    let saved = t.f.css(".card.question").has("Why this one?")
+    t.b.wait(saved.text("Not asked yet"))?
+    lab.lacks(t.agent([])?[0], "Why this one?", "what an agent sees")?
+    t.b.click(saved.button("Delete"))?
+    t.b.gone(saved)?
+
+    t.key("s")?
+    t.b.click(t.button("Prepare approval"))?
+    t.b.wait(t.f.role("heading", "Approval, ready to send"))?
+    t.put("greet/greet.go", greet("Good day", "!"))?
+    t.b.wait(t.f.role("heading", "An old approval"))?
+    t.off(t.button("=Copy"), true, "copying an old approval")?
+    t.off(t.button("=Send"), true, "sending an old approval")?
+    t.shot("old-approval")?
+    t.b.click(t.button("Back, nothing sent"))?
+    t.off(t.button("Prepare approval"), true, "approving what has changed")?
+    t.press("/^Read again/")?
+    t.until("[...document.querySelectorAll('button')].some((b) => b.textContent === 'Prepare approval' && !b.disabled)")?
+    t.key("Escape")?
+}
+
+priv fn an_edit(mut t: Stage) needs { System } fails { lab.Error } {
+    t.put("greet/new.go", "package greet\n")?
+    t.b.wait(t.button("/^Read again/"))?
+    t.count(t.button("/new\\.go/"), 0, "files that were not read yet")?
+    t.press("/^Read again/")?
+    t.b.wait(t.button("/new\\.go, added/"))?
+    t.b.gone(t.button("/^Read again/"))?
+}
+
+priv fn no_text(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^logo\\.png/")?
+    t.b.wait(t.focused().text("A binary file"))?
+    t.key("v")?
+    t.b.wait(t.button("/logo\\.png, added, viewed/"))?
+    t.key("c")?
+    t.b.wait(t.f.css("textarea"))?
+    t.type("Which logo?")?
+    t.key("Control+Enter")?
+    t.b.wait(t.f.css(".card.comment").has("Which logo?"))?
+}
+
+priv fn keeps_focus(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("s")?
+    let edit = t.over().css(".card.comment").has("Which logo?").button("Edit")
+    t.b.wait(edit)?
+    // Unlike old.go, or Git would call it that file, moved.
+    t.put("greet/new.go", "// Nothing here is like what was in the file that is gone.\npackage greet\n")?
+    let stale = t.over().text("Read them again before you approve")
+    t.b.wait(stale)?
+    t.b.focus(edit)?
+    t.key("r")?
+    t.b.gone(stale)?
+    lab.same(t.b.eval_on(edit, "e => e === document.activeElement")?, "true", "the button still has the focus")?
+    t.key("Escape")?
+}
+
+priv fn files_listed(mut t: Stage) needs { System } fails { lab.Error } {
+    let filter = t.f.role("textbox", "Filter files")
+    t.b.click(filter)?
+    t.type("greet")?
+    t.b.gone(t.button("/moved\\.md/"))?
+    t.count(t.button("/^greet\\//"), 3, "files that the filter lets through")?
+    t.b.fill(filter, "")?
+    t.b.wait(t.button("/moved\\.md/"))?
+    t.press("/^Largest changes first/")?
+    t.b.wait(t.button("/^By folder/"))?
+    let listed = t.b.eval_all(t.f.css("#access button"), "all => all.map((b) => b.ariaLabel).filter((l) => /, (added|modified|deleted|moved)/.test(l) && !/skipped/.test(l)).map((l) => l.split(',')[0])")?
+    let sorted = t.b.eval(t.f, "$listed.sort((a, b) => { const dir = (p) => p.slice(0, p.lastIndexOf('/') + 1); return dir(a) < dir(b) ? -1 : dir(a) > dir(b) ? 1 : a < b ? -1 : 1; })")?
+    lab.check(lab.count(listed, "")? > 5, "the files are listed: $listed")?
+    lab.equal(listed, sorted, "the files by folder, then by name")?
+}
+
+priv fn narrow(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.resize(t.p, 390, 760)?
+    t.b.wait(t.button("/^More/"))?
+    t.until("[...document.querySelectorAll('#access button')].every((b) => { const box = b.getBoundingClientRect(); return box.left >= 0 && box.right <= 390; })")?
+    t.shot("narrow")?
+    t.press("/^More/")?
+    t.b.wait(t.over().button("/^Rules/"))?
+    t.key("Escape")?
+    t.press("/^Files/")?
+    t.press("/^greet\\/greet\\.go/")?
+    t.b.wait(t.row("\"Good day, \""))?
+    t.b.resize(t.p, 1280, 800)?
+    t.b.wait(t.button("/^Rules/"))?
+}
+
+priv fn closed_in(mut t: Stage) needs { System } fails { lab.Error } {
+    let after = t.url.find_from("/", 8) catch { std.NotFound { .. } => fail lab.trouble("no address in ${t.url}") }
+    let origin = t.url[..after].clone()
+    lab.same(lab.http("GET", "$origin/", [], "")?.status, 404, "the server's own root")?
+    let evil = lab.http("GET", "${t.url}ws", ["connection: Upgrade", "upgrade: websocket", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==", "origin: http://evil.test"], "")?
+    lab.same(evil.status, 403, "a socket for another site")?
+    lab.same(lab.http("GET", t.url, ["host: evil.test"], "")?.status, 403, "another name for this server")?
+    let own = lab.http("GET", t.url, [], "")?
+    lab.same(own.status, 200, "the page")?
+    lab.lacks(std.text.ascii_lower_str(own.head), "access-control-allow-origin", "what the server lets other sites do")?
+    // Chrome has complained of nothing so far, and does of each of these.
+    t.quiet()?
+    let tried = t.b.eval(t.f, "(async (to) => { const net = await fetch(to).then(() => 'in', () => 'refused'); const code = await new Promise((ok) => setTimeout(() => { try { new Function('return 1')(); ok('in'); } catch { ok('refused'); } })); let up = 'in'; try { void parent.document.title; } catch { up = 'refused'; } return [net, code, up, origin]; })(${chrome.js(t.url)})")?
+    lab.equal(tried, "[\"refused\",\"refused\",\"refused\",\"null\"]", "the network, code from text, the page around it, and its origin")?
+    for said in t.b.noise(t.p) { lab.has(said, "Content Security Policy", "what is said of it")? }
+    t.b.clear_noise(t.p)
+}
+
+priv fn nothing_left(mut t: Stage) needs { System } fails { lab.Error } {
+    t.quiet()?
+    let running = t.world.processes()?
+    lab.check(running.len() > 1, "the server has a process for the review: ${running.len()} run")?
+    lab.signal(t.serve.pid(), 2) // as Ctrl+C
+    let _ = t.serve.wait(10_000)?
+    for pid in running { lab.check(!lab.alive(pid)?, "process $pid is still there: ${lab.command_line(pid) ?? ""}")? }
+    t.b.wait(t.f.text("Raven stopped").first())?
+}

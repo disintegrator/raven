@@ -1,0 +1,129 @@
+/// Builds the `raven` program: with everything it needs inside it (`embed`), or as a release (`release`).
+namespace ship
+
+priv const HELP: str = """
+Builds Raven. Run it from the root of the checkout.
+
+  ship embed [-o FILE] [--version NAME] [--page FILE] [--skill FILE] [--target TRIPLE] [--dev]
+      One program with the review page, the agents' skill and its version inside. Build the page first.
+  ship release [--version NAME] [--target linux-x64|linux-arm64|darwin-arm64] [--out DIR]
+      The page, the program, its licenses and its checksum, on the platform that the program is for.
+      Takes the page's builder from RAVEN_PAGEBUILD and Blood's sources from BLOOD_SRC.
+
+BLOOD names another compiler than the blood on PATH.
+"""
+
+/// Why there is no build.
+pub struct Stop { pub why: str }
+
+@derive(cli.Command)
+priv struct EmbedArgs {
+    @cli.Command(short: "o", value_name: "FILE", default: "blood/out/raven", help: "where the program goes") out: str
+    @cli.Command(value_name: "NAME", default: "dev", help: "what raven --version says") version: str
+    @cli.Command(value_name: "FILE", default: "blood/web/dist/page.html", help: "the page, built") page: str
+    @cli.Command(value_name: "FILE", default: "skills/raven/SKILL.md", help: "the skill for agents") skill: str
+    @cli.Command(value_name: "TRIPLE", help: "build for another platform") target: Option<str>
+    @cli.Command(help: "build fast, without optimizing") dev: bool
+}
+
+@derive(cli.Command)
+priv struct ReleaseArgs {
+    @cli.Command(value_name: "NAME", default: "dev", help: "what raven --version says") version: str
+    @cli.Command(value_name: "PLATFORM", help: "the platform expected here (default: this one)") target: Option<str>
+    @cli.Command(value_name: "DIR", default: "dist", help: "where the files go; others there stay") out: str
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            let rest = if args.len() > 1 { args.slice(1, args.len()) } else { [] }
+            match if args.is_empty() { "--help" } else { args[0] } {
+                "--help" | "-h" | "help" => say(HELP)?,
+                "embed" => {
+                    let a = cli.parse_versioned<EmbedArgs>("ship embed", "dev", rest)?
+                    let root = checkout()?
+                    let built = embed(root, Embed { out: at(root, a.out), version: a.version, page: at(root, a.page), skill: at(root, a.skill), target: a.target, dev: a.dev, blood: compiler() })?
+                    say("$built\n")?
+                },
+                "release" => {
+                    let a = cli.parse_versioned<ReleaseArgs>("ship release", "dev", rest)?
+                    let root = checkout()?
+                    let host = platform()?
+                    let built = release(root, Release {
+                        out: at(root, a.out), version: a.version, target: a.target ?? host.clone(), host,
+                        source: at(root, needed("BLOOD_SRC", "a checkout of github.com/anomalyco/blood at v0.0.28 (see blood/README.md)")?),
+                        pagebuild: at(root, needed("RAVEN_PAGEBUILD", "the program that builds the page (tools/pagebuild)")?), blood: compiler(),
+                    })?
+                    say("$built\n")?
+                },
+                other => fail Stop { why: "there is no $other; ship --help says what there is" },
+            }
+            0
+        } catch {
+            Stop { why } => { std.sys.Stdio.eprintln("raven build: $why"); 1 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("raven build: $path: ${kind.message()}"); 1 },
+            u => cli.report(u),
+        }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(text)? }
+
+priv fn compiler() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("BLOOD") { .Some(b) if !b.is_empty() => b, _ => "blood" }
+}
+
+priv fn needed(name: str, what: str) -> str needs { std.sys.Env } fails { Stop } {
+    match std.sys.Env.var(name) { .Some(v) if !v.is_empty() => v, _ => fail Stop { why: "set $name to $what" } }
+}
+
+priv fn checkout() -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let root = std.sys.Fs.resolve(".")?
+    if !std.sys.Fs.exists("$root/blood/workspace.blood")? { fail Stop { why: "run this from the root of a Raven checkout" } }
+    root
+}
+
+/// `path` as a whole path; a relative one is in `root`.
+priv fn at(root: str, path: str) -> str {
+    std.path.normalize(if std.path.is_abs(path) { path.clone() } else { std.path.join(root, path) })
+}
+
+priv fn platform() -> str fails { Stop } {
+    let arch = match std.os.host_cpu() { .X86_64 => "x64", .Aarch64 => "arm64" }
+    match std.os.target() {
+        .Linux => "linux-$arch",
+        .MacOs => "darwin-$arch",
+        _ => fail Stop { why: "there are releases for Linux and macOS only" },
+    }
+}
+
+/// Runs `program` in `dir` with what it prints shown on stderr or here, `set` added to the environment.
+/// It stays in this process group, so Ctrl-C ends it too.
+priv fn run(program: str, args: Vec<str>, dir: str, set: Vec<(str, str)>, seconds: u64)
+    needs { std.sys.Process, std.sys.Env } fails { Stop, std.sys.IoError } {
+    let env = std.sys.Env.snapshot()
+    for pair in set {
+        env = env.set(pair.0, pair.1) catch { std.Malformed { .. } => fail Stop { why: "${pair.0} cannot be set to ${pair.1}" } }
+    }
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = dir.clone()
+    cmd.env = .Some([entry(e.key.view_of(), e.value.view_of()) for e in env.entries_bytes()])
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match std.sys.IoChild.wait(move child)? {
+        .Code { code: 0 } => {},
+        .Code { code } => fail Stop { why: "$program ended with $code" },
+        .Signal { number } => fail Stop { why: "$program was ended by signal $number" },
+        .Unknown => fail Stop { why: "$program ended" },
+    }
+}
+
+priv fn entry(key: [u8], value: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(key.len() + value.len() + 1)
+    b.push_bytes(key)
+    b.push_byte('=')
+    b.push_bytes(value)
+    std.text.from_utf8_lossy(b.view_of())
+}

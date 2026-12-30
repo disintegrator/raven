@@ -1,0 +1,59 @@
+// The host of the native Raven, spoken to over its own lines, on checkouts made for it. From the root:
+//   hostcase             what `raven host` promises (docs/host.md)
+//   hostcase workflow    one review through every door of the program, which has to have its page inside
+namespace hostcase
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "workflow" { return workflow() }
+        if !args.is_empty() {
+            std.sys.Stdio.eprintln("hostcase: give nothing, or \"workflow\"")
+            return 2
+        }
+        host()
+    }
+}
+
+priv fn host() -> u8 needs { Checkout, std.sys.Stdio } {
+    let s = lab.Suite.new("host")
+    s.case("opens, reads files, and refuses before it is open and what is not there", try opens())
+    s.case("ends with its input, says nothing but messages, and answers what is no request", try no_requests())
+    s.case("requests sent at once are answered in order, and Git takes none of them", try at_once())
+    s.case("places are checked, and one is remembered", try places())
+    s.case("Markdown and diagrams are read by the host, and one that can't be drawn is refused where it is written", try markdown())
+    s.case("rules, blame, a declaration's history and a commit", try history())
+    s.case("another base and a file shown or skipped are kept with the review, and an agent follows them", try other_base())
+
+    s.case("marks stay, reopen when the unit changes, and follow a move that is certain", try marks())
+    s.case("comments: written, edited, deleted, brought along, outdated", try comments())
+    s.case("a binary file has no text, and can be marked and remarked on", try binary())
+    s.case("keeps the text of the unit that was marked, from the side it is on", try seen_text())
+    s.case("a function moved, one edited and one dropped, over a restart: viewed, changed, outdated", try lifecycle())
+    s.case("what changed since it was viewed, any file's lines, and what the page keeps", try since_viewed())
+
+    s.case("sending: staged, reworded in between, acknowledged, repeated, and across a restart", try sending())
+    s.case("approves only what is there now, and says which state that is", try approving())
+    s.case("says once that the checkout has changed, and again after it was opened", try change_stale())
+    s.case("a file too large to read makes what is open stale, and opening says why", try too_large())
+
+    s.case("a question: asked, sent, answered by an agent in its own process", try question())
+    s.case("an agent is given no draft and no ticket, whatever it asks", try privacy())
+    s.case("an agent replies while the reviewer edits, writes and opens again: each sees the other, and no draft is lost", try side_by_side())
+    s.case("a line of inquiry: written by an agent, followed by the page, asked about, answered, asked again", try inquiry())
+    s.case("an agent folds lines and asks for a view; a comment lets the fold go", try folds())
+    s.case("an answer waits for an agent: sent, taken back, taken once, over restarts, and an approval only while it holds", try waiting_answer())
+    s.case("each side's process refuses what is the other's to say", try guards())
+
+    s.case("killed while it writes, it leaves a review that reads", try killed())
+    s.case("processes writing at once lose nothing", try four_writers())
+    s.case("what is on disk is private, and a damaged review is left as it is", try on_disk())
+    s.case("reviews go to XDG_STATE_HOME, away from the other Raven's", try state_home())
+    s.finish()
+}
+
+priv fn workflow() -> u8 needs { Checkout, std.sys.Stdio } {
+    let s = lab.Suite.new("workflow")
+    s.case("Pi inquiries, a private draft, a follow-up, an offline copy and a changed approval share one record", try one_record())
+    s.finish()
+}

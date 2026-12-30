@@ -1,0 +1,106 @@
+/// What Raven's native test programs share: cases, checks, JSON by path, bounded processes, checkouts of
+/// their own and the loopback. Everything here fails with `lab.Error` alone, so that a case is only `?`.
+namespace lab
+
+/// Why a test failed, in words.
+@derive(Eq)
+pub struct Error { message: str }
+
+impl std.Show for Error {
+    fn show(x: Self, mut s: str) { s.push(x.message) }
+}
+
+/// The failure to give up with: `fail lab.trouble("no page")`.
+pub fn trouble(message: str) -> Error { Error { message: message.clone() } }
+
+/// What the system refused, and to whom.
+pub fn refused(what: str, e: std.sys.IoError) -> Error {
+    Error { message: "$what: ${e.kind.message()}${if e.path.is_empty() { "" } else { " (${e.path})" }}" }
+}
+
+priv const CLIP: u64 = 1_500
+
+/// `text`, short enough for a message.
+pub fn clip(text: str) -> str {
+    if text.len() <= CLIP { return text.clone() }
+    let to = text.floor_char_boundary(CLIP)
+    "${text[0..to]}… (${text.len()} bytes)"
+}
+
+/// The end of `text`: of what a process says, the last is what tells why.
+pub fn tail(text: str) -> str {
+    if text.len() <= CLIP { return text.clone() }
+    let from = text.floor_char_boundary(text.len() - CLIP)
+    "…${text[from..text.len()]}"
+}
+
+pub fn check(ok: bool, what: str) fails { Error } {
+    if !ok { fail trouble(what) }
+}
+
+pub fn same<T: std.Eq + std.Show>(got: T, want: T, what: str) fails { Error } {
+    if got != want { fail Error { message: "$what\n  got:  ${clip(std.text.show(got))}\n  want: ${clip(std.text.show(want))}" } }
+}
+
+pub fn has(text: str, part: str, what: str) fails { Error } {
+    if !text.contains(part) { fail Error { message: "$what\n  no:  ${clip(part)}\n  in:  ${clip(text)}" } }
+}
+
+pub fn lacks(text: str, part: str, what: str) fails { Error } {
+    if text.contains(part) { fail Error { message: "$what\n  has: ${clip(part)}\n  in:  ${clip(text)}" } }
+}
+
+/// The cases of one test program, and how they went.
+///
+/// `only` is a part of the names to run. A case it leaves out is asked with `wants`:
+/// `if s.wants("opens") { s.case("opens", try opens()) }`.
+pub struct Suite { only: str = "", priv name: str, priv passed: u64, priv failed: Vec<str>, priv since: u64 }
+
+pub fn Suite.new(name: str) -> Suite needs { std.sys.Clock } {
+    Suite { name: name.clone(), passed: 0, failed: [], since: now_ms() }
+}
+
+pub fn Suite.wants(s: Suite, name: str) -> bool { s.only.is_empty() || name.contains(s.only) }
+
+/// Counts one case: `s.case("opens", try opens())`. A failure is told at once on standard error, and the
+/// next case still runs.
+pub fn Suite.case(mut s: Suite, name: str, went: Result<(), Error>) needs { std.sys.Stdio, std.sys.Clock } {
+    let took = now_ms() - s.since
+    match went {
+        .Ok(_) => {
+            s.passed += 1
+            std.sys.Stdio.eprintln("pass  $name (${took} ms)")
+        },
+        .Err(e) => {
+            s.failed.push(name.clone())
+            std.sys.Stdio.eprintln("FAIL  $name (${took} ms)\n${e.message.trim()}\n")
+        },
+    }
+    s.since = now_ms()
+}
+
+/// Says how it went, and answers the exit code: 1 when a case failed, or when none ran.
+pub fn Suite.finish(s: Suite) -> u8 needs { std.sys.Stdio } {
+    if s.failed.is_empty() && s.passed > 0 {
+        std.sys.Stdio.write_out("ok: ${s.passed} ${s.name} tests\n") catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    std.sys.Stdio.eprintln("FAILED: ${s.failed.len()} of ${s.passed + s.failed.len()} ${s.name} tests")
+    for name in s.failed { std.sys.Stdio.eprintln("  $name") }
+    1
+}
+
+/// Milliseconds from some fixed point: for deadlines.
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+pub fn sleep_ms(ms: u64) needs { std.sys.Clock } { std.time.sleep(std.time.nanos(ms * 1_000_000)) }
+
+/// Asks until `done` says yes, every 20 ms, and at least once. Fails after `ms`.
+/// The compiler cannot work out `E`: write `until<lab.Error>("it ends", 5_000) { ... }`.
+pub fn until<E>(what: str, ms: u64, done: () -> bool fails E) needs { std.sys.Clock } fails { E, Error } {
+    let end = now_ms() + ms
+    while !done()? {
+        if now_ms() >= end { fail Error { message: "not within $ms ms: $what" } }
+        sleep_ms(20)
+    }
+}

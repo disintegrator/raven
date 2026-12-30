@@ -1,0 +1,37 @@
+namespace lab
+
+priv fn message(r: Result<(), Error>) -> str { match r { .Ok(_) => "", .Err(e) => e.message.clone() } }
+
+test "json by path" {
+    let j = "{\"a\": [1, {\"b.c\": \"x\\ny\"}], \"n\": null, \"t\": true}"
+    assert (at(j, "a.0") ?? "") == "1"
+    assert (text(j, "a.1.${key("b.c")}") ?? "") == "x\ny"
+    assert (flag(j, "t") ?? false)
+    assert (count(j, "a") ?? 0) == 2
+    assert (count(j, "") ?? 0) == 3
+    assert !(present(j, "n") ?? true)
+    assert !(present(j, "a.7") ?? true)
+    assert (try at(j, "a.7")).is_err()
+    assert (try num(j, "t")).is_err()
+    assert (try at("{\"a\":", "a")).is_err()
+}
+
+test "json written" {
+    let j = "{\"a\":[1,2],\"b\":{\"c\":1}}"
+    assert (set(j, "a.0", "9") ?? "") == "{\"a\":[9,2],\"b\":{\"c\":1}}"
+    assert (set(j, "a.2", "3") ?? "") == "{\"a\":[1,2,3],\"b\":{\"c\":1}}"
+    assert (set(j, "b.d", "\"x\"") ?? "") == "{\"a\":[1,2],\"b\":{\"c\":1,\"d\":\"x\"}}"
+    assert (try set(j, "a.5", "3")).is_err()
+    assert (try set(j, "x.y", "3")).is_err()
+    assert object([("a\"", quote("b"))]) == "{\"a\\\"\":\"b\"}"
+}
+
+test "json compared" {
+    let got = "{\"a\":[{\"x\":1,\"y\":2}],\"b\":1.0}"
+    assert (try like(got, "{\"b\":1,\"a\":[{\"y\":2}]}", "w")).is_ok()
+    assert (try equal(got, "{\"b\":1,\"a\":[{\"y\":2,\"x\":1}]}", "w")).is_ok()
+    assert message(try equal(got, "{\"b\":1,\"a\":[{\"y\":2}]}", "w")).contains("a.0 has x besides")
+    assert message(try like(got, "{\"a\":[{\"y\":3}]}", "w")).contains("a.0.y is 2, not 3")
+    assert message(try like(got, "{\"a\":[]}", "w")).contains("a has 1 elements, not 0")
+    assert message(try like(got, "{\"c\":null}", "w")).contains("no c")
+}

@@ -1,0 +1,83 @@
+/// One HTTP request to a server on this machine.
+namespace lab
+
+/// `head` is the status line and the headers, as they came.
+pub struct Reply { status: u64, head: str, body: str }
+
+priv const REPLY_MS: u64 = 20_000
+priv const REPLY_BYTES: u64 = 268_435_456
+
+/// Asks `http://127.0.0.1:PORT/...`. `headers` are whole lines, `Origin: http://a`; one given there takes the
+/// place of the `Host` and the `Connection: close` that are sent otherwise.
+pub fn http(method: str, url: str, headers: Vec<str>, body: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Error } {
+    let what = "$method $url"
+    if !url.starts_with("http://") { fail Error { message: "not a loopback address: $url" } }
+    let rest = url["http://".len()..url.len()]
+    let slash = rest.find("/") catch { NotFound => rest.len() }
+    let host = rest[0..slash]
+    let path = if slash == rest.len() { "/" } else { rest[slash..rest.len()] }
+    if !(host.starts_with("127.0.0.1:") || host.starts_with("localhost:")) { fail Error { message: "not a loopback address: $url" } }
+    let colon = host.find(":") catch { NotFound => 0 }
+    let port = std.num.parse_u64(host[colon + 1..host.len()]) catch { _ => fail Error { message: "no port in $url" } }
+    let ask = "$method $path HTTP/1.1\r\n"
+    let named = ""
+    for h in headers {
+        named.push("\n${std.text.ascii_lower_str(h)}")
+        ask.push("$h\r\n")
+    }
+    if !named.contains("\nhost:") { ask.push("Host: $host\r\n") }
+    if !named.contains("\nconnection:") { ask.push("Connection: close\r\n") }
+    if !body.is_empty() { ask.push("Content-Length: ${body.len()}\r\n") }
+    ask.push("\r\n$body")
+    let got = std.bytes.Bytes.new()
+    let end = now_ms() + REPLY_MS
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .Some(std.os.Timespec { sec: 10, nsec: 0 }))?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, ask)?
+        std.sys.Net.set_nonblocking(fd, true)?
+        loop {
+            match (try std.sys.Net.recv(fd, mut got)) {
+                .Ok(n) => if n == 0 || whole(got) { break },
+                .Err(e) => {
+                    if !(e.kind is .WouldBlock) { fail e }
+                    if now_ms() >= end { fail std.sys.IoError { kind: .TimedOut, path: "" } }
+                    sleep_ms(2)
+                },
+            }
+            if got.len() > REPLY_BYTES { fail std.sys.IoError { kind: .Invalid, path: "too long an answer" } }
+        }
+    } catch { e => fail refused(what, e) }
+    let all = std.text.from_utf8_lossy(got)
+    let to = all.find("\r\n\r\n") catch { _ => fail Error { message: "$what: no whole answer: ${clip(all)}" } }
+    let head = all[0..to].clone()
+    let words = head.lines()[0].split(" ")
+    if words.len() < 2 { fail Error { message: "$what: no status in ${clip(head)}" } }
+    let status = std.num.parse_u64(words[1]) catch { _ => fail Error { message: "$what: no status in ${clip(head)}" } }
+    Reply { status, head, body: all[to + 4..all.len()].clone() }
+}
+
+/// A header of the answer, however its name is written.
+pub fn Reply.header(r: Reply, name: str) -> Option<str> {
+    for line in r.head.lines() {
+        let to = line.find(":") catch { NotFound => continue }
+        if std.text.eq_ignore_ascii_case(line[0..to], name) { return .Some(line[to + 1..line.len()].trim().clone()) }
+    }
+    .None
+}
+
+/// Whether as much came as `Content-Length` promised: not every server hangs up.
+priv fn whole(got: std.bytes.Bytes) -> bool {
+    let all = got.view_of()
+    let from: u64 = 0
+    while from + 4 <= all.len() && from < 65_536 {
+        if all[from] == '\r' && all[from + 1] == '\n' && all[from + 2] == '\r' && all[from + 3] == '\n' {
+            let r = Reply { status: 0, head: std.text.from_utf8_lossy(all[0..from]), body: "" }
+            let .Some(size) = r.header("content-length") else { return false }
+            let n = std.num.parse_u64(size) catch { std.Malformed { .. } | std.Overflow => return false }
+            return all.len() - from - 4 >= n
+        }
+        from += 1
+    }
+    false
+}

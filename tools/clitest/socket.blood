@@ -1,0 +1,118 @@
+namespace clitest
+
+/// A WebSocket to a page of this machine's, as its browser would open it.
+pub linear struct Socket {
+    fd: std.os.Fd
+    rx: std.bytes.Bytes
+    /// Code and reason, once the other side has closed it. 1006 when it just went.
+    closed: Option<(u64, str)>
+}
+
+pub fn Socket.close(move s: Socket) needs { Machine } {
+    let Socket { fd, .. } = move s
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn Socket.open(link: str) -> Socket needs { Machine } fails { lab.Error } {
+    let (port, path) = split_link(link)?
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None) catch { e => fail lab.trouble("connect to $link: $e") }
+    let s = Socket { fd: move fd, rx: std.bytes.Bytes.new(), closed: .None }
+    errdefer Socket.close(move s)
+    let origin = "127.0.0.1:$port"
+    s.write(std.bytes.of_str("GET ${path}ws HTTP/1.1\r\nHost: $origin\r\nOrigin: http://$origin\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))?
+    let until = lab.now_ms() + 10_000
+    while true {
+        let head = std.text.from_utf8_slice(s.rx.view_of()[0..std.num.min(s.rx.len(), 200)]) ?? ""
+        if head.contains("\r\n\r\n") {
+            // RFC 6455, 1.3: what that key has to be answered with.
+            lab.check(head.starts_with("HTTP/1.1 101 ") && head.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), "no socket at $link but: $head")?
+            s.rx.consume((head.find("\r\n\r\n") ?? 0) + 4)
+            return move s
+        }
+        if s.closed is .Some(_) || lab.now_ms() >= until { fail lab.trouble("no socket at $link but: $head") }
+        s.receive(100)
+    }
+    fail lab.trouble("no socket at $link")
+}
+
+priv fn Socket.write(s: Socket, bytes: [u8]) needs { Machine } fails { lab.Error } {
+    std.sys.Net.send(s.fd, bytes) catch { e => fail lab.trouble("write to the socket: $e") }
+}
+
+/// Takes in what is there, or comes in time.
+priv fn Socket.receive(mut s: Socket, ms: u64) needs { Machine } {
+    if s.closed is .Some(_) || !(readable(s.fd, ms) ?? true) { return }
+    if (std.sys.Net.recv_upto(s.fd, mut s.rx, 1_048_576) ?? 0) == 0 { s.closed = .Some((1006, "")) }
+}
+
+pub fn Socket.send(s: Socket, text: str) needs { Machine } fails { lab.Error } { s.write(frame(1, std.bytes.of_str(text)).view_of())? }
+
+pub fn Socket.send_bytes(s: Socket, bytes: [u8]) needs { Machine } fails { lab.Error } { s.write(frame(2, bytes).view_of())? }
+
+/// Says goodbye, as a browser does for a tab that is closed.
+pub fn Socket.leave(s: Socket) needs { Machine } fails { lab.Error } {
+    let normal: Vec<u8> = [3, 232]
+    s.write(frame(8, normal).view_of())?
+}
+
+/// The next message, if there is one or it comes in time.
+pub fn Socket.next(mut s: Socket, ms: u64) -> Option<str> needs { Machine } {
+    let until = lab.now_ms() + ms
+    while true {
+        while next_frame(s.rx.view_of()) is .Some(f) {
+            let body = s.rx.view_of()[f.from..f.end].to_vec()
+            s.rx.consume(f.end)
+            match f.op {
+                1 => return .Some(std.text.from_utf8_slice(body) ?? ""),
+                8 => {
+                    let code: u64 = if body.len() >= 2 { body[0].to_u64() * 256 + body[1].to_u64() } else { 1005 }
+                    let why = if body.len() > 2 { std.text.from_utf8_slice(body.view_of()[2..body.len()]) ?? "" } else { "" }
+                    s.closed = .Some((code, why))
+                },
+                9 => s.write(frame(10, body).view_of()) ?? (),
+                _ => (),
+            }
+        }
+        let now = lab.now_ms()
+        // One look at what is there, also with no time.
+        s.receive(if until > now { until - now } else { 0 })
+        if next_frame(s.rx.view_of()) is .None && (s.closed is .Some(_) || lab.now_ms() >= until) { return .None }
+    }
+    .None
+}
+
+/// One frame, masked as a browser's are.
+priv fn frame(op: u8, payload: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(128 | op)
+    let n = payload.len()
+    if n < 126 { out.push_byte(128 | n.to_u8()) } else if n < 65_536 {
+        out.push_byte(254)
+        out.push_u16_be(n.to_u16())
+    } else {
+        out.push_byte(255)
+        out.push_u64_be(n)
+    }
+    let mask: [u8; 4] = [7, 77, 177, 27]
+    for b in mask { out.push_byte(b) }
+    for i in 0..n { out.push_byte(payload[i] ^ mask[i % 4]) }
+    out
+}
+
+@derive(Copy)
+priv struct Frame { op: u8, from: u64, end: u64 }
+
+/// The first whole frame of what came. The server splits none and masks none.
+priv fn next_frame(rx: [u8]) -> Option<Frame> {
+    if rx.len() < 2 { return .None }
+    let len = (rx[1] & 127).to_u64()
+    let from: u64 = 2
+    if len >= 126 {
+        from = if len == 126 { 4 } else { 10 }
+        if rx.len() < from { return .None }
+        len = 0
+        for i in 2..from { len = len * 256 + rx[i].to_u64() }
+    }
+    if rx.len() < from + len { return .None }
+    .Some(Frame { op: rx[0] & 15, from, end: from + len })
+}

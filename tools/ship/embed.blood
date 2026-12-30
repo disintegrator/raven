@@ -1,0 +1,182 @@
+namespace ship
+
+/// What `embed` builds. Every path is absolute.
+pub struct Embed {
+    pub out: str
+    pub version: str = "dev"
+    pub page: str
+    pub skill: str
+    pub target: Option<str> = .None
+    pub dev: bool = false
+    pub blood: str = "blood"
+    /// Build for any processor of the platform. The default for Linux can need AVX2 or dotprod.
+    pub generic: bool = false
+}
+
+/// Builds the program in a copy of the workspace, `blood/out/stage`, where `app/page_text.blood` has the
+/// text; the checkout stays as it is. Answers a line that says what was built.
+pub fn embed(root: str, how: Embed) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    if !is_version(how.version) { fail Stop { why: "${how.version} is not a version" } }
+    let page = text_of(how.page, "tools/pagebuild builds it")?
+    let skill = text_of(how.skill, "name it with --skill")?
+    let stage = "$root/blood/out/stage"
+    std.sys.Fs.make_dir_all(stage)?
+    // The copy is kept for the next build. Two at once would take each other's text.
+    let lock = std.sys.Fs.lock_path_within("$root/blood/out/stage", std.time.seconds(900)) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail Stop { why: "another build is still at work in $stage" },
+        _ => ?,
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    fill(root, stage, """
+namespace raven
+
+// Written by tools/ship.
+pub fn built_version() -> str { ${literal(how.version)} }
+
+pub fn built_page() -> str { ${literal(page)} }
+
+pub fn built_skill() -> str { ${literal(skill)} }
+
+""")?
+
+    std.sys.Fs.make_dir_all(parent(how.out))?
+    // Beside the old one and then in its place: a raven that runs keeps the file it started from.
+    let fresh = "${how.out}.${std.sys.Process.pid()}.new"
+    errdefer { let _ = try std.sys.Fs.remove(fresh) }
+    let args: Vec<str> = ["--db", "db", "build", "raven.main", "-o", fresh.clone()]
+    if how.target is .Some(t) { args.push("--target"); args.push(t.clone()) }
+    if how.dev { args.push("--dev") }
+    let set: Vec<(str, str)> = [("BLOOD_DB", "")]
+    if how.generic { set.push(("BLOOD_CPU", "generic")) }
+    run(how.blood, args, stage, set, 900)?
+    mode(fresh, 0o755)?
+    let len = std.sys.Fs.lstat(fresh)?.len
+    std.sys.Fs.rename(fresh, how.out)?
+    let tenths = (len + 50_000) / 100_000
+    "${how.out}: raven ${how.version}, ${tenths / 10}.${tenths % 10} MB"
+}
+
+/// Brings `stage` up to date with the workspace. Writes only what changed, so that Blood builds only that
+/// again, and removes what is gone.
+priv fn fill(root: str, stage: str, text: str) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let from = "$root/blood"
+    let members = members_of(text_of("$from/workspace.blood", "is this a Raven checkout?")?)?
+    let kept: Set<str> = Set.new()
+    for file in ["workspace.blood", "package.lock"] { put("$stage/$file", std.sys.Fs.read("$from/$file")?)? }
+    for member in members {
+        for file in files(from, member)? {
+            if !file.ends_with(".blood") || file == "app/page_text.blood" { continue }
+            put("$stage/$file", std.sys.Fs.read("$from/$file")?)?
+            let _ = kept.insert(file.clone())
+        }
+    }
+    put("$stage/app/page_text.blood", std.bytes.of_str(text))?
+    let _ = kept.insert("app/page_text.blood")
+    for member in members {
+        for file in files(stage, member)? { if !kept.contains(file) { std.sys.Fs.remove("$stage/$file")? } }
+    }
+}
+
+priv fn put(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? && std.sys.Fs.read(path)? == bytes { return }
+    std.sys.Fs.make_dir_all(parent(path))?
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+/// The files under `dir`, as paths from `root`. A link is not followed, and is none of them.
+priv fn files(root: str, dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let left: Vec<str> = [dir.clone()]
+    loop {
+        let at = left.pop() catch { NotFound {} => break }
+        for e in std.sys.Fs.list("$root/$at")? {
+            match e.kind {
+                .Dir => left.push("$at/${e.name}"),
+                .File => found.push("$at/${e.name}"),
+                _ => {},
+            }
+        }
+    }
+    found
+}
+
+/// The packages that workspace.blood lists.
+priv fn members_of(workspace: str) -> Vec<str> fails { Stop } {
+    let bad = Stop { why: "workspace.blood does not list its members as expected" }
+    let from = workspace.find("members:") catch { NotFound {} => fail bad }
+    let open = workspace.find_from("[", from) catch { NotFound {} => fail bad }
+    let end = workspace.find_from("]", open) catch { NotFound {} => fail bad }
+    let list = workspace[open + 1..end].clone()
+    let parts = list.split("\"")
+    let members = [parts[i].clone() for i in 0..parts.len() if i % 2 == 1]
+    for m in members { if m.is_empty() || !all(m, "/_") { fail bad } }
+    if !members.contains("app") { fail Stop { why: "workspace.blood does not list app" } }
+    members
+}
+
+priv fn is_version(v: str) -> bool {
+    !v.is_empty() && v.len() <= 64 && all(v[0..v.floor_char_boundary(1)], "") && all(v, ".+_-")
+}
+
+/// Whether `text` has only ASCII letters, digits and what is in `more`.
+priv fn all(text: str, more: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !plain && !std.bytes.of_str(more).contains(c) { return false }
+    }
+    true
+}
+
+/// A Blood string literal that reads back as `text`.
+priv fn literal(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + text.len() / 16 + 2)
+    let from: u64 = 0
+    let i: u64 = 0
+    out.push_byte('"')
+    while i < text.len() {
+        let c = text.byte(i)
+        // Besides what a literal gives a meaning, what an editor or a lexer may not take as it is:
+        // control characters, U+2028, U+2029 and U+FEFF.
+        let wide = (c == 0xe2 || c == 0xef) && i + 2 < text.len()
+        let (told, n): (str, u64) = match c {
+            '\\' => ("\\\\", 1),
+            '"' => ("\\\"", 1),
+            '$' => ("$$$$", 1),
+            '\n' => ("\\n", 1),
+            '\r' => ("\\r", 1),
+            '\t' => ("\\t", 1),
+            _ if c < 0x20 || c == 0x7f => ("\\u{${std.enc.hex_str([c])}}", 1),
+            0xe2 if wide && text.byte(i + 1) == 0x80 && text.byte(i + 2) == 0xa8 => ("\\u{2028}", 3),
+            0xe2 if wide && text.byte(i + 1) == 0x80 && text.byte(i + 2) == 0xa9 => ("\\u{2029}", 3),
+            0xef if wide && text.byte(i + 1) == 0xbb && text.byte(i + 2) == 0xbf => ("\\u{feff}", 3),
+            _ => ("", 1),
+        }
+        if !told.is_empty() {
+            out.push_str(text[from..i])
+            out.push_str(told)
+            from = i + n
+        }
+        i += n
+    }
+    out.push_str(text[from..text.len()])
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn text_of(file: str, how: str) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail Stop { why: "no $file: $how" },
+        std.Malformed { .. } => fail Stop { why: "$file is not UTF-8" },
+        _ => ?,
+    }
+}
+
+priv fn parent(path: str) -> str { std.path.parent(path) ?? "/" }
+
+priv fn mode(path: str, bits: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, bits)?
+}

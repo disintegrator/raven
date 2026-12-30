@@ -1,0 +1,56 @@
+/// The built program, run as people and agents run it: what it prints, what it serves and to whom, and what it
+/// leaves behind. Everything is in folders of its own, and `gh` and `tailscale` are stand-ins.
+///   clitest             commands, HTTP and sockets, the background process
+///   clitest browser     the page in Chrome, with the command that waits for its answer
+/// `RAVEN_BIN` is the program, whole path; `RAVEN_TEST_CHROME` a Chrome that isn't at its usual place.
+namespace clitest
+
+/// The machine, without a terminal of its own. Every test needs all of it.
+layer Machine = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemEnv, std.sys.SystemStdio }
+
+pub fn main() -> u8 {
+    provide { Machine } {
+        let args = std.os.args()
+        if args.is_empty() { return commands() }
+        if args.len() == 1 && args[0] == "browser" { return browser() }
+        if args.len() == 1 && args[0] == "other-site" { return other_site() }
+        std.sys.Stdio.eprintln("clitest: takes nothing, or browser")
+        2
+    }
+}
+
+priv fn commands() -> u8 needs { Machine } {
+    let s = lab.Suite.new("CLI")
+    s.case("it says which it is, and what it doesn’t know", try says_what_it_is())
+    s.case("comments go to the command that waits, and count as sent once it has them", try comments_reach_the_command())
+    s.case("an answer given with nobody waiting is kept, may be taken back, and outlasts the background process", try answers_are_kept())
+    s.case("an approval of what is no longer there is not handed over", try stale_approvals_stay())
+    s.case("a question reaches the command, and its reply reaches the page", try questions_and_replies())
+    s.case("a command that is stopped says there is no answer, and one that is killed is let go", try stopped_and_killed())
+    s.case("two commands at once start one background process, and get one page", try started_once())
+    s.case("a page belongs to who has its link, asks from it and names this machine", try who_may_ask())
+    s.case("what is no request, or too much, ends the connection and nothing else", try malformed())
+    s.case("the newest page has the review, and nothing meant for the last one", try newest_page())
+    s.case("a review whose process dies is started again with its page", try review_dies())
+    s.case("nothing is left when it ends, however it ends", try nothing_is_left())
+    s.case("with nobody at it, it ends by itself; a page or a command that waits keeps it", try ends_when_idle())
+    s.case("without a background process the page ends with the command", try of_its_own())
+    s.case("a port that is taken is said, and another used only where the address may change", try port_taken())
+    s.case("its folder has to be the person’s own", try private_folder())
+    s.case("a browser is opened once, with the link and no shell", try opens_a_browser())
+    s.case("the tailnet: published once, reached under that name only, and taken down", try tailnet_published())
+    s.case("a tailnet that isn’t there is said, and the page is on this machine", try tailnet_missing())
+    s.case("an answer that nobody reads is kept", try unread_answer())
+    s.case("the pull request gives the base and the title, unless they are named or it is not asked", try pull_request())
+    s.case("summary and rules say what is reviewed, and what is left out", try summary_and_rules())
+    s.case("a background process of another build makes way, but not under somebody’s page", try another_build())
+    s.case("the tailnet is let go of when the background process is killed outright", try tailnet_after_kill())
+    s.case("a tailscale that won’t end is made to, with all it started", try stubborn_tailscale())
+    s.case("when what watches over the tailnet is killed, the tailnet is let go of, and the next command has it back", try keeper_killed())
+    s.case("a tailscale that isn’t installed is said", try tailscale_not_installed())
+    s.case("one that is still ending is waited for, and not taken for one that runs", try still_ending())
+    s.case("a review that hangs holds up the next background process, and doesn’t keep it from starting", try hanging_review())
+    s.case("told to stop while others start the next, it is stopped for the one and started for the others", try stop_and_start())
+    s.case("a review holds nothing of its background process’s, and leaves with it also when it hangs", try holds_nothing())
+    s.finish()
+}

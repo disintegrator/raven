@@ -1,0 +1,95 @@
+namespace ship
+
+/// Where the locked packages come from. Blood's notices cover these and nothing else.
+priv const ORIGIN: str = "https://github.com/anomalyco/blood.git"
+priv const COMMIT: str = "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+
+/// What `release` builds. Every path is absolute.
+pub struct Release {
+    pub out: str
+    pub version: str = "dev"
+    pub target: str
+    pub host: str
+    /// Blood's own checkout, for its notices; the page's builder reads it too.
+    pub source: str
+    pub pagebuild: str
+    pub blood: str = "blood"
+}
+
+/// Builds the page and one native program for the machine this runs on, tries it, and puts it in `out`
+/// with its licenses and its checksum. Answers a line that says what was built.
+pub fn release(root: str, how: Release) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Stop, std.sys.IoError } {
+    let targets: Vec<str> = ["linux-x64", "linux-arm64", "darwin-arm64"]
+    if !targets.contains(how.target) || how.target != how.host {
+        fail Stop { why: "build on the target platform: asked for ${how.target}, running on ${how.host}" }
+    }
+    if !is_version(how.version) { fail Stop { why: "${how.version} is not a version" } }
+    let notices = notices_of(how.source)?
+    check_lock(text_of("$root/blood/package.lock", "is this a Raven checkout?")?)?
+
+    // Never empty a caller's directory. Replace only our own files, and only once the program runs.
+    std.sys.Fs.make_dir_all(how.out)?
+    let tmp = std.r#test.TempDir.new_in(how.out, "build")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let stage = tmp.path()
+    let name = "raven-${how.target}"
+    let binary = "$stage/$name"
+    let dist = "$root/blood/web/dist"
+    run(how.pagebuild, [], root, [("BLOOD_SRC", how.source.clone()), ("RAVEN_WEB_DIST", dist.clone())], 600)?
+    let _ = embed(root, Embed {
+        out: binary.clone(), version: how.version.clone(), page: "$dist/page.html", skill: "$root/skills/raven/SKILL.md",
+        blood: how.blood.clone(), generic: how.target.starts_with("linux-"),
+    })?
+
+    let told = std.sys.command(binary)
+    told.args = ["--version"]
+    told.timeout_ns = 5_000_000_000
+    let said = std.sys.Process.run(told) catch {
+        std.sys.Nonzero { output } => fail Stop { why: "$name --version failed: ${output.stderr.trim()}" },
+        _ => ?,
+    }
+    let reported = said.stdout.trim()
+    if reported != "raven ${how.version}" { fail Stop { why: "expected raven ${how.version}, got $reported" } }
+
+    let sum = std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(binary)?))
+    std.sys.Fs.write_atomic("$stage/SHA256SUMS", "$sum  $name\n")?
+    std.sys.Fs.write_atomic("$stage/LICENSE", std.sys.Fs.read("$root/LICENSE")?)?
+    std.sys.Fs.write_atomic("$stage/THIRD-PARTY-NOTICES.md", notices)?
+    for file in [name.clone(), "LICENSE", "THIRD-PARTY-NOTICES.md", "SHA256SUMS"] { std.sys.Fs.rename("$stage/$file", "${how.out}/$file")? }
+    "Built ${how.out}/$name ($reported)"
+}
+
+/// The notices that go with a program, from Blood's checkout.
+priv fn notices_of(source: str) -> str needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let why = "check BLOOD_SRC"
+    let license = text_of("$source/LICENSE", why)?.trim()
+    let others = text_of("$source/THIRD-PARTY-NOTICES.md", why)?.trim()
+    let unicode = text_of("$source/UNICODE-LICENSE.txt", why)?.trim()
+    if !license.starts_with("MIT License") || !others.contains("Third-Party Notices") || !unicode.contains("UNICODE LICENSE V3") {
+        fail Stop { why: "unexpected Blood notices; $why" }
+    }
+    """
+# Raven: third-party notices
+
+Blood v0.0.28, its libraries and browser host: <https://github.com/anomalyco/blood/tree/v0.0.28>. The license and notices below are Blood's; the Unicode license follows them.
+
+$license
+
+$others
+
+$unicode
+
+"""
+}
+
+/// Only packages from the pinned Blood tree are covered by its notices.
+priv fn check_lock(lock: str) fails { Stop } {
+    let deps = lock.split("LockedDep {")
+    if deps.len() < 2 { fail Stop { why: "package.lock locks nothing: check it" } }
+    for i in 1..deps.len() {
+        if !deps[i].contains("url: \"$ORIGIN\"") || !deps[i].contains("commit: \"$COMMIT\"") {
+            fail Stop { why: "new dependency or Blood version: check the third-party notices" }
+        }
+    }
+}

@@ -1,0 +1,142 @@
+namespace hostcase
+
+/// What it takes to make a checkout and run Raven on it.
+pub layer Checkout = { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live }
+
+pub const A_OLD: str = "package a\n\nfunc A() {\n\told()\n}\n"
+pub const A_NEW: str = "package a\n\nfunc A() {\n\tnew()\n}\n"
+
+/// A checkout with two files committed. Close it.
+pub fn committed() -> lab.World needs { Checkout } fails { lab.Error } {
+    let w = lab.World.new()?
+    errdefer lab.World.close(move w)
+    w.write("a.go", A_OLD)?
+    w.write("b.go", "package b\n")?
+    commit(w, "one")?
+    w
+}
+
+/// The same, with both edited.
+pub fn scene() -> lab.World needs { Checkout } fails { lab.Error } {
+    let w = committed()?
+    errdefer lab.World.close(move w)
+    w.write("a.go", A_NEW)?
+    w.write("b.go", "package b\n// b, edited\n")?
+    w
+}
+
+pub fn commit(w: lab.World, message: str) needs { Checkout } fails { lab.Error } {
+    let _ = w.git(["add", "."])?
+    let _ = w.git(["commit", "-qm", message.clone()])?
+}
+
+pub fn in_repo(w: lab.World, path: str) -> str { std.path.join(w.repo, path) }
+
+pub fn rename(from: str, to: str) needs { std.sys.Fs } fails { lab.Error } {
+    std.sys.Fs.rename(from, to) catch { e => fail lab.trouble("could not move $from: ${e.kind.message()}") }
+}
+
+pub fn remove(path: str) needs { std.sys.Fs } fails { lab.Error } {
+    std.sys.Fs.remove(path) catch { e => fail lab.trouble("could not remove $path: ${e.kind.message()}") }
+}
+
+/// The names in a folder, sorted.
+pub fn names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { lab.Error } {
+    let found = std.sys.Fs.list(dir) catch { e => fail lab.trouble("could not list $dir: ${e.kind.message()}") }
+    let out = [e.name.clone() for e in found]
+    out.sort()
+    out
+}
+
+/// Where the review of an open change is kept.
+pub fn folder(w: lab.World, change: str) -> str fails { lab.Error } { std.path.join(std.path.join(shelf(w), "reviews"), lab.text(change, "review_id")?) }
+
+// ---- the change, as it was opened
+
+pub fn file_of(change: str, path: str) -> str fails { lab.Error } {
+    for f in lab.items(change, "files")? { if lab.text(f, "path")? == path { return f.clone() } }
+    fail lab.trouble("the change has no $path")
+}
+
+pub fn paths_of(change: str) -> Vec<str> fails { lab.Error } {
+    let out: Vec<str> = []
+    for f in lab.items(change, "files")? { out.push(lab.text(f, "path")?) }
+    out
+}
+
+/// The first unit of a file.
+pub fn unit_of(change: str, path: str) -> str fails { lab.Error } { lab.at(file_of(change, path)?, "units.0")? }
+
+pub fn unit_named(change: str, path: str, name: str) -> str fails { lab.Error } {
+    for u in lab.items(file_of(change, path)?, "units")? { if lab.text(u, "name")? == name { return u.clone() } }
+    fail lab.trouble("$path has no unit \"$name\"")
+}
+
+/// The declaration that holds the line at head, else the rest of the file, else its first unit.
+pub fn unit_at(change: str, path: str, line: u64) -> str fails { lab.Error } {
+    let units = lab.items(file_of(change, path)?, "units")?
+    let n = line.to_i64()
+    for u in units {
+        if lab.text(u, "kind")? == "declaration" && lab.present(u, "head")? && lab.num(u, "head.start")? <= n && n <= lab.num(u, "head.end")? { return u.clone() }
+    }
+    for u in units { if lab.text(u, "kind")? == "rest" { return u.clone() } }
+    unit_of(change, path)?
+}
+
+pub fn lines(start: u64, end: u64) -> Say { members().num("start", start).num("end", end) }
+
+/// Those lines at head. The host fills in what they say.
+pub fn anchor(change: str, path: str, start: u64, end: u64) -> Say fails { lab.Error } {
+    let unit = lab.text(unit_at(change, path, start)?, "key")?
+    members().text("unit", unit).text("path", path).text("side", "head").with("lines", lines(start, end)).text("quote", "")
+}
+
+// ---- what a page sends most
+
+pub fn Host.comment(mut h: Host, change: str, path: str, line: u64, body: str) -> str needs { Checkout } fails { lab.Error } {
+    h.review(h.new_comment(change, path, line, body)?)?
+}
+
+pub fn Host.new_comment(h: Host, change: str, path: str, line: u64, body: str) -> Say fails { lab.Error } {
+    h.about("save_comment").with("anchor", anchor(change, path, line, line)?).text("body", body)
+}
+
+pub fn Host.edit(h: Host, change: str, path: str, line: u64, body: str, id: str, revision: u64) -> Say fails { lab.Error } {
+    h.new_comment(change, path, line, body)?.text("id", id).num("revision", revision)
+}
+
+pub fn Host.ask(mut h: Host, change: str, path: str, line: u64, body: str) -> str needs { Checkout } fails { lab.Error } {
+    h.review(h.about("ask").with("on", say("code").with("anchor", anchor(change, path, line, line)?)).text("body", body))?
+}
+
+pub fn Host.prepare(mut h: Host, decision: str) -> str needs { Checkout } fails { lab.Error } { h.ok(h.about("prepare").text("decision", decision))? }
+
+pub fn marking(h: Host, unit: str, viewed: bool) -> Say fails { lab.Error } {
+    h.about("set_viewed").text("unit", lab.text(unit, "key")?).text("fingerprint", lab.text(unit, "fingerprint")?).flag("viewed", viewed)
+}
+
+pub fn Host.view(mut h: Host, unit: str, viewed: bool) -> str needs { Checkout } fails { lab.Error } { h.review(marking(h, unit, viewed)?)? }
+
+pub fn delete(id: str, revision: u64) -> Say { say("delete").text("id", id).num("revision", revision) }
+pub fn ticketed(kind: str, prepared: str) -> Say fails { lab.Error } { say(kind).text("ticket", lab.text(prepared, "ticket")?) }
+
+/// An agent's answers, one to each question.
+pub fn reply(answers: Vec<(str, str)>) -> Say {
+    let all: Vec<str> = []
+    for (question, body) in answers { all.push(members().text("question", question).text("body", body).done()) }
+    say("reply").raw("replies", list(all))
+}
+
+// ---- checks of what is at a path
+
+pub fn like_at(json: str, path: str, want: str) fails { lab.Error } { lab.like(lab.at(json, path)?, want, path)? }
+pub fn equal_at(json: str, path: str, want: str) fails { lab.Error } { lab.equal(lab.at(json, path)?, want, path)? }
+pub fn text_at(json: str, path: str, want: str) fails { lab.Error } { lab.same(lab.text(json, path)?, want, path)? }
+pub fn count_at(json: str, path: str, want: u64) fails { lab.Error } { lab.same(lab.count(json, path)?, want, path)? }
+
+/// What each element has at `part`, as a JSON list.
+pub fn each(json: str, path: str, part: str) -> str fails { lab.Error } {
+    let out: Vec<str> = []
+    for one in lab.items(json, path)? { out.push(lab.at(one, part)?) }
+    list(out)
+}

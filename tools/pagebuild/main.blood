@@ -1,0 +1,114 @@
+/// Builds the review page into one HTML file, `page.html`. Run it from the root of the repository:
+///   BLOOD_SRC=<a checkout of Blood v0.0.28> pagebuild [--check | --test]
+/// `--check` also runs the types, the tests and the linter; `--test` runs those and builds nothing. `RAVEN_WEB_DIST` names another folder than
+/// `blood/web/dist` to build in, `BLOOD` another compiler than the one on PATH.
+namespace pagebuild
+
+priv const BUILD_NS: u64 = 600_000_000_000
+
+@derive(cli.Command, Copy)
+priv struct Args {
+    @cli.Command(help: "run the page's types, tests and linter first") check: bool
+    @cli.Command(help: "run only those: no Wasm and no page") r#test: bool
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = cli.parse<Args>(std.os.args()) catch { u => return cli.report(u) }
+        match try build(args.check || args.r#test, args.r#test) {
+            .Ok(said) => {
+                std.sys.Stdio.write_out("$said\n") catch { std.sys.IoError { .. } => return 1 }
+                0
+            },
+            .Err(s) => {
+                std.sys.Stdio.eprintln("pagebuild: ${s.why}")
+                1
+            },
+        }
+    }
+}
+
+priv fn build(check: bool, only: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    let here = std.sys.Fs.resolve(".") catch { e => fail disk(e, "find") }
+    let ours = std.path.join(here, "blood")
+    if !is_there(std.path.join(ours, "web/app/package.blood")) { fail stop("run this from the root of the Raven repository") }
+    let blood = absolute(here, std.sys.Env.var("BLOOD_SRC") ?? "")
+    if !is_there(std.path.join(blood, "pkg/ui/web/js/host.js")) { fail stop("set BLOOD_SRC to a checkout of github.com/anomalyco/blood at v$VERSION") }
+    let named = setting("BLOOD", "blood")
+    let compiler = if named.contains("/") { absolute(here, named) } else { named }
+    if !version(compiler)?.split(" ").contains(VERSION) { fail stop("needs Blood $VERSION") }
+    let dist = absolute(here, setting("RAVEN_WEB_DIST", "blood/web/dist"))
+    let f = Folders { ours, blood, stage: std.path.join(dist, "stage") }
+    std.sys.Fs.make_dir_all(f.stage) catch { e => fail disk(e, "make") }
+    let page = std.path.join(dist, "page.html")
+    // Two builds in one folder would each take out what the other staged.
+    let .Some(lock) = std.sys.Fs.try_lock_path(page) catch { e => fail disk(e, "lock") } else { fail stop("another build is at work in $dist") }
+    defer lock.release()
+
+    let sources = stage_all(f)?
+    // What is wrong with the scripts shows before the long part.
+    let script = if only { "" } else { bundle("browser/page.js", browser_modules(f)?)? }
+    if check {
+        run(compiler, f.stage, ["check", "pkg/raven"])?
+        run(compiler, f.stage, ["test", "pkg/raven"])?
+        let lint: Vec<str> = ["lint"]
+        for s in sources { lint.push(s.clone()) }
+        run(compiler, f.stage, lint)?
+    }
+    if only { return "The page's types, tests and lint are fine." }
+    let made = std.path.join(f.stage, "page.wasm")
+    run(compiler, f.stage, ["build", "raven.web", "--cdylib", "--target", "wasm32-unknown-unknown", "-o", "page.wasm"])?
+    let wasm = std.sys.Fs.read_regular_bounded(made, 67_108_864) catch { e => fail disk(e, "read") }
+    if !std.bytes.starts_with(wasm.view_of(), b"\x00asm") { fail stop("$made is no WebAssembly module") }
+
+    let browser = std.path.join(f.ours, "web/browser")
+    let notice = licence(Licences { blood: read(std.path.join(f.blood, "LICENSE"))?, others: read(std.path.join(f.blood, "THIRD-PARTY-NOTICES.md"))?, unicode: read(std.path.join(f.blood, "UNICODE-LICENSE.txt"))? })?
+    let html = page_of(read(std.path.join(browser, "page.html"))?, notice, read(std.path.join(browser, "page.css"))?, wasm.view_of(), script)?
+    std.sys.Fs.write_atomic(page, html) catch { e => fail disk(e, "write") }
+    "$page: ${megabytes(html.len())} MB, of it ${megabytes(wasm.len())} MB Wasm"
+}
+
+/// A variable of the environment. An empty one is none.
+priv fn setting(name: str, otherwise: str) -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var(name) ?? ""
+    if given.is_empty() { otherwise.clone() } else { given }
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn absolute(here: str, path: str) -> str { if path.starts_with("/") { path.clone() } else { std.path.normalize(std.path.join(here, path)) } }
+
+/// `2.05`, in millions of bytes.
+priv fn megabytes(bytes: u64) -> str {
+    let hundredths = (bytes + 5_000) / 10_000
+    let rest = hundredths % 100
+    "${hundredths / 100}.${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+priv fn version(compiler: str) -> str needs { std.sys.Process } fails { Stop } {
+    let cmd = std.sys.command(compiler)
+    cmd.args = ["--version"]
+    cmd.timeout_ns = 30_000_000_000
+    let out = std.sys.Process.run(cmd) catch { _ => fail stop("$compiler could not be run: is Blood $VERSION on PATH?") }
+    out.stdout.trim().replace("\n", " ")
+}
+
+/// Runs Blood in the stage, with a store of its own there and the staged `std`.
+priv fn run(compiler: str, stage: str, args: Vec<str>) needs { std.sys.Process, std.sys.Env } fails { Stop } {
+    let cmd = std.sys.command(compiler)
+    cmd.cwd = stage.clone()
+    cmd.args = ["--db", "db"]
+    for a in args { cmd.args.push(a.clone()) }
+    let env: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key)
+        if key != "BLOOD_STD_STORE" && key != "BLOOD_DB" && !key.is_empty() { env.push("$key=${std.text.from_utf8_lossy(e.value)}") }
+    }
+    env.push("BLOOD_STD_STORE=0")
+    cmd.env = .Some(env)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = BUILD_NS
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { kind, .. } => fail stop(if kind is .TimedOut { "blood ${args[0]} took over ten minutes" } else { "blood ${args[0]} could not be run" }) }
+    if !(out.status is .Code(0)) { fail stop("blood ${args[0]} failed") }
+}

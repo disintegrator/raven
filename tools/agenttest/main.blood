@@ -1,0 +1,22 @@
+namespace agenttest
+
+// `raven host` and `raven mcp`, as the programs around them use them: over pipes, a line of JSON at a time.
+//   agenttest             the protocol of a program that shows the review in its own window, as Pi Roam does
+//   agenttest mcp         the tools of an agent, and the reviewer's own process beside it
+// RAVEN_BIN names a build with its page and skill inside. Run from the repository's root.
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        match if args.is_empty() { "pi" } else { args[0] } {
+            "pi" => pi_cases(),
+            "mcp" => mcp_cases(),
+            // The program started again by itself, as the language server of a case.
+            "language-server" => language_server(),
+            other => {
+                std.sys.Stdio.eprintln("agenttest: no such suite: $other (pi, mcp)")
+                2
+            },
+        }
+    }
+}

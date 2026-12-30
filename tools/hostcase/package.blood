@@ -1,0 +1,9 @@
+/// Tests of `raven host` and of one review through every door of the program. See `main.blood`.
+Package {
+    name: "hostcase"
+    entry: "hostcase.main"
+    caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Net]
+    deps: [
+        Dep { name: "lab", caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Net] }
+    ]
+}

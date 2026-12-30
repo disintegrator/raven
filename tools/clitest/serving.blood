@@ -1,0 +1,357 @@
+namespace clitest
+
+// The background process: who it answers, when it ends, and what is left then.
+
+priv fn started_once() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let link = together(w, 5, ["review", "--no-wait"])?
+    lab.same(lab.count(running(w)?, "reviews")?, 1, "how many reviews are open")?
+    // Another base is another page of the same review.
+    let other = leaves(w, 0, ["review", "--no-wait", "--base", "HEAD"])?.out
+    lab.check(other != link, "a page for another base has the same link")?
+}
+
+priv fn who_may_ask() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let link = page_link(w)?
+    let (port, path) = split_link(link)?
+    let origin = "http://127.0.0.1:$port"
+    let outer = fetch(port, "GET", path, [])?
+    lab.same(outer.status, 200, "the page")?
+    let policy = header(outer, "content-security-policy")
+    lab.has(policy, "default-src 'none'", "the policy")?
+    lab.has(policy, "frame-ancestors 'none'", "the policy")?
+    lab.same(header(outer, "referrer-policy"), "no-referrer", "referrer-policy")?
+    lab.same(header(outer, "cache-control"), "no-store", "cache-control")?
+    lab.lacks(outer.body, "allow-same-origin", "the page")?
+    let inner = fetch(port, "GET", "${path}page", [])?
+    let rules = header(inner, "content-security-policy")
+    lab.check(rules.starts_with("sandbox allow-scripts allow-downloads allow-modals;"), "the policy in the frame: $rules")?
+    lab.lacks(rules, "connect-src", "the policy in the frame")?
+    lab.has(rules, "frame-ancestors $origin;", "the policy in the frame")?
+    let nonce = between(rules, "script-src 'nonce-", "'")?
+    lab.check(inner.body.contains("<script nonce=\"$nonce\">"), "no script has the nonce")?
+    lab.lacks(header(fetch(port, "GET", "${path}page", [])?, "content-security-policy"), nonce, "the policy of the next time")?
+
+    let key = path.split("/")[2].clone()
+    let wrong = "${key[..key.len() - 1]}${if key.ends_with("0") { "1" } else { "0" }}"
+    for p in ["/", "/r/", "/r/$wrong/", "/r/$key", "/r/$key/x", "/r/$key/page/.."] { lab.same(fetch(port, "GET", p, [])?.status, 404, "GET $p")? }
+    for h in ["host: evil.example", "host: evil.example:$port", "origin: https://evil.example", "origin: null"] { lab.same(fetch(port, "GET", path, [h.clone()])?.status, 403, "with $h")? }
+    for m in ["POST", "OPTIONS"] { lab.same(fetch(port, m, path, [])?.status, 405, m)? }
+
+    // A page of any site can open a socket to here, but not without saying where it is from.
+    let socket: Vec<str> = ["upgrade: websocket", "connection: Upgrade", "sec-websocket-version: 13", "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ=="]
+    lab.same(fetch(port, "GET", "${path}ws", socket)?.status, 403, "a socket from nowhere")?
+    for from in ["null", "https://evil.example", "https://127.0.0.1:$port", "http://127.0.0.1:1"] {
+        let all = socket.clone()
+        all.push("origin: $from")
+        lab.same(fetch(port, "GET", "${path}ws", all)?.status, 403, "a socket from $from")?
+    }
+    lab.same(fetch(port, "GET", "${path}ws", ["origin: $origin"])?.status, 400, "no socket at all")?
+}
+
+priv fn malformed() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let link = page_link(w)?
+    let (port, path) = split_link(link)?
+    let host = "Host: 127.0.0.1:$port\r\n"
+    let long = ""
+    for _ in 0..20_000 { long.push("x") }
+    let sent: Vec<(str, str)> = [
+        ("nonsense\r\n\r\n", "400"), ("GET $path HTTP/1.1\r\n$host$host\r\n", "400"),
+        ("POST $path HTTP/1.1\r\n${host}Content-Length: 10\r\n\r\n0123456789", "413"), ("GET / HTTP/1.1\r\nX: $long", "431"),
+    ]
+    for (text, status) in sent {
+        let said = raw(port, text)?
+        lab.check(said.starts_with("HTTP/1.1 $status"), "${text[..std.num.min(text.len(), 60)]} was answered with ${said[..std.num.min(said.len(), 60)]}, not $status")?
+    }
+
+    let p = Page.open(link)?
+    defer Page.close(move p)
+    p.socket.send("not json")?
+    p.socket.send("!page")?
+    p.socket.send("{\"id\":7,\"command\":{\"type\":\"nonsense\"}}\n{\"id\":8}")?
+    lab.same(lab.text(p.ask("{\"type\":\"nonsense\"}")?, "code")?, "bad_request", "what is said to nonsense")?
+    // What is an agent's is not a page's, whoever writes to its socket.
+    for command in [r#"{"type":"take"}"#, r#"{"type":"took","ticket":"t"}"#, r#"{"type":"reply","replies":[{"question":"q1","body":"x"}]}"#, r#"{"type":"show_as","view":"file"}"#] {
+        lab.same(lab.text(p.ask(command)?, "type")?, "failed", "what is said to $command")?
+    }
+    let huge = ""
+    for _ in 0..55 { huge.push(long) }
+    // It may be closed before all of it is out.
+    p.socket.send(huge) ?? ()
+    p.ends(1009)?
+    let next = Page.open(link)?
+    defer Page.close(move next)
+    // Text only.
+    let bytes: Vec<u8> = [255, 254]
+    next.socket.send_bytes(bytes)?
+    next.ends(1002)?
+    let last = Page.open(link)?
+    defer Page.close(move last)
+    lab.same(lab.count(last.change, "files")?, 1, "files in the change after all that")?
+}
+
+priv fn newest_page() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let link = page_link(w)?
+    let first = Page.open(link)?
+    defer Page.close(move first)
+    // Asked for as it is replaced: the answers would have the second page's numbers.
+    for _ in 0..20 { let _ = first.request("{\"type\":\"open\"}")? }
+    let second = Page.open(link)?
+    defer Page.close(move second)
+    first.ends(4000)?
+    second.comment("From the second")?
+    lab.same(lab.count(second.review, "comments")?, 1, "comments")?
+    lab.same(lab.text(second.ok("{\"type\":\"read_file\",\"snapshot_id\":${second.snapshot()?},\"path\":\"a.go\"}")?, "type")?, "file", "what is answered")?
+}
+
+priv fn review_dies() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let link = page_link(w)?
+    let p = Page.open(link)?
+    defer Page.close(move p)
+    p.comment("Before")?
+    let review = review_process(w)?
+    lab.check(review != background(w)?, "a review has no process of its own")?
+    // Nothing about the review is on its command line, which everybody can read.
+    let words = lab.command_line(review)?.split(" ")
+    lab.same(words.len(), 3, "words in \"${lab.command_line(review)?}\"")?
+    lab.signal(review, KILL)
+    p.ends(4001)?
+    let again = Page.open(link)?
+    defer Page.close(move again)
+    lab.same(lab.text(again.review, "comments.0.body")?, "Before", "the comment that was there")?
+}
+
+priv fn nothing_is_left() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    let pid = background(w)?
+    lab.same(w.processes()?.len(), 2, "how many run:\n${listed(w)?}")?
+    lab.signal(pid, TERM)
+    nothing_left(w, 10_000)?
+    p.ends(1001)?
+    lab.check(!lab.exists(socket_of(w)), "it left its socket")?
+    // Killed outright, it leaves its socket: its review ends by itself, and the next takes the place.
+    let again = Page.open(page_link(w)?)?
+    defer Page.close(move again)
+    lab.signal(background(w)?, KILL)
+    nothing_left(w, 10_000)?
+    lab.until<lab.Error>("the page is told", 10_000) { => again.hear(0)?; again.socket.closed is .Some(_) }?
+    let _ = page_link(w)?
+}
+
+priv fn ends_when_idle() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    settings(w, lab.some_port(), "idle = \"1s\"")?
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    // That it stays can only be waited for.
+    std.sys.Clock.sleep(std.time.millis(2500))
+    let _ = running(w)?
+    p.leave()?
+    nothing_left(w, 10_000)?
+    let c = w.start(["review"])?
+    defer lab.Proc.close(move c)
+    waits(mut c)?
+    std.sys.Clock.sleep(std.time.millis(2500))
+    lab.check(c.exited()? is .None, "the command that waits has left")?
+    let _ = running(w)?
+    lab.signal(c.pid(), INT)
+    let _ = ends(mut c, 3, 5000)?
+    nothing_left(w, 10_000)?
+}
+
+priv fn of_its_own() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let c = w.start(["review", "--no-background", "--json"])?
+    defer lab.Proc.close(move c)
+    let p = Page.open(link_of(mut c)?)?
+    defer Page.close(move p)
+    p.comment("Alone")?
+    let _ = p.answer("comment")?
+    lab.same(lab.text(ends(mut c, 0, 20_000)?, "decision")?, "commented", "the decision")?
+    nothing_left(w, 10_000)?
+    lab.equal(standing(w)?, "{\"running\":false}", "how it stands")?
+    // Also when the command can't tidy up.
+    let killed = w.start(["serve"])?
+    defer lab.Proc.close(move killed)
+    let _ = link_of(mut killed)?
+    lab.signal(killed.pid(), KILL)
+    nothing_left(w, 10_000)?
+    let told = w.start(["serve", w.repo.clone(), "--base", "HEAD"])?
+    defer lab.Proc.close(move told)
+    let link = link_of(mut told)?
+    lab.signal(told.pid(), INT)
+    lab.same(ends(mut told, 0, 20_000)?.trim().clone(), link, "all it says on standard output")?
+    lab.same(link.split("/")[4].len(), 48, "digits of the key")?
+    for f in std.sys.Fs.list("${w.dir}/run/raven-blood") ?? [] { lab.check(!f.name.starts_with("own-"), "it left its folder ${f.name}")? }
+}
+
+priv fn port_taken() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { e => fail lab.trouble("listen: $e") }
+    defer std.sys.Net.close_quiet(move taken)
+    let port = std.sys.Net.local_port(taken) catch { e => fail lab.trouble("a port: $e") }
+    let _ = leaves(w, 1, ["serve", "--port", "$port"])?
+    settings(w, port.to_u64(), "")?
+    lab.has(leaves(w, 0, ["review", "--no-wait"])?.err, "usual port is taken", "what it says")?
+}
+
+priv fn private_folder() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let dir = "${w.dir}/run/raven-blood"
+    lab.folder(dir, 493)?
+    lab.mode(dir, 493)?
+    let _ = leaves(w, 1, ["review", "--no-wait"])?
+    lab.mode(dir, 448)?
+    let _ = page_link(w)?
+    let st = std.sys.Fs.stat(socket_of(w)) catch { e => fail lab.trouble("its socket: $e") }
+    lab.same((st.mode & 511).to_u64(), 384, "who may use its socket")?
+    let v = world()?
+    defer lab.World.close(move v)
+    lab.folder("${v.dir}/elsewhere", 448)?
+    std.sys.Fs.symlink("${v.dir}/elsewhere", "${v.dir}/run/raven-blood") catch { e => fail lab.trouble("a link: $e") }
+    let _ = leaves(v, 1, ["review", "--no-wait"])?
+}
+
+priv fn opens_a_browser() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let note = "${w.dir}/opened"
+    w.program("browser", "printf '%s\\n' \"$$@\" >> \"$note\"")?
+    let cmd = w.cmd(["review"])
+    // No shell: what looks like a second command is an argument.
+    lab.env_set(mut cmd.env, "BROWSER", "browser --new;touch ${w.dir}/no")
+    let c = lab.Proc.start(cmd)?
+    defer lab.Proc.close(move c)
+    let link = link_of(mut c)?
+    waits(mut c)?
+    lab.has(c.err(), "which is opening", "what it says")?
+    let whole = "--new;touch\n${w.dir}/no\n$link\n"
+    lab.until<lab.Error>("the browser is opened", 10_000) { => (lab.read(note) ?? "") == whole }?
+    // The page is open already: the reviewer is there.
+    let _ = leaves_in(w, 0, ["review", "--no-wait"], "BROWSER", "browser --new;touch ${w.dir}/no")?
+    std.sys.Clock.sleep(std.time.millis(300))
+    lab.same(lab.read(note)?, whole, "what the browser was given")?
+    lab.check(!lab.exists("${w.dir}/no"), "a shell ran it")?
+}
+
+priv fn another_build() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let mine = "${w.dir}/raven"
+    put_program(w.raven, mine)?
+    let _ = run_mine(w, mine)?
+    let first = background(w)?
+    let _ = run_mine(w, mine)?
+    lab.same(background(w)?, first, "the process, asked by the same program")?
+    put_program(w.raven, mine)?
+    let link = run_mine(w, mine)?.out.trim().clone()
+    let second = background(w)?
+    lab.check(second != first, "one of another build stayed, with nobody at it")?
+    let p = Page.open(link)?
+    defer Page.close(move p)
+    // The file is another by now, and the process still starts reviews with its own.
+    put_program(w.raven, mine)?
+    lab.has(run_mine(w, mine)?.err, "another version", "what it says with a page open")?
+    lab.same(background(w)?, second, "the process, with a page open")?
+    p.comment("Still served")?
+    p.leave()?
+    lab.until<lab.Error>("the page is gone", 10_000) { =>
+        let open = false
+        for r in lab.items(running(w)?, "reviews")? { if lab.flag(r, "watched")? { open = true } }
+        !open
+    }?
+    let _ = run_mine(w, mine)?
+    lab.check(background(w)? != second, "one of another build stayed after its page was closed")?
+}
+
+/// A new file with the same program in it.
+priv fn put_program(from: str, to: str) needs { Machine } fails { lab.Error } {
+    if lab.exists(to) { lab.remove(to)? }
+    let _ = std.sys.Fs.copy_file(from, to) catch { e => fail lab.trouble("copy raven: $e") }
+    lab.mode(to, 493)?
+}
+
+priv fn run_mine(w: lab.World, program: str) -> lab.Ran needs { Machine } fails { lab.Error } {
+    let cmd = w.cmd(["review", "--no-wait"])
+    cmd.argv[0] = program.clone()
+    left_with(lab.run(cmd)?, 0, ["review", "--no-wait"])?
+}
+
+priv fn hanging_review() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    // Started while the last one ends, because it was told to or by a signal.
+    let (first, review) = hang(w)?
+    lab.signal(first, TERM)
+    unreachable(w)?
+    let _ = page_link(w)?
+    lab.check(!any_alive([first, review])?, "the last one is still there")?
+    let (_, second) = hang(w)?
+    let _ = leaves(w, 0, ["background", "stop"])?
+    lab.check(!lab.alive(second)?, "the review is still there after stop")?
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    lab.same(lab.count(p.review, "comments")?, 2, "comments that were kept")?
+}
+
+/// A review with a comment, and then with its process stopped. Gives the background process and that one.
+priv fn hang(w: lab.World) -> (u32, u32) needs { Machine } fails { lab.Error } {
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    p.comment("Kept")?
+    p.leave()?
+    let review = review_process(w)?
+    lab.signal(review, STOP)
+    (background(w)?, review)
+}
+
+priv fn holds_nothing() needs { Machine } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let p = Page.open(page_link(w)?)?
+    defer Page.close(move p)
+    let pid = background(w)?
+    let review = review_process(w)?
+    // Only Linux says what a process has open without more than std.
+    if std.os.linux() {
+        let own: Vec<str> = []
+        let locked = false
+        for f in held(pid) {
+            if f.ends_with("/.background.lock") { locked = true }
+            if f.starts_with("socket:") || f.ends_with(".lock") { own.push(f.clone()) }
+        }
+        lab.check(locked, "the background process holds no lock")?
+        for f in held(review) { lab.check(!own.contains(f), "the review holds the background process's $f")? }
+    }
+    lab.signal(review, STOP)
+    lab.signal(pid, KILL)
+    lab.until<lab.Error>("the page is told", 10_000) { => p.hear(0)?; p.socket.closed is .Some(_) }?
+    let from = lab.now_ms()
+    let _ = page_link(w)?
+    lab.check(lab.now_ms() - from < 5000, "the next one took ${lab.now_ms() - from} ms")?
+    // Where the system hasn't let it go on already, now that nobody is there to do so.
+    lab.signal(review, CONT)
+    gone([review], "the review is gone", 10_000)?
+}
+
+priv fn held(pid: u32) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    for f in std.sys.Fs.list("/proc/$pid/fd") ?? [] { out.push(std.sys.Fs.read_link("/proc/$pid/fd/${f.name}") ?? "") }
+    out
+}

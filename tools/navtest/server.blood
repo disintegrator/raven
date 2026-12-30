@@ -1,0 +1,328 @@
+// A small language server: a real process that speaks the protocol, and answers by rules a test can predict
+// from the text it was given and the files in its folder.
+//   definition       a line that starts "def NAME", "func NAME", "type NAME" or "export function NAME"
+//   references       every other line that has NAME as a word
+//   implementation   lines that say "implements NAME"
+// It reads files once, at the start and when it is told they changed, as real servers do.
+//
+// FIXTURE_MODE: exit, silent, garbage, crash, deaf, slow, utf8, launcher. FIXTURE_LOG names a file that gets a line
+// of JSON for every message. FIXTURE_ENV lists variables to log. A slow one answers once FIXTURE_GO is there.
+namespace navtest
+
+/// No test takes this long. A server that nobody ended goes by itself.
+priv const LIFE_NS: u64 = 600_000_000_000
+priv const TICK_NS: u64 = 20_000_000
+
+priv struct Fixture {
+    mode: str
+    log: str
+    go: str
+    outside: str
+    folder: str = ""
+    /// By URI: what is on disk as last read, and what the client opened, which goes over it.
+    disk: Map<str, str> = Map.new()
+    open: Map<str, str> = Map.new()
+    slow: bool
+    next: u64 = 1
+    later: Vec<Vec<u8>> = []
+    /// The exit status, once it is to end.
+    end: Option<u8> = .None
+}
+
+priv fn env_or_empty(key: str) -> str needs { std.sys.Env } { std.sys.Env.var(key) ?? "" }
+
+priv fn json(s: str) -> str { std.json.encode(s) }
+
+/// The fixture as a program, for a test program that is started as one. `args` are only logged. Gives the
+/// exit status. In the mode `launcher` it starts its own program again with the word `serve`.
+pub fn serve(args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    let mode = env_or_empty("FIXTURE_MODE")
+    let f = Fixture { slow: mode == "slow", mode, log: env_or_empty("FIXTURE_LOG"), go: env_or_empty("FIXTURE_GO"), outside: env_or_empty("FIXTURE_OUTSIDE"), folder: std.sys.Fs.resolve(".")? }
+    let seen: Vec<str> = []
+    for k in env_or_empty("FIXTURE_ENV").split(",") {
+        if !k.is_empty() { seen.push("${json(k)}:${if std.sys.Env.var(k) is .Some(v) { json(v) } else { "null" }}") }
+    }
+    f.say("{\"started\":${std.os.current_pid()},\"cwd\":${json(f.folder)},\"args\":${std.json.encode(args)},\"env\":{${std.text.join(seen, ",")}}}")?
+    match f.mode {
+        "exit" => {
+            std.sys.Stdio.eprintln("\u{1b}[31merror: unknown option '--stdio'\u{1b}[0m")
+            return 3
+        },
+        // The real server is a child, as under npm's launchers.
+        "launcher" => return launch_child()?,
+        "garbage" => std.sys.Stdio.write_out("Listening on port 80\r\n\r\n")?,
+        "deaf" => {
+            std.sys.Clock.sleep(std.time.nanos(120_000_000_000))
+            return 1
+        },
+        _ => {},
+    }
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller)?
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    let bytes = std.bytes.Bytes.new()
+    let until = std.perf.now_ns() + LIFE_NS
+    while std.perf.now_ns() < until {
+        if f.slow && std.sys.Fs.exists(f.go)? {
+            f.slow = false
+            f.send("\"method\":\"$$/progress\",\"params\":{\"token\":1,\"value\":{\"kind\":\"end\"}}")?
+            for body in std.mem.take(mut f.later) { f.take(body)? }
+        }
+        if std.sys.Poll.wait(mut poller, mut ready, .Some(if f.slow { TICK_NS } else { 1_000_000_000 }))? == 0 { continue }
+        if std.sys.Stdio.read_in_max(mut bytes, 65_536)? == 0 {
+            f.say("{\"ended\":${std.os.current_pid()}}")?
+            return 0
+        }
+        while next_body(mut bytes) is .Some(body) {
+            f.take(body)?
+            if f.end is .Some(status) { return status }
+        }
+    }
+    1
+}
+
+/// Itself once more, on the same standard input and output.
+priv fn launch_child() -> u8 needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = ["serve"]
+    let env: Vec<str> = ["FIXTURE_MODE="]
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key)
+        if key != "FIXTURE_MODE" { env.push("$key=${std.text.from_utf8_lossy(e.value)}") }
+    }
+    cmd.env = .Some(env)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    match child.wait()? { .Code(c) => c, _ => 1 }
+}
+
+/// The body of the next message, if all of it is here.
+priv fn next_body(mut bytes: std.bytes.Bytes) -> Option<Vec<u8>> {
+    let all = std.text.from_utf8_lossy(bytes.view_of()[0..std.num.min(bytes.len(), 200)])
+    let end = (try all.find("\r\n\r\n")).ok()?
+    let length = (try std.num.parse_u64(all[0..end].clone().replace("Content-Length:", "").trim())).ok()?
+    if bytes.len() < end + 4 + length { return .None }
+    let body = bytes.view_of()[end + 4..end + 4 + length].to_vec()
+    bytes.consume(end + 4 + length)
+    .Some(body)
+}
+
+/// Adds a line to the log. Each is one write to a file opened to append, so those of two processes stay whole.
+priv fn Fixture.say(f: Fixture, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if f.log.is_empty() { return }
+    let fd = std.sys.Fs.open(f.log, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "$line\n")?
+}
+
+/// In two parts, so that a reader that takes a read for a message is found out.
+priv fn Fixture.send(f: Fixture, members: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let body = "{\"jsonrpc\":\"2.0\",$members}"
+    std.sys.Stdio.write_out("Content-Length: ${body.len()}\r\n")?
+    std.sys.Stdio.write_out("\r\n$body")?
+}
+
+priv fn member(n: std.json.DocNode, key: str) -> str {
+    let .Some(v) = n.get(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn Fixture.take(mut f: Fixture, body: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => fail std.sys.io(.Invalid, "a message") }
+    let m = doc.root()
+    let method = member(m, "method")
+    if method.is_empty() {
+        let what = if m.get("result") is .Some(r) { r.encode() } else if m.get("error") is .Some(e) { e.encode() } else { "null" }
+        f.say("{\"answered\":$what}")?
+        return
+    }
+    let id = if m.get("id") is .Some(i) { i.encode() } else { "" }
+    let empty = std.json.Doc.parse("{}") catch { std.json.Bad { .. } => fail std.sys.io(.Invalid, "nothing") }
+    let params = if m.get("params") is .Some(p) { p } else { empty.root() }
+    f.say("{\"method\":${json(method)},\"id\":${if id.is_empty() { "null" } else { id }},\"params\":${params.encode()}}")?
+    match method {
+        "initialize" => {
+            if f.mode == "silent" { return }
+            let capabilities = if f.mode == "utf8" { "{\"positionEncoding\":\"utf-8\"}" } else { "{}" }
+            f.send("\"id\":$id,\"result\":{\"capabilities\":$capabilities,\"serverInfo\":{\"name\":\"fixture\",\"version\":\"v1.0\"}}")?
+            return
+        },
+        "initialized" => {
+            let folder = f.folder.clone()
+            f.scan(folder)?
+            f.send("\"id\":\"c1\",\"method\":\"workspace/configuration\",\"params\":{\"items\":[{\"section\":\"fixture\"},{\"section\":\"fixture.depth\"},{\"section\":\"other\"}]}")?
+            f.send("\"id\":\"c2\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{}}")?
+            f.send("\"id\":3,\"method\":\"made/up\"")?
+            if f.slow { f.send("\"method\":\"$$/progress\",\"params\":{\"token\":1,\"value\":{\"kind\":\"begin\",\"title\":\"Loading\",\"message\":\"packages\"}}")? }
+            return
+        },
+        "exit" => {
+            f.end = .Some(0)
+            return
+        },
+        "textDocument/didOpen" => {
+            if params.get("textDocument") is .Some(d) { f.open.insert(member(d, "uri"), member(d, "text")) }
+            return
+        },
+        "textDocument/didChange" => {
+            if params.get("textDocument") is .Some(d) && params.get("contentChanges") is .Some(list) && list.at(0) is .Some(c) { f.open.insert(member(d, "uri"), member(c, "text")) }
+            return
+        },
+        "textDocument/didClose" => {
+            if params.get("textDocument") is .Some(d) { f.open.remove(member(d, "uri")) }
+            return
+        },
+        "workspace/didChangeWatchedFiles" => {
+            if params.get("changes") is .Some(list) {
+                let it = list.elems()
+                while it.next(list) is .Some(c) {
+                    let uri = member(c, "uri")
+                    let kind = if c.get("type") is .Some(k) { k.as_u64() ?? 0 } else { 0 }
+                    // A file that is said to be there and isn't ends the server: that would be Raven's mistake.
+                    if kind == 3 { f.disk.remove(uri) } else { f.disk.insert(uri.clone(), read_lossy(path_of(uri))?) }
+                }
+            }
+            return
+        },
+        _ => {},
+    }
+    if id.is_empty() { return }
+    if f.slow && method != "shutdown" {
+        f.later.push(body.clone())
+        return
+    }
+    f.answer(id, method, params)?
+}
+
+priv fn read_lossy(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) }
+
+priv fn Fixture.scan(mut f: Fixture, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = std.sys.Fs.list(folder)?
+    names.sort_by { a, b => a.name.cmp(b.name) }
+    for e in names {
+        if e.name == ".git" || e.name == "node_modules" { continue }
+        let full = std.path.join(folder, e.name)
+        if e.kind is .Dir { f.scan(full)? }
+        else if [".fake", ".go", ".ts"].any({ x => e.name.ends_with(x) }) { f.disk.insert(uri_of(full), read_lossy(full)?) }
+    }
+}
+
+/// Test files have plain names, so this leaves out most of what a URI escapes.
+priv fn uri_of(path: str) -> str { "file://${path.replace("%", "%25").replace(" ", "%20")}" }
+priv fn path_of(uri: str) -> str { uri.replace("file://", "").replace("%20", " ").replace("%25", "%") }
+
+priv fn word_char(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+
+/// Where `word` first stands by itself in `line`.
+priv fn word_in(line: str, word: str) -> Option<u64> {
+    let from: u64 = 0
+    while (try line.find_from(word, from)).ok() is .Some(i) {
+        let end = i + word.len()
+        if !(i > 0 && word_char(line.byte(i - 1))) && !(end < line.len() && word_char(line.byte(end))) { return .Some(i) }
+        from = end
+    }
+    .None
+}
+
+/// Bytes before `count` UTF-16 units of `line`, by walking its characters.
+priv fn bytes_at(line: str, count: u64) -> u64 {
+    let units: u64 = 0
+    let bytes: u64 = 0
+    let it = line.chars()
+    while units < count && it.next() is .Some(c) {
+        let u: u32 = c
+        units += if u > 65_535 { 2 } else { 1 }
+        bytes += if u < 128 { 1 } else if u < 2048 { 2 } else if u < 65_536 { 3 } else { 4 }
+    }
+    bytes
+}
+
+/// UTF-16 units in the first `bytes` of `line`.
+priv fn units_at(line: str, bytes: u64) -> u64 { std.utf16.utf8_to_utf16(line[0..bytes].clone()).len() }
+
+priv fn defines(line: str, word: str) -> bool {
+    let rest = line.trim()
+    if rest.starts_with("export ") { rest = rest[7..].clone() }
+    for k in ["def ", "func ", "function ", "type "] {
+        if !rest.starts_with(k) { continue }
+        let name = rest[k.len()..].trim()
+        // A method's receiver.
+        if name.starts_with("(") && (try name.find(")")).ok() is .Some(i) { name = name[i + 1..].trim() }
+        if word_in(name, word) is .Some(0) { return true }
+    }
+    false
+}
+
+priv fn implements(line: str, word: str) -> bool {
+    let i = (try line.find("implements ")).ok() ?? return false
+    word_in(line[i + 11..].clone(), word) is .Some(0)
+}
+
+@derive(Copy)
+priv enum Wanted { Definition, Reference, Implementation }
+
+priv fn Fixture.found(f: Fixture, word: str, wanted: Wanted) -> str {
+    let out: Vec<str> = []
+    if word.is_empty() { return "[]" }
+    let all: Map<str, str> = Map.new()
+    f.disk.for_each { uri, text => all.insert(uri.clone(), text.clone()) }
+    f.open.for_each { uri, text => all.insert(uri.clone(), text.clone()) }
+    all.for_each { uri, text =>
+        let lines = text.split("\n")
+        for i in 0..lines.len() {
+            let at = word_in(lines[i], word)
+            let right = match wanted {
+                .Definition => defines(lines[i], word),
+                .Implementation => implements(lines[i], word),
+                .Reference => !defines(lines[i], word) && !implements(lines[i], word),
+            }
+            if at is .Some(b) && right {
+                let (start, end) = if f.mode == "utf8" { (b, b + word.len()) } else { (units_at(lines[i], b), units_at(lines[i], b + word.len())) }
+                out.push("{\"uri\":${json(uri)},\"range\":{\"start\":{\"line\":$i,\"character\":$start},\"end\":{\"line\":$i,\"character\":$end}}}")
+            }
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// The word at the place that was asked about.
+priv fn Fixture.word_at(f: Fixture, params: std.json.DocNode) -> str {
+    let .Some(d) = params.get("textDocument") else { return "" }
+    let .Some(p) = params.get("position") else { return "" }
+    let line = if p.get("line") is .Some(l) { l.as_u64() ?? 0 } else { 0 }
+    let character = if p.get("character") is .Some(c) { c.as_u64() ?? 0 } else { 0 }
+    let lines = (f.open.lookup(member(d, "uri")) ?? "").split("\n")
+    if line >= lines.len() { return "" }
+    let text = lines[line].clone()
+    let at = std.num.min(text.len(), if f.mode == "utf8" { character } else { bytes_at(text, character) })
+    let (start, end) = (at, at)
+    while start > 0 && word_char(text.byte(start - 1)) { start -= 1 }
+    while end < text.len() && word_char(text.byte(end)) { end += 1 }
+    text[start..end].clone()
+}
+
+priv fn Fixture.answer(mut f: Fixture, id: str, method: str, params: std.json.DocNode) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let word = f.word_at(params)
+    let known = word != "keyword"
+    let result = match method {
+        "textDocument/definition" => {
+            if f.mode == "crash" {
+                f.end = .Some(7)
+                return
+            }
+            if word == "Outside" { "[{\"targetUri\":${json(f.outside)},\"targetRange\":{\"start\":{\"line\":0,\"character\":0}},\"targetSelectionRange\":{\"start\":{\"line\":2,\"character\":5}}}]" }
+            else if known { f.found(word, .Definition) } else { "[]" }
+        },
+        "textDocument/references" => {
+            if word == "Unlisted" {
+                f.send("\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"no references for that\"}")?
+                return
+            }
+            if known { f.found(word, .Reference) } else { "[]" }
+        },
+        "textDocument/implementation" => if known { f.found(word, .Implementation) } else { "[]" },
+        "textDocument/hover" => if known { "{\"contents\":{\"kind\":\"markdown\",\"value\":${json("```go\nfunc $word(n int)\n```\n\n$word does <b>that</b>.")}}}" } else { "null" },
+        _ => "null",
+    }
+    f.send("\"id\":$id,\"result\":$result")?
+}

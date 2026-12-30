@@ -1,0 +1,30 @@
+namespace panetest
+
+/// All three suites, or the one named: `transport`, `pane` or `together`. Run at the root of the repository.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let only = if args.len() > 0 { args[0].clone() } else { "" }
+        if args.len() > 1 || !(only is "" | "transport" | "pane" | "together") {
+            std.sys.Stdio.eprintln("usage: panetest [transport|pane|together]")
+            return 2
+        }
+        let s = lab.Suite.new("pane")
+        if only is "" | "transport" {
+            s.case("the page reads, writes, is told, and answers by way of the person", try carries())
+            s.case("trust is asked of the person, and a page that asks otherwise is refused", try trusts())
+            s.case("a theme is taken whole or not at all, and a font as a font", try looks())
+        }
+        if only is "" | "pane" {
+            s.case("commented on, thought better of, sent, and asked about", try answers())
+            s.case("an agent explains while the page is open", try explains())
+            s.case("it looks like the program around it, and changes with it under a comment being written", try changes())
+            s.case("in a narrow pane everything is in reach", try narrow())
+            s.case("the policy: with the patch the page runs and reaches nothing, without it it says why", try keeps())
+        }
+        if only is "" | "together" {
+            s.case("an agent asks for a review, and the reviewer answers in the browser", try together())
+        }
+        s.finish()
+    }
+}

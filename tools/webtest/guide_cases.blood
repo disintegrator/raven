@@ -1,0 +1,212 @@
+/// A guided review: lines of inquiry, notes and what is asked under them, folds, and what is set up.
+namespace webtest
+
+pub fn guide_cases(mut s: lab.Suite) needs { System } {
+    match move (try Stage.open(Setting { width: 1400 })) {
+        .Err(e) => s.case("guide: opens", .Err(e)),
+        .Ok(stage) => {
+            let t = move stage
+            defer Stage.close(move t)
+            s.case("an agent writes a line of inquiry, and the page hears of it without moving", try written(mut t))
+            s.case("walking it opens its panel, then its stops along one lane", try walked(mut t))
+            s.case("from stop to stop, each note once", try stops(mut t))
+            s.case("a follow-up is asked under a note, answered there, and goes on", try followed_up(mut t))
+            s.case("the reviewer’s own note goes on the inquiry walked, and can be taken off", try own_note(mut t))
+            s.case("a note that no longer fits says so", try outdated(mut t))
+            s.case("an inquiry goes with its panels", try removed(mut t))
+            s.case("lines an agent folded are one row that says why, and are not counted as read", try folded(mut t))
+            s.case("an agent asks for a view, and the reviewer has the last word", try views(mut t))
+            s.case("an agent points somewhere, and doesn’t move somebody who is writing", try pointed(mut t))
+            s.case("a skipped file says why, can be shown for this review, and a rule can be written and removed", try rules(mut t))
+            s.case("another base, and back", try bases(mut t))
+            s.case("what is refused is said aloud, and the button pressed keeps the focus", try refused(mut t))
+            s.case("the servers say how lookups stand", try servers(mut t))
+            s.case("guide: nothing went wrong unseen", try t.quiet())
+        },
+    }
+}
+
+const TITLE: str = "How is somebody greeted?"
+
+priv fn stop(path: str, start: u64, end: u64, body: str) -> str { "{\"path\":\"$path\",\"lines\":{\"start\":$start,\"end\":$end},\"body\":${lab.quote(body)}}" }
+
+priv fn written(mut t: Stage) needs { System } fails { lab.Error } {
+    let summary = "By `Hello`, which **Shout** calls.\n\n```mermaid\nflowchart LR\n  A[Shout] --> B[Hello]\n```\n\n<script>alert(1)</script>"
+    let stops = "[${stop("greet/greet.go", 3, 6, "The word is set in `Hello`.")},${stop("greet/greet.go", 12, 14, "Shout goes through it.")},${stop("greet/use.go", 4, 6, "So does a file nobody touched.")}]"
+    let _ = t.agent(["{\"type\":\"put_inquiry\",\"snapshot_id\":\"${t.snapshot()?}\",\"title\":\"$TITLE\",\"numbered\":true,\"summary\":${lab.quote(summary)},\"stops\":$stops}"])?
+    t.b.wait(t.button("/^Walk How is somebody greeted\\?, 3 stops/"))?
+    lab.same(t.focus_name()?, "greet.go", "the panel in focus")?
+}
+
+priv fn walked(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^Walk How is/")?
+    let top = t.panel("inquiry: $TITLE")
+    t.b.wait(top.role("heading", TITLE))?
+    lab.same(t.focus_name()?, TITLE, "the panel in focus")?
+    t.b.wait(top.css(".markdown strong").has("Shout"))?
+    t.b.wait(top.css("svg text").has("Hello"))?
+    lab.has(t.b.text(top)?, "<script>alert(1)</script>", "markup in an explanation is text")?
+    t.count(t.panel("place: "), 2, "panels, as two stops going down one file share one")?
+    lab.check(t.b.box(top)?.x < t.b.box(t.panel("place: greet.go"))?.x, "the stops stand after the explanation")?
+    t.shot("inquiry")?
+}
+
+priv fn stops(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.button("Go to the first stop"))?
+    let first = t.panel("place: greet.go")
+    t.b.click(first.css(".card.note").has("1 of 3").button("Next stop"))?
+    t.until("document.querySelector('.focused .row.chosen')?.textContent?.includes('func Shout')")?
+    t.b.click(first.css(".card.note").has("2 of 3").button("Next stop"))?
+    let last = t.panel("place: use.go")
+    t.b.wait(last.css(".card.note").has("nobody touched"))?
+    t.until("document.querySelector('.focused .name b')?.textContent?.startsWith('use.go')")?
+    t.count(first.css(".card.note"), 2, "notes in the first panel")?
+    t.count(last.css(".card.note"), 1, "notes in the last")?
+    t.shot("stop")?
+    t.b.click(last.button("Back to the start"))?
+    t.until("document.querySelector('.focused .name b')?.textContent?.startsWith('How is')")?
+}
+
+priv fn followed_up(mut t: Stage) needs { System } fails { lab.Error } {
+    let note = t.panel("place: use.go").css(".card.note")
+    t.b.click(note.button("Follow up"))?
+    t.b.fill(t.f.css(".draft textarea"), "Is it `used`?")?
+    t.b.click(t.button("Add question"))?
+    t.b.wait(note.text("Not asked yet"))?
+    t.count(note.button("Follow up"), 0, "ways to ask another before the last is answered")?
+    t.key("s")?
+    t.b.click(t.button("Prepare questions"))?
+    lab.has(t.b.text(t.over().css(".text pre"))?, "So does a file nobody touched.", "what is asked has the note")?
+    t.b.click(t.button("=Send"))?
+    t.b.wait(t.over().text("wait for the next command or agent"))?
+    let taken = t.agent(["{\"type\":\"take\"}"])?[1].clone()
+    let _ = t.agent(["{\"type\":\"took\",\"ticket\":${lab.at(taken, "answer.answer.ticket")?}}"])?
+    t.key("s")?
+    t.b.wait(note.text("Waiting for an answer"))?
+    t.b.wait(note.button("Ask again"))?
+    let _ = t.agent(["{\"type\":\"reply\",\"replies\":[{\"question\":${lab.at(taken, "answer.answer.questions.0.id")?},\"body\":\"Yes, by *tests*.\"}]}"])?
+    t.b.wait(note.css(".reply em").has("tests"))?
+    t.b.wait(note.button("Follow up"))?
+    t.shot("follow-up")?
+}
+
+priv fn own_note(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.panel("place: use.go").css(".row").has("return Hello(\"you\")").css(".n").last())?
+    t.key("e")?
+    t.b.fill(t.f.css(".draft textarea"), "Mine, on `Use`.")?
+    t.b.click(t.button("Add note"))?
+    let mine = t.f.css(".card.note").has("Mine, on")
+    t.b.wait(mine.first())?
+    lab.same(t.b.text(mine.first().css(".tag"))?, "Rae Viewer", "who wrote the note")?
+    t.b.click(mine.first().button("Remove"))?
+    t.b.gone(mine)?
+}
+
+priv fn outdated(mut t: Stage) needs { System } fails { lab.Error } {
+    t.put("greet/use.go", "package greet\n\nfunc Use() string { return \"me\" }\n")?
+    t.b.wait(t.button("/^Read again/"))?
+    t.press("/^Read again/")?
+    t.b.wait(t.panel("inquiry: ").button("/changed since/"))?
+}
+
+priv fn removed(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.button("Remove it from this review"))?
+    t.b.gone(t.button("/^Walk How is/"))?
+    t.count(t.panel("inquiry: "), 0, "panels of an inquiry that is gone")?
+}
+
+priv fn fold(side: str) -> str { "{\"path\":\"greet/greet.go\",\"side\":\"$side\",\"lines\":{\"start\":13,\"end\":13},\"why\":\"Only the mark, in `Shout`.\"}" }
+
+priv fn folded(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^greet\\/greet\\.go/")?
+    let _ = t.agent(["{\"type\":\"fold\",\"snapshot_id\":\"${t.snapshot()?}\",\"folds\":[${fold("base")},${fold("head")}]}"])?
+    let row = t.focused().css(".fold")
+    t.b.wait(row.text("1 added and 1 removed, folded"))?
+    lab.same(t.b.text(row.css("code"))?, "Shout", "the name in why")?
+    t.count(t.row("+ \"!!\""), 0, "rows that are folded away")?
+    t.shot("fold")?
+    t.b.click(row.button("Show"))?
+    t.b.wait(t.row("+ \"!!\""))?
+    t.b.wait(t.focused().button("/^Focus$|^The changes, less/"))?
+}
+
+priv fn views(mut t: Stage) needs { System } fails { lab.Error } {
+    let _ = t.agent(["{\"type\":\"show_as\",\"view\":\"file\"}"])?
+    t.b.wait(t.focused().button("=File").pressed(true))?
+    t.b.click(t.focused().button("=Diff"))?
+    t.b.wait(t.focused().button("=Diff").pressed(true))?
+    t.kept("the Diff view") { r => (lab.text(r, "view") ?? "") == "diff" && (lab.text(focused_in(r)?, "view") ?? "") == "diff" }?
+    t.load()?
+    t.b.wait(t.focused().button("=Diff").pressed(true))?
+}
+
+priv fn pointed(mut t: Stage) needs { System } fails { lab.Error } {
+    t.b.click(t.row("func Shout").css(".n").first())?
+    t.key("c")?
+    t.b.wait(t.f.css("textarea"))?
+    t.type("x")?
+    let _ = t.agent(["{\"type\":\"go_to\",\"snapshot_id\":\"${t.snapshot()?}\",\"place\":{\"path\":\"docs/moved.md\",\"side\":\"head\",\"line\":4,\"column\":0}}"])?
+    t.b.wait(t.button("/^Go there/"))?
+    lab.same(t.focus_name()?, "greet.go", "the panel of somebody who is writing")?
+    t.b.click(t.button("Discard"))?
+    t.press("/^Go there/")?
+    t.b.wait(t.f.css(".row.chosen").has("Two"))?
+}
+
+priv fn rules(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^api\\/client\\.gen\\.go, modified, skipped/")?
+    t.b.wait(t.focused().text("it says it is generated"))?
+    t.b.click(t.button("Show it in this review"))?
+    t.b.wait(t.row("func B() {}"))?
+    t.key("Escape")?
+    t.press("/^Rules/")?
+    t.b.wait(t.over().role("heading", "=Rules"))?
+    t.b.wait(t.over().text("There are none yet"))? // and so nothing below moves any more
+    t.shot("rules")?
+    t.b.click(t.over().button("As the rules say"))?
+    t.b.wait(t.over().button("Show here"))?
+    t.b.fill(t.over().label("Files"), "data/*.txt")?
+    t.b.click(t.over().button("Add rule"))?
+    t.b.wait(t.button("/^data\\/large\\.txt, modified, skipped/"))?
+    lab.has(lab.read("${t.world.repo}/.git/info/attributes")?, "data/*.txt", "the rule, in this repository's own file")?
+    t.b.click(t.over().css(".places li").has("data/*.txt").last().button("Remove"))?
+    t.b.wait(t.button("/^data\\/large\\.txt, modified$/"))?
+    t.key("Escape")?
+}
+
+/// The list of bases comes a moment after its sheet, and moves what is below it: a press aimed before then
+/// can land beside the button.
+priv fn bases_are_there(mut t: Stage) needs { System } fails { lab.Error } { t.b.wait(t.over().css(".places li").has("now"))? }
+
+priv fn bases(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^working files against/")?
+    t.b.wait(t.over().role("heading", "Compare with"))?
+    bases_are_there(mut t)?
+    t.shot("bases")?
+    t.b.fill(t.over().label("Another"), "HEAD~1")?
+    t.b.click(t.over().button("Compare with it"))?
+    t.b.wait(t.button("/^working files against HEAD~1/"))?
+    t.b.click(t.over().button("Back to the usual one"))?
+    t.b.wait(t.button("/^working files against main/"))?
+    t.key("Escape")?
+}
+
+priv fn refused(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^working files against/")?
+    bases_are_there(mut t)?
+    t.b.fill(t.over().label("Another"), "no-such-branch")?
+    t.b.focus(t.over().button("Compare with it"))?
+    t.key("Enter")?
+    t.b.wait_attached(t.f.css("#said[role=\"alert\"]").has("no-such-branch"))?
+    lab.same(t.b.eval_str(t.f, "document.activeElement?.textContent ?? ''")?, "Compare with it", "what has the focus")?
+    t.key("Escape")?
+    t.until("document.getElementById('said').textContent === ''")?
+}
+
+priv fn servers(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^Lookups/")?
+    t.b.wait(t.over().role("heading", "Language servers"))?
+    t.b.wait(t.over().button("Read the settings and try again"))?
+    t.shot("servers")?
+    t.key("Escape")?
+}

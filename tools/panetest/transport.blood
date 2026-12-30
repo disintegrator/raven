@@ -1,0 +1,134 @@
+// browser/pi.js by itself, in the frame of `pane` on a real `raven host`: what it carries, what it lets the
+// program around it say, and what it refuses. The page here is only something to call it with.
+namespace panetest
+
+priv fn caller() -> str needs { std.sys.Fs } fails { lab.Error } {
+    let source = lab.read("blood/web/browser/pi.js")?
+    let use = r#"
+const heard = globalThis.heard = { lines: [], looks: [] }
+globalThis.here = here()
+connect({ line: (text) => heard.lines.push(JSON.parse(text)), look: (look) => heard.looks.push(look), closed() {} }).then((link) => { globalThis.link = link })
+</script>"#
+    "<!doctype html><body><script type=\"module\">\n$source\n$use"
+}
+
+priv fn started(w: lab.World, theme: str = "") -> Desk needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let d = pane(w, Look { theme: theme.clone(), html: caller()? })?
+    errdefer Desk.close(move d)
+    let _ = d.until("'link' in globalThis")?
+    d
+}
+
+/// One command of the page's, and what the page hears back.
+priv fn Desk.command(mut d: Desk, id: u64, command: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let _ = d.browser.eval(d.frame, "link.send(${chrome.js("{\"id\":$id,\"command\":$command}")})")?
+    d.until("heard.lines.find((m) => m.id === $id)")?
+}
+
+/// The page's answer to the conversation: `{review}` or `{error}`.
+priv fn Desk.answer(mut d: Desk, given: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let _ = d.browser.eval(d.frame, "(() => { globalThis.answered = undefined; link.answer($given).then((review) => { answered = { review } }, (e) => { answered = { error: e.message } }) })()")?
+    d.until("globalThis.answered")?
+}
+
+fn carries() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = started(w)?
+    defer Desk.close(move d)
+    lab.equal(d.browser.eval(d.frame, "[here, link.settings]")?, r#"[true,{"title":"Raven","downloads":false,"modals":false}]"#, "what it starts with")?
+    let opened = lab.at(d.command(1, r#"{"type":"open"}"#)?, "answer")?
+    let snapshot = lab.text(opened, "change.snapshot_id")?
+    let at = "\"snapshot_id\":${lab.quote(snapshot)}"
+    lab.same(d.shown.clone(), snapshot, "the change the program knows of")?
+    lab.has(lab.text(d.command(2, "{\"type\":\"read_file\",$at,\"path\":\"greet.go\"}")?, "answer.file.head")?, "hello", "the file")?
+    lab.like(d.command(3, "{\"type\":\"read_file\",$at,\"path\":\"none\"}")?, r#"{"type":"failed","code":"not_found"}"#, "a file that isn't there")?
+    let _ = lab.at(d.command(4, "{\"type\":\"save_comment\",$at,\"anchor\":${anchor(opened, "Hi", 6)?},\"body\":\"Why?\"}")?, "answer")?
+
+    let send = "{\"decision\":\"comment\",$at}"
+    d.agrees = false
+    lab.equal(d.answer(send)?, r#"{"error":"Not sent."}"#, "an answer the person thought better of")?
+    lab.same(lab.flag(d.command(5, r#"{"type":"open"}"#)?, "answer.review.comments.0.sent")?, false, "sent, when it was not")?
+    d.agrees = true
+    lab.same(lab.flag(d.answer(send)?, "review.comments.0.sent")?, true, "sent, when it was")?
+    lab.same(d.sent.len(), 1, "messages in the conversation")?
+    lab.has(d.sent[0], "Why?", "the message")?
+    lab.equal(d.answer(send)?, r#"{"error":"There are no comments to send."}"#, "nothing left to send")?
+
+    // What an agent does arrives by itself, and so does the checkout moving on.
+    let _ = d.ask("inquiry", r#"{"title":"Q","summary":"A","stops":[{"path":"greet.go","body":"x"}]}"#)?
+    let _ = d.until("heard.lines.some((m) => m.event?.type === 'review_changed' && m.event.review.inquiries.length === 1)")?
+    w.write("greet.go", "package a\n")?
+    let _ = d.until("heard.lines.some((m) => m.event?.type === 'change_stale')")?
+    // Events have no id, so none passes for an answer.
+    lab.same(d.browser.eval(d.frame, "heard.lines.filter((m) => m.type === 'event' && 'id' in m)")?, "[]", "events with an id")?
+
+    // Another base is another change, which the program around the page knows by its key.
+    let other = lab.text(d.command(6, r#"{"type":"set_base","base":"HEAD"}"#)?, "answer.change.snapshot_id")?
+    lab.same(d.shown.clone(), other, "the change after another base")?
+    lab.same(d.methods(), ["open", "prepare", "rpc raven.command", "rpc raven.events", "rpc review.setBase"], "the methods it asked for")?
+    d.quiet()?
+}
+
+/// An anchor on a line of a declaration in an opened change.
+priv fn anchor(opened: str, name: str, line: u64) -> str fails { lab.Error } {
+    for file in lab.items(opened, "change.files")? {
+        for unit in lab.items(file, "units")? {
+            if lab.text(unit, "name")? == name {
+                return "{\"unit\":${lab.at(unit, "key")?},\"path\":${lab.at(file, "path")?},\"side\":\"head\",\"lines\":{\"start\":$line,\"end\":$line},\"quote\":\"\"}"
+            }
+        }
+    }
+    fail lab.trouble("no declaration $name")
+}
+
+fn trusts() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = started(w)?
+    defer Desk.close(move d)
+    let _ = d.command(1, r#"{"type":"open"}"#)?
+    d.agrees = false
+    lab.like(d.command(2, r#"{"type":"allow_tools","allow":true}"#)?, r#"{"type":"failed","message":"Not allowed."}"#, "tools the person didn't allow")?
+    lab.same(d.questions.len(), 1, "questions to the person")?
+    lab.like(d.questions[0], "{\"method\":\"lsp.trust\",\"input\":{\"allowed\":true,\"changeSetId\":${lab.quote(d.shown)}}}", "the question")?
+    d.agrees = true
+    lab.same(lab.text(d.command(3, r#"{"type":"allow_tools","allow":false}"#)?, "answer.type")?, "servers", "the answer to one that was allowed")?
+    d.quiet()?
+}
+
+priv const THEME: str = r#"{
+  dark: false, surface0: 'rgb(250, 240, 230)', surface1: '#fff', surface2: '#eee', border: '#ccc', foreground: 'oklch(0.3 0.05 60)', foregroundMuted: '#666', accent: '#06c', accentForeground: '#fff', statusSuccess: 'green', statusWarning: 'orange', statusDanger: 'red',
+  fontUi: '"Host Sans", serif', uiFontSize: 16, codeLineHeight: 20, controlRadius: 0, shadow: '0 1px 3px color-mix(in oklch, black 20%, transparent)', later: 'unknown names are passed over',
+}"#
+
+fn looks() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = started(w, THEME)?
+    defer Desk.close(move d)
+    let first = d.browser.eval(d.frame, "link.settings.look")?
+    lab.like(first, r#"{"dark":false,"vars":{"surface0":"rgb(250, 240, 230)","uiFontSize":16,"controlRadius":0,"fontUi":"\"Host Sans\", serif"}}"#, "the look it starts with")?
+    lab.check(!lab.present(first, "vars.later")? && !lab.present(first, "vars.fontMono")?, "names it doesn't know, or wasn't told: $first")?
+
+    for bad in [
+        "surface1: undefined", "foreground: 'var(--x)'", "accent: 'url(https://a.test)'", "border: 'currentcolor'", "border: 'inherit'", "fontUi: 'x; color: red'",
+        "shadow: '0 0 1px url(x)'", "uiFontSize: 400", "uiFontSize: '16px'", "codeLineHeight: NaN", "dark: 'yes'",
+    ] { d.say("{ kind: 'raven.theme', theme: { ...$THEME, $bad } }")? }
+    d.say("{ kind: 'raven.theme', theme: null }")?
+    d.say("{ kind: 'raven.other' }")?
+    d.say("{ kind: 'raven.theme', theme: { ...$THEME, dark: true, surface0: 'rgb(1, 2, 3)' } }")?
+    let _ = d.until("heard.looks.length > 0")?
+    // What is said on a port arrives in order: had one before it been taken, it would be here too.
+    let taken = d.browser.eval(d.frame, "heard.looks")?
+    lab.same(lab.count(taken, "")?, 1, "looks that were taken")?
+    lab.like(taken, r#"[{"dark":true,"vars":{"surface0":"rgb(1, 2, 3)"}}]"#, "the look that was taken")?
+
+    // One that is no font is passed over; the look is said again once a font can be measured.
+    for (family, weight, text) in [("Host Sans", "400", "not a font"), ("Bad\"; x", "400", "x"), ("Host Sans", "900 100", "x")] {
+        d.say("{ kind: 'raven.font', family: ${chrome.js(family)}, weight: ${chrome.js(weight)}, bytes: new TextEncoder().encode(${chrome.js(text)}).buffer }")?
+    }
+    d.linger(300)?
+    lab.same(d.browser.eval_u64(d.frame, "heard.looks.length")?, 1, "looks after what is no font")?
+    for method in d.asked { lab.same(method.clone(), "rpc raven.events", "what a page that opened nothing asked for")? }
+}

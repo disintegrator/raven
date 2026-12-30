@@ -1,0 +1,149 @@
+// The review page as a build has it, in the pane of `pane`, on a real `raven host`. The frame's policy is the
+// plugin's own with blood/agent/regolith-csp.patch applied; without it the page has to say so.
+namespace panetest
+
+priv const HELLO: str = "return \"hello \""
+/// The comments are all marked as sent, and there are some.
+priv const ALL_SENT: str = "(() => { const all = [...document.querySelectorAll('.card.comment')]; return all.length > 0 && all.every((c) => !c.textContent.includes('Not sent')) })()"
+
+/// Whether each comment was sent, as another page sees it.
+priv fn Desk.comments(mut d: Desk) -> Vec<bool> needs { std.sys.Fs, std.sys.Clock } fails { lab.Error } {
+    let opened = d.ask("open", r#"{"scope":"all","page":"looker"}"#)?
+    let all: Vec<bool> = []
+    for c in lab.items(opened, "messages.0.answer.review.comments")? { all.push(lab.flag(c, "sent")?) }
+    all
+}
+
+fn answers() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = pane(w)?
+    defer Desk.close(move d)
+    d.wait(d.row(HELLO), "the code")?
+    d.quiet()?
+    d.write(HELLO, "Why a variable?")?
+
+    d.browser.key(d.page, "s")?
+    d.agrees = false
+    d.press("Send comments")?
+    d.until_told(1, 0)?
+    lab.same(d.comments()?, [false], "sent, after the person said no")?
+    d.agrees = true
+    d.press("Send comments")?
+    let _ = d.until(ALL_SENT)?
+    lab.same(d.comments()?, [true], "sent, after they agreed")?
+    lab.same(d.sent.len(), 1, "messages in the conversation")?
+    lab.has(d.sent[0], "Why a variable?", "the message")?
+    d.shot("pi-sent")?
+
+    // The person sees what is sent in the program's own words, once: the page shows no text of its own first.
+    lab.same(d.questions.len(), 2, "questions to the person")?
+    for q in d.questions.clone() { lab.same(lab.text(q, "decision")?, "commented", "what they were asked to send")? }
+    d.leave()?
+    d.write("name := \"you\"", "Who is you?", "a")?
+    d.browser.key(d.page, "s")?
+    d.press("Send questions")?
+    d.until_told(3, 2)?
+    d.leave()?
+    let _ = d.ask("reply", "{\"replies\":[{\"id\":${lab.quote(question_id(d.sent[1])?)},\"body\":\"Nobody in **particular**.\"}]}")?
+    let card = d.frame.css(".card.question")
+    d.wait(card.css("strong").has("particular").or(card.css("b").has("particular")), "the reply, with its Markdown drawn")?
+    d.shot("pi-reply")?
+    for method in d.methods() {
+        lab.check(method is "open" | "prepare" | "rpc raven.command" | "rpc raven.events" | "rpc review.setBase", "the page asked for $method")?
+    }
+    d.quiet()?
+}
+
+/// The id a question goes by in the text of a message: `q1. `.
+priv fn question_id(text: str) -> str fails { lab.Error } {
+    for i in 0..text.len() {
+        if text.byte(i) != 113 { continue }
+        let end = i + 1
+        while end < text.len() && text.byte(end) >= 48 && text.byte(end) <= 57 { end += 1 }
+        if end > i + 1 && text[end..].starts_with(". ") { return text[i..end].clone() }
+    }
+    fail lab.trouble("no question in: $text")
+}
+
+fn explains() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = pane(w)?
+    defer Desk.close(move d)
+    d.wait(d.row(HELLO), "the code")?
+    let _ = d.ask("inquiry", r#"{"title":"How does Hi greet?","summary":"It adds a **name**.\n\n```mermaid\nflowchart LR\n  Hi --> name\n```","numbered":true,"stops":[{"path":"greet.go","line":5,"endLine":6,"body":"The `name` it adds."}]}"#)?
+    d.wait(d.frame.button("How does Hi greet?").first(), "the line of inquiry")?
+    d.wait(d.frame.text("The name it adds.").first(), "its note")?
+    d.press("How does Hi greet?")?
+    d.wait(d.frame.css("strong").has("name").first(), "its summary, with its Markdown drawn")?
+    d.wait(d.frame.css("svg").first(), "its diagram")?
+    d.shot("pi-inquiry")?
+    d.quiet()?
+}
+
+priv const LOOK: str = r#"{
+  dark: false, surface0: 'rgb(250, 240, 230)', surface1: 'rgb(255, 255, 255)', surface2: 'rgb(238, 238, 238)', border: 'rgb(204, 204, 204)', foreground: 'rgb(34, 34, 34)', foregroundMuted: 'rgb(102, 102, 102)',
+  accent: 'rgb(0, 102, 204)', accentForeground: 'rgb(255, 255, 255)', statusSuccess: 'green', statusWarning: 'orange', statusDanger: 'red',
+  fontUi: '"Host Sans", Georgia, serif', fontMono: 'monospace', uiFontSize: 16, smallFontSize: 14, codeFontSize: 14, codeLineHeight: 22,
+}"#
+priv const PAINTED: str = "(() => { const line = getComputedStyle(document.querySelector('.row .t')); return [getComputedStyle(document.body).backgroundColor, line.fontSize, line.lineHeight] })()"
+
+fn changes() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = pane(w, Look { theme: LOOK })?
+    defer Desk.close(move d)
+    d.wait(d.row(HELLO), "the code")?
+    d.browser.click(d.row(HELLO).css(".t"))?
+    lab.equal(d.browser.eval(d.frame, PAINTED)?, r#"["rgb(250, 240, 230)","14px","22px"]"#, "as the program looks")?
+    d.browser.key(d.page, "c")?
+    let area = d.frame.css("textarea")
+    d.wait(area, "somewhere to write")?
+    d.browser.fill(area, "half a though")?
+    d.say("{ kind: 'raven.theme', theme: { ...$LOOK, dark: true, surface0: 'rgb(10, 20, 30)', codeFontSize: 18, codeLineHeight: 28 } }")?
+    let _ = d.until("getComputedStyle(document.body).backgroundColor === 'rgb(10, 20, 30)'")?
+    lab.equal(d.browser.eval(d.frame, PAINTED)?, r#"["rgb(10, 20, 30)","18px","28px"]"#, "as it looks now")?
+    d.browser.type(d.page, "t")?
+    lab.same(d.browser.value(area)?, "half a thought", "what was being written")?
+    // One that is wrong in one value changes nothing.
+    d.say("{ kind: 'raven.theme', theme: { ...$LOOK, accent: 'url(https://a.test/x)' } }")?
+    d.linger(300)?
+    lab.equal(d.browser.eval(d.frame, PAINTED)?, r#"["rgb(10, 20, 30)","18px","28px"]"#, "after a look that is wrong")?
+    d.quiet()?
+}
+
+fn narrow() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    let d = pane(w, Look { theme: LOOK, width: 370 })?
+    defer Desk.close(move d)
+    d.wait(d.row(HELLO), "the code")?
+    lab.same(d.browser.eval(d.frame, "[...document.querySelectorAll('button')].filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.left < innerWidth && r.right > innerWidth + 1 }).map((b) => b.textContent)")?, "[]", "buttons cut off at the right")?
+    d.shot("pi-narrow")?
+}
+
+fn keeps() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = world()?
+    defer lab.World.close(move w)
+    runs_and_reaches_nothing(w)?
+    let d = pane(w, Look { script: scripts("-")? })?
+    defer Desk.close(move d)
+    d.wait(d.frame.text("WebAssembly").first(), "why it doesn't run")?
+    lab.has(d.browser.text(d.frame.css("#error"))?, "Update its Raven plugin", "what to do about it")?
+}
+
+priv fn runs_and_reaches_nothing(w: lab.World) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let d = pane(w)?
+    defer Desk.close(move d)
+    d.wait(d.row(HELLO), "the code")?
+    // `eval` in a task of its own: what the debugger calls by itself is let through.
+    lab.equal(d.browser.eval(d.frame, r#"(async () => {
+      const tried = async (what) => { try { await what(); return 'done' } catch { return 'refused' } }
+      return {
+        origin: self.origin, parent: await tried(() => parent.document.body), fetch: await tried(() => fetch('http://pi.test/frame')),
+        eval: await tried(() => new Promise((done, failed) => { setTimeout(() => { try { done((0, eval)('1')) } catch (e) { failed(e) } }) })),
+        storage: await tried(() => localStorage.length),
+      }
+    })()"#)?, r#"{"origin":"null","parent":"refused","fetch":"refused","eval":"refused","storage":"refused"}"#, "what the page reaches")?
+}

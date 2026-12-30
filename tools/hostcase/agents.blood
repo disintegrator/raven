@@ -1,0 +1,365 @@
+// The reviewer's process and an agent's, which meet only in the store.
+namespace hostcase
+
+pub fn question() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    let change = lab.at(page.open()?, "change")?
+    let _ = page.comment(change, "a.go", 4, "A draft that is not the agent's to see")?
+    let _ = page.ask(change, "a.go", 4, "Who calls this?")?
+
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let seen = agent.open()?
+    count_at(seen, "review.comments", 0)?
+    count_at(seen, "review.questions", 0)?
+    let _ = agent.no(reply([("q2", "Nobody")]), "not_found")?
+    let staged = page.prepare("ask")?
+    lab.has(lab.text(staged, "text")?, "q2", "the text")?
+    lab.lacks(lab.text(staged, "text")?, "A draft", "the text")?
+
+    // Nothing of the reviewer's is an agent's to do.
+    let place = anchor(change, "a.go", 4, 4)?
+    let refused = [
+        ticketed("ack", staged)?,
+        agent.about("prepare").text("decision", "approve"),
+        marking(agent, unit_of(change, "a.go")?, true)?,
+        agent.about("save_comment").with("anchor", place).text("body", "x"),
+        agent.about("ask").with("on", say("code").with("anchor", place)).text("body", "x"),
+        delete("c1", 1),
+    ]
+    for command in refused { let _ = agent.no(command, "unavailable")? }
+
+    let _ = page.ok(ticketed("ack", staged)?)?
+    let _ = agent.ok(reply([("q2", "Only `main`.")]))?
+    let heard = page.event("review_changed")?
+    text_at(heard, "review.questions.0.reply.body", "Only `main`.")?
+    count_at(heard, "review.comments", 1)?
+    // Tried again, it is still one reply.
+    text_at(agent.ok(reply([("q2", "Only `main`.")]))?, "review.questions.0.reply.body", "Only `main`.")?
+
+    let place = r#"{"path":"a.go","side":"head","line":3,"column":5}"#
+    let _ = agent.ok(agent.about("go_to").raw("place", place))?
+    lab.equal(page.event("go_to")?, say("go_to").raw("place", place).done(), "the event")?
+    lab.same(lab.num(page.open()?, "review.at.line")?, 3, "where the reviewer is")?
+    agent.listen(0)?
+    lab.same(agent.events, [], "what an agent is told unasked")?
+    agent.end()?
+    page.end()?
+}
+
+pub fn privacy() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    let change = lab.at(page.open()?, "change")?
+    let _ = page.comment(change, "a.go", 4, "SECRET comment")?
+    let _ = page.ask(change, "a.go", 4, "Open question")?
+    let sent = page.prepare("ask")?
+    let _ = page.ok(ticketed("ack", sent)?)?
+    let _ = page.ask(change, "a.go", 4, "SECRET question")?
+    let tickets = [lab.text(page.prepare("ask")?, "ticket")?, lab.text(page.prepare("comment")?, "ticket")?, lab.text(sent, "ticket")?]
+
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let at = r#"{"path":"a.go","side":"head","line":3,"column":5}"#
+    let said: Vec<str> = [agent.raw(say("open"))?]
+    agent.snapshot = lab.text(said[0], "answer.change.snapshot_id")?
+    let asked: Vec<Say> = [
+        agent.about("read_file").text("path", "a.go"),
+        agent.about("look_up").raw("from", at).text("name", "A"),
+        agent.about("go_to").raw("place", at),
+        reply([("q2", "Yes")]),
+        agent.about("prepare").text("decision", "comment"),
+        delete("c1", 1),
+    ]
+    for t in tickets { asked.push(say("ack").text("ticket", t)) }
+    asked.push(say("open"))
+    for command in asked { said.push(agent.raw(command)?) }
+    // A draft's id and one that never was are refused in the same words.
+    let draft = agent.raw(reply([("q3", "A draft's id")]))?
+    let none = agent.raw(reply([("q9", "No such id")]))?
+    lab.same(lab.text(draft, "message")?.replace("q3", "q9"), lab.text(none, "message")?, "the refusal of a draft's id")?
+    lab.same(lab.text(draft, "code")?, lab.text(none, "code")?, "the code of a draft's id")?
+    said.push(draft)
+    said.push(none)
+    // The page keeps writing: nothing of it reaches the agent unasked.
+    let _ = page.comment(change, "b.go", 1, "SECRET, later")?
+    agent.listen(1200)?
+    let all = "${list(said)} ${list(agent.events)}"
+    lab.has(all, "Open question", "what the agent is told")?
+    lab.lacks(all, "SECRET", "what the agent is told")?
+    for t in tickets { lab.lacks(all, t, "what the agent is told")? }
+    // None of what was refused happened.
+    let opened = page.open()?
+    lab.equal(each(opened, "review.comments", "body")?, r#"["SECRET comment","SECRET, later"]"#, "the comments")?
+    lab.equal(each(opened, "review.comments", "sent")?, "[false,false]", "what was sent")?
+    agent.end()?
+    page.end()?
+}
+
+pub fn side_by_side() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    let change = lab.at(page.open()?, "change")?
+    for i in 0..20 { let _ = page.ask(change, "a.go", 4, "Why $i?")? }
+    let _ = page.ok(ticketed("ack", page.prepare("ask")?)?)?
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let _ = agent.open()?
+    // The agent stays at the first snapshot and replies; the page moves to a new one each time, meanwhile.
+    let replies: Vec<u64> = []
+    let drafts: Vec<str> = []
+    for i in 0..10 {
+        for n in [2 * i, 2 * i + 1] { if n < 19 { replies.push(agent.send(reply([("q${n + 1}", "reply $n")]))?) } }
+        w.write("a.go", "package a\n${"// more\n".repeat(i)}\nfunc A() {\n\tnew()\n}\n")?
+        change = lab.at(page.open()?, "change")?
+        let _ = page.comment(change, "a.go", 1, "draft $i")?
+        drafts.push(lab.quote("draft $i"))
+    }
+    for id in replies { text_at(agent.hear(id)?, "type", "answer")? }
+    let opened = page.open()?
+    lab.equal(each(opened, "review.comments", "body")?, list(drafts), "the drafts")?
+    for n in 0..19 { text_at(opened, "review.questions.$n.reply.body", "reply $n")? }
+    lab.same(lab.num(opened, "review.questions.0.about.anchor.lines.start")?, 13, "where the first question is now")?
+    // Then the page sends its comments, and the agent sees them, at its old snapshot and at a new one.
+    let _ = page.ok(ticketed("ack", page.prepare("comment")?)?)?
+    count_at(agent.ok(reply([("q20", "after")]))?, "review.comments", 10)?
+    count_at(agent.open()?, "review.comments", 10)?
+    while true {
+        let heard = page.event("review_changed")?
+        if lab.present(heard, "review.questions.19.reply")? && lab.text(heard, "review.questions.19.reply.body")? == "after" { break }
+    }
+    agent.end()?
+    page.end()?
+}
+
+priv fn stop(path: str, at: Option<u64>, body: str) -> str {
+    let s = members().text("path", path).text("body", body)
+    if at is .Some(line) { s = s.with("lines", lines(line, line)) }
+    s.done()
+}
+
+priv fn Host.explain(h: Host, stops: Vec<str>, numbered: bool) -> Say {
+    h.about("put_inquiry").text("title", "How A works").text("summary", "It **does**.").raw("stops", list(stops)).flag("numbered", numbered)
+}
+
+priv fn Host.follow(h: Host, on: Say, body: str) -> Say { h.about("ask").with("on", say("note").with("on", on)).text("body", body) }
+
+pub fn inquiry() needs { Checkout } fails { lab.Error } {
+    let w = committed()?
+    defer lab.World.close(move w)
+    w.write("lib/same.go", "package lib\n\nfunc Same() {}\n")?
+    commit(w, "lib")?
+    w.write("a.go", A_NEW)?
+    w.write("b.go", "package b\n// b, edited\n")?
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    count_at(page.open()?, "change.files", 2)?
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let _ = agent.open()?
+    // A file the change leaves alone is a stop like any other; one that is not there is named.
+    let stops: Vec<str> = [stop("a.go", .Some(4), "It calls `new`."), stop("lib/same.go", .Some(3), "Unchanged."), stop("b.go", .None, "All of it.")]
+    let more = stops.clone()
+    more.push(stop("lib/none.go", .None, "?"))
+    lab.has(agent.no(agent.explain(more, true), "not_found")?, "Stop 4: ", "why it is refused")?
+    let written = agent.review(agent.explain(stops, true))?
+    like_at(written, "inquiries.0", r#"{"title":"How A works","numbered":true,"author":{"by":"agent"},"stops":[{"quote":"\tnew()","outdated":false},{"quote":"func Same() {}"},{"quote":""}]}"#)?
+    equal_at(page.event("review_changed")?, "review.inquiries", lab.at(written, "inquiries")?)?
+    let id = lab.text(written, "inquiries.0.id")?
+    let note = lab.text(written, "inquiries.0.stops.1.id")?
+
+    // Under a note and under the summary, and a note of the reviewer's own.
+    let under_note = members().text("inquiry", id).text("note", note)
+    let asked = page.review(page.follow(under_note, "SECRET until asked"))?
+    like_at(asked, "questions.0.about", r#"{"type":"note","was":{"path":"lib/same.go","text":"Unchanged.","quote":"func Same() {}"}}"#)?
+    let _ = page.no(page.follow(under_note, "Another"), "conflict")?
+    let _ = page.ok(page.follow(members().text("inquiry", id), "And the summary?"))?
+    let _ = page.ok(page.about("add_note").raw("stop", stop("a.go", .Some(1), "SECRET note")))?
+    lab.lacks(agent.open()?, "SECRET", "what the agent is told")?
+    let sent = page.prepare("ask")?
+    for part in ["lib/same.go, line 3", "> func Same() {}", "> It **does**.", "And the summary?"] { lab.has(lab.text(sent, "text")?, part, "the text")? }
+    let _ = page.ok(ticketed("ack", sent)?)?
+    let ids: Vec<str> = []
+    for q in lab.items(page.open()?, "review.questions")? { ids.push(lab.text(q, "id")?) }
+    lab.same(ids.len(), 2, "the questions")?
+
+    // Lost by the agent, so asked again; then all answered at once, or none.
+    let again = page.ok(page.about("prepare").text("decision", "ask").raw("again", list([lab.quote(ids[1])])))?
+    lab.check(lab.text(again, "ticket")? != lab.text(sent, "ticket")?, "asked again, it is another answer")?
+    let _ = page.ok(ticketed("ack", again)?)?
+    let _ = agent.no(reply([(ids[0].clone(), "Yes"), ("q99", "?")]), "not_found")?
+    lab.check(!lab.present(page.open()?, "review.questions.0.reply")?, "of a refused call nothing is written")?
+    let _ = agent.ok(reply([(ids[0].clone(), "Re one"), (ids[1].clone(), "Re two")]))?
+    lab.equal(each(page.open()?, "review.questions", "reply.body")?, r#"["Re one","Re two"]"#, "the replies")?
+    let _ = agent.no(reply([(ids[0].clone(), "Changed my mind")]), "conflict")?
+
+    // Written again without the note, with the code moved on, over a restart.
+    let _ = agent.ok(agent.explain([stops[0].clone()], false))?
+    w.write("a.go", "package a\n\n// More.\nfunc A() {\n\tnew()\n}\n")?
+    page.end()?
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    let later = lab.at(next.open()?, "review")?
+    text_at(later, "inquiries.0.id", id)?
+    like_at(later, "inquiries.0.stops", r#"[{"lines":{"start":5,"end":5},"outdated":false}]"#)?
+    like_at(later, "questions.0", r#"{"outdated":true,"about":{"was":{"text":"Unchanged."}}}"#)?
+    like_at(later, "inquiries.1", r#"{"title":"Notes","author":{"by":"reviewer"},"stops":[{"body":"SECRET note"}]}"#)?
+
+    // In another order, and out.
+    let own = lab.text(later, "inquiries.1.id")?
+    let _ = agent.no(say("order_inquiries").raw("ids", r#"["i99"]"#), "not_found")?
+    let _ = agent.ok(say("order_inquiries").raw("ids", list([lab.quote(own)])))?
+    lab.equal(each(next.event("review_changed")?, "review.inquiries", "id")?, list([lab.quote(own), lab.quote(id)]), "the order")?
+    let _ = next.ok(say("remove_note").text("inquiry", own).text("note", lab.text(later, "inquiries.1.stops.0.id")?))?
+    count_at(next.review(say("remove_inquiries").raw("ids", list([lab.quote(id)])))?, "inquiries", 0)?
+    next.end()?
+    agent.end()?
+}
+
+priv fn Host.fold(h: Host, path: str, start: u64, end: u64) -> Say {
+    h.about("fold").raw("folds", list([members().text("path", path).text("side", "head").with("lines", lines(start, end)).text("why", "an import").done()]))
+}
+
+pub fn folds() needs { Checkout } fails { lab.Error } {
+    let w = committed()?
+    defer lab.World.close(move w)
+    w.write("a.go", "package a\n\nimport \"x\"\n\nfunc A() {\n\tnew()\n}\n")?
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    let change = lab.at(page.open()?, "change")?
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let _ = agent.open()?
+    let _ = agent.no(agent.fold("a.go", 1, 3), "bad_request")?
+    let _ = agent.no(agent.fold("zz.go", 1, 1), "not_found")?
+    let _ = agent.ok(agent.fold("a.go", 3, 3))?
+    let _ = agent.ok(say("show_as").text("view", "focus"))?
+    like_at(page.open()?, "review.focus", r#"{"folds":[{"path":"a.go","lines":{"start":3,"end":3},"why":"an import"}],"author":{"by":"agent"},"view":"focus","asked":1}"#)?
+    count_at(page.comment(change, "a.go", 3, "Why this one?")?, "focus.folds", 0)?
+    // Which the agent is not told: it would know of the draft.
+    count_at(agent.open()?, "review.focus.folds", 1)?
+    page.end()?
+    agent.end()?
+}
+
+pub fn waiting_answer() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let first = Host.start(w, [])?
+    defer Host.close(move first)
+    let change = lab.at(first.open()?, "change")?
+    let _ = first.comment(change, "a.go", 4, "Please rename")?
+    let agreed = first.prepare("comment")?
+    let ticket = lab.text(agreed, "ticket")?
+    let lost = Host.start(w, ["--agent"])?
+    defer Host.close(move lost)
+    let _ = lost.open()?
+    nothing_to_take(mut lost)?
+    lab.equal(first.event("agent_waits")?, r#"{"type":"agent_waits","waits":true}"#, "the event")?
+    // An agent can take only what was sent, whatever ticket it names.
+    let _ = lost.no(ticketed("took", agreed)?, "not_found")?
+    let sent = first.review(ticketed("send", agreed)?)?
+    count_at(sent, "outgoing", 1)?
+    lab.like(lab.at(sent, "outgoing.0")?, members().text("ticket", ticket).text("decision", "comment").text("text", lab.text(agreed, "text")?).flag("stale", false).done(), "what waits")?
+    lab.check(!lab.flag(sent, "comments.0.sent")?, "nothing is sent until an agent has it")?
+    first.end()?
+    let taken = lost.ok(say("take"))?
+    text_at(taken, "answer.ticket", ticket)?
+    text_at(taken, "answer.text", lab.text(agreed, "text")?)?
+    like_at(taken, "answer.comments", r#"[{"body":"Please rename"}]"#)?
+    // Killed before it said that it has it: the next one is given it.
+    lost.kill()?
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    let _ = page.open()?
+    let _ = page.no(delete("c1", 1), "conflict")?
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let _ = agent.open()?
+    text_at(agent.ok(say("take"))?, "answer.ticket", ticket)?
+    let _ = agent.ok(ticketed("took", agreed)?)?
+    let _ = agent.ok(ticketed("took", agreed)?)?
+    nothing_to_take(mut agent)?
+    let after = page.open()?
+    lab.check(lab.flag(after, "review.comments.0.sent")?, "taken, the comment is sent")?
+    count_at(after, "review.outgoing", 0)?
+
+    // Approved, taken back, approved again; then the checkout changes before the agent comes.
+    let yes = page.prepare("approve")?
+    let _ = page.ok(ticketed("send", yes)?)?
+    let _ = page.ok(ticketed("withdraw", yes)?)?
+    nothing_to_take(mut agent)?
+    let _ = page.ok(ticketed("send", yes)?)?
+    w.write("a.go", "$A_NEW// not reviewed\n")?
+    nothing_to_take(mut agent)?
+    let _ = agent.no(ticketed("took", yes)?, "conflict")?
+    while true {
+        let heard = page.event("review_changed")?
+        if lab.count(heard, "review.outgoing")? > 0 && lab.flag(heard, "review.outgoing.0.stale")? { break }
+    }
+    let _ = page.no(ticketed("send", yes)?, "stale_snapshot")?
+    let _ = page.open()?
+    let now = page.prepare("approve")?
+    lab.check(lab.text(now, "ticket")? != lab.text(yes, "ticket")?, "the new approval is another")?
+    lab.equal(each(page.review(ticketed("send", now)?)?, "outgoing", "ticket")?, list([lab.at(now, "ticket")?]), "what waits")?
+    let approved = agent.ok(say("take"))?
+    text_at(approved, "answer.ticket", lab.text(now, "ticket")?)?
+    text_at(approved, "answer.decision", "approve")?
+    let _ = agent.ok(ticketed("took", now)?)?
+    page.end()?
+    agent.end()?
+}
+
+priv fn nothing_to_take(mut agent: Host) needs { Checkout } fails { lab.Error } {
+    let taken = agent.ok(say("take"))?
+    lab.check(!lab.present(taken, "answer")?, "there is nothing to take, not $taken")?
+}
+
+pub fn guards() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let _ = page.open()?
+    let _ = agent.open()?
+    let agents = [
+        say("take"),
+        say("took").text("ticket", "t"),
+        reply([]),
+        say("show_as").text("view", "diff"),
+        page.about("put_inquiry").text("title", "x").text("summary", "x").raw("stops", "[]"),
+        page.about("fold").raw("folds", "[]"),
+    ]
+    for command in agents { let _ = page.no(command, "unavailable")? }
+    let one = stop("a.go", .None, "x")
+    let reviewers = [
+        say("send").text("ticket", "t"),
+        say("withdraw").text("ticket", "t"),
+        say("ack").text("ticket", "t"),
+        agent.about("prepare").text("decision", "ask"),
+        agent.about("add_note").raw("stop", one),
+        say("remove_note").text("inquiry", "i").text("note", "n"),
+        say("set_base").text("base", "HEAD"),
+        agent.about("show_file").text("path", "a.go").flag("show", false),
+        agent.about("add_rule").text("scope", "mine").text("pattern", "*").flag("show", false),
+        agent.about("remove_rule").text("scope", "mine").num("line", 1).text("pattern", "*"),
+        say("allow_tools").flag("allow", true),
+        say("retry_servers"),
+        agent.about("since_viewed").text("unit", "a.go#A"),
+        say("pull_request"),
+        say("save_page").text("page", "{}"),
+        agent.about("share"),
+    ]
+    for command in reviewers { let _ = agent.no(command, "unavailable")? }
+    page.end()?
+    agent.end()?
+}

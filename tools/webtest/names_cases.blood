@@ -1,0 +1,62 @@
+/// Lookups by a language server. The server is a small one of our own (`navtest serve`), a real process that speaks
+/// the protocol as others do.
+namespace webtest
+
+pub fn names_cases(mut s: lab.Suite) needs { System } {
+    match move (try Stage.open(Setting { width: 1400, names: true })) {
+        .Err(e) => s.case("names: opens", .Err(e)),
+        .Ok(stage) => {
+            let t = move stage
+            defer Stage.close(move t)
+            s.case("a server’s answer takes the place of the text search", try exact(mut t))
+            s.case("a definition outside the repository is shown, and nothing leads out of it", try outside(mut t))
+            s.case("the repository’s own tools run only once the reviewer allows it", try own_tools(mut t))
+            s.case("names: nothing went wrong unseen", try t.quiet())
+        },
+    }
+}
+
+priv fn exact(mut t: Stage) needs { System } fails { lab.Error } {
+    t.press("/^greet\\/greet\\.go/")?
+    t.b.click(t.row("return Hello(name) + \"!!\"").css(".t a").has("Hello"))?
+    let name = t.panel("name: Hello")
+    t.b.wait(name.text("From fixture 1.0."))?
+    lab.same(t.b.text(name.css(".snippet"))?, "func Hello(n int)", "the declaration")?
+    // Words, not markup, whatever they look like.
+    lab.has(t.b.text(name)?, "Hello does <b>that</b>.", "what the server says of it")?
+    t.b.wait(name.role("heading", "/^Defined here/"))?
+    t.b.wait(name.button("/^greet\\/use\\.go:5/"))? // without being asked for unchanged files
+    t.count(name.text("Look in unchanged files too"), 0, "offers to look further")?
+    t.shot("exact")?
+}
+
+priv fn outside(mut t: Stage) needs { System } fails { lab.Error } {
+    t.key("h")?
+    // As on that system: there, the other one opens a menu.
+    let mods = if std.os.target() is .MacOs { "Meta" } else { "Control" }
+    t.b.click_with(t.row("var x = Outside()").css(".t a, .t span").has("Outside"), chrome.Click { mods })?
+    let name = t.panel("name: Outside")
+    t.b.wait(name.text("Defined outside this repository, in left"))?
+    t.b.wait(name.css(".row").has("export function Outside(a)"))?
+    lab.same(t.b.attr(name.role("link", "Its documentation"), "href")? ?? "", "https://www.npmjs.com/package/left", "where its documentation is")?
+    t.shot("outside")?
+}
+
+priv fn own_tools(mut t: Stage) needs { System } fails { lab.Error } {
+    let ran = "${t.world.dir}/ran"
+    t.press("/^a\\.ts/")?
+    t.b.click(t.row("One").css(".t a").has("One"))?
+    let name = t.panel("name: One")
+    t.b.wait(name.text("It runs code from this checkout"))?
+    lab.check(!lab.exists(ran), "nothing of the checkout ran before it was allowed")?
+    t.shot("own-tools")?
+    t.b.click(name.button("Allow this repository’s tools"))?
+    t.b.wait(name.text("From fixture 1.0."))?
+    lab.check(lab.exists(ran), "it ran once it was allowed")?
+    t.press("/^Lookups/")?
+    t.b.wait(t.over().text("You allowed the tools"))?
+    t.b.click(t.over().button("Don’t allow them any more"))?
+    t.b.wait(t.over().button("=Allow them"))?
+    t.key("Escape")?
+    t.b.wait(t.focused())?
+}

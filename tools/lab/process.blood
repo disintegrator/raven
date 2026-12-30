@@ -1,0 +1,291 @@
+/// Processes that cannot outlive their test. Each leads a group of its own, gets exactly the environment it
+/// is given, and is read while it is waited for, so that a full pipe never holds it up.
+namespace lab
+
+/// What to run. `within_ms` and `limit` (of what it may say, in bytes) are for `lab.run`.
+pub struct Cmd { argv: Vec<str>, cwd: str, env: Vec<str>, stdin: str = "", within_ms: u64 = 20_000, limit: u64 = 268_435_456 }
+
+/// How it ended. `code` is minus the signal for one that a signal killed.
+pub struct Ran { code: i64, out: str, err: str }
+
+/// Sets or replaces a variable in a list of `NAME=value`.
+pub fn env_set(mut env: Vec<str>, name: str, value: str) {
+    env_unset(mut env, name)
+    env.push("$name=$value")
+}
+
+pub fn env_unset(mut env: Vec<str>, name: str) {
+    let kept: Vec<str> = []
+    for e in env { if !e.starts_with("$name=") { kept.push(e.clone()) } }
+    env = kept
+}
+
+pub fn env_get(env: Vec<str>, name: str) -> Option<str> {
+    for e in env { if e.starts_with("$name=") { return .Some(e[name.len() + 1..e.len()].clone()) } }
+    .None
+}
+
+/// Runs to the end, and answers however it ended. Past its time or its limit it is killed, with its group.
+pub fn run(cmd: Cmd) -> Ran needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let p = Proc.start(cmd)?
+    defer Proc.close(move p)
+    let end = now_ms() + cmd.within_ms
+    p.end()
+    loop {
+        p.pump(100)?
+        if p.out.len() + p.errs.len() > cmd.limit { fail Error { message: "${p.name}: said more than ${cmd.limit} bytes" } }
+        if p.out_done && p.errs_done { break }
+        // Something it started may still have its pipes: what it said itself is here.
+        if p.exited()? is .Some(_) { p.settle()?; break }
+        if now_ms() >= end { fail Error { message: "${p.name}: still running after ${cmd.within_ms} ms\n${tail(p.err())}" } }
+    }
+    let now = now_ms()
+    let code = p.wait(if now < end { end - now } else { 1 })?
+    Ran { code, out: p.out(), err: p.err() }
+}
+
+/// What it said on standard output. Fails, with what it said on the other, unless it left with 0.
+pub fn ok(cmd: Cmd) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let r = run(cmd)?
+    if r.code != 0 { fail Error { message: "${std.text.join(cmd.argv, " ")}: left with ${r.code}\n${tail(r.err)}\n${tail(r.out)}" } }
+    r.out
+}
+
+/// A process that goes on. Always `defer lab.Proc.close(move p)`.
+pub linear struct Proc {
+    priv child: std.sys.IoChild
+    priv name: str
+    priv pid: u32
+    priv out: std.bytes.Bytes
+    priv errs: std.bytes.Bytes
+    priv out_done: bool
+    priv errs_done: bool
+    priv open: bool
+    // Where the next line starts, and how far a line feed was looked for.
+    priv line_at: u64
+    priv seen: u64
+    priv code: Option<i64>
+}
+
+priv fn code_of(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 0 - number.to_i64(),
+        .Unknown => -1000,
+    }
+}
+
+/// Starts it. What `cmd.stdin` has is written first; standard input stays open.
+pub fn Proc.start(cmd: Cmd) -> Proc needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    if cmd.argv.is_empty() { fail trouble("no program to start") }
+    let c = std.sys.command(cmd.argv[0])
+    for i in 1..cmd.argv.len() { std.sys.arg(mut c, cmd.argv[i]) }
+    std.sys.in_dir(mut c, cmd.cwd)
+    c.env = .Some(cmd.env.clone())
+    let name = std.text.join(cmd.argv.slice(0, std.num.min(cmd.argv.len(), 3)), " ")
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch {
+        e => fail refused("start ${cmd.argv[0]} in ${cmd.cwd}", e),
+    }
+    let pid = child.pid()
+    let p = Proc {
+        child: move child, name, pid, out: std.bytes.Bytes.new(), errs: std.bytes.Bytes.new(),
+        out_done: false, errs_done: false, open: true, line_at: 0, seen: 0, code: .None,
+    }
+    errdefer Proc.close(move p)
+    p.send(cmd.stdin)?
+    p
+}
+
+/// Kills it and all of its group, if any of it is left, and reaps it.
+pub fn Proc.close(move p: Proc) needs { std.sys.Process } {
+    let Proc { child, .. } = move p
+    std.sys.IoChild.abort(move child)
+}
+
+pub fn Proc.pid(p: Proc) -> u32 { p.pid }
+
+/// All it said on standard output so far.
+pub fn Proc.out(p: Proc) -> str { std.text.from_utf8_lossy(p.out) }
+
+/// All it said on standard error so far.
+pub fn Proc.err(p: Proc) -> str { std.text.from_utf8_lossy(p.errs) }
+
+/// Writes, 20 seconds at most, and reads meanwhile.
+pub fn Proc.send(mut p: Proc, text: str) needs { std.sys.Clock } fails { Error } { p.send_bytes(text)? }
+
+/// Writes a line.
+pub fn Proc.line_out(mut p: Proc, text: str) needs { std.sys.Clock } fails { Error } { p.send_bytes("$text\n")? }
+
+pub fn Proc.send_bytes(mut p: Proc, bytes: [u8]) needs { std.sys.Clock } fails { Error } {
+    let end = now_ms() + 20_000
+    let from: u64 = 0
+    while from < bytes.len() {
+        match (try p.child.write_some(bytes[from..bytes.len()])) {
+            .Ok(n) => { from += n },
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail Error { message: "write to ${p.name}: ${e.kind.message()}\n${tail(p.err())}" } }
+                if now_ms() >= end { fail Error { message: "${p.name} took ${from} of ${bytes.len()} bytes in 20 s" } }
+                p.pump(5)?
+            },
+        }
+    }
+}
+
+/// Closes its standard input.
+pub fn Proc.end(mut p: Proc) needs { std.sys.Process } {
+    if p.open { p.child.close_stdin() }
+    p.open = false
+}
+
+priv fn took(name: str, r: Result<u64, std.sys.IoError>, mut done: bool) -> u64 fails { Error } {
+    match r {
+        .Ok(n) => {
+            if n == 0 { done = true }
+            n
+        },
+        .Err(e) => {
+            if !(e.kind is .TimedOut | .WouldBlock) { fail refused("read $name", e) }
+            0
+        },
+    }
+}
+
+/// Takes in what it says, waiting up to `ms` for the first of it.
+pub fn Proc.pump(mut p: Proc, ms: u64) needs { std.sys.Clock } fails { Error } {
+    let end = now_ms() + ms
+    loop {
+        let n: u64 = 0
+        // Turns on both: neither says when the other has something.
+        let left = end - std.num.min(end, now_ms())
+        let slice = std.num.min(left, 10) * 1_000_000
+        if !p.errs_done { n += took(p.name, try p.child.read_stderr_within(mut p.errs, if p.out_done { slice } else { 0 }), mut p.errs_done)? }
+        if !p.out_done { n += took(p.name, try p.child.read_stdout_within(mut p.out, slice), mut p.out_done)? }
+        if p.out_done && p.errs_done { if n == 0 { sleep_ms(std.num.min(left, 10)) } ; return }
+        if n > 0 || left == 0 { return }
+    }
+}
+
+/// Takes in what is in its pipes and no more.
+priv fn Proc.settle(mut p: Proc) needs { std.sys.Clock } fails { Error } {
+    loop {
+        let before = p.out.len() + p.errs.len()
+        p.pump(0)?
+        if p.out.len() + p.errs.len() == before { return }
+    }
+}
+
+/// The next line if there is one within `ms`, without its end. 0 only looks. Fails when no more can come.
+pub fn Proc.line(mut p: Proc, ms: u64) -> Option<str> needs { std.sys.Clock } fails { Error } {
+    let end = now_ms() + ms
+    loop {
+        while p.seen < p.out.len() {
+            if p.out.byte(p.seen) == '\n' {
+                let line = std.text.from_utf8_slice(p.out.view_of()[p.line_at..p.seen]) catch { _ => fail Error { message: "${p.name}: a line that is not UTF-8" } }
+                p.seen += 1
+                p.line_at = p.seen
+                return .Some(line)
+            }
+            p.seen += 1
+        }
+        if p.out_done { fail Error { message: "${p.name}: ended with no further line\n${tail(p.err())}" } }
+        let before = p.out.len()
+        let now = now_ms()
+        p.pump(if now < end { end - now } else { 0 })?
+        if p.out.len() == before && !p.out_done && now >= end { return .None }
+    }
+}
+
+/// The next line. Fails when it isn't there within `ms`.
+pub fn Proc.next(mut p: Proc, ms: u64) -> str needs { std.sys.Clock } fails { Error } {
+    match p.line(ms)? {
+        .Some(line) => line,
+        .None => fail Error { message: "${p.name}: no line within $ms ms\n${tail(p.err())}" },
+    }
+}
+
+/// Waits until it said `part`, on either stream.
+pub fn Proc.says(mut p: Proc, part: str, ms: u64) needs { std.sys.Clock } fails { Error } {
+    let end = now_ms() + ms
+    loop {
+        if p.out().contains(part) || p.err().contains(part) { return }
+        if p.out_done && p.errs_done { fail Error { message: "${p.name}: ended and never said $part\n${tail(p.err())}\n${tail(p.out())}" } }
+        if now_ms() >= end { fail Error { message: "${p.name}: did not say $part within $ms ms\n${tail(p.err())}\n${tail(p.out())}" } }
+        p.pump(50)?
+    }
+}
+
+/// Its exit code if it left, now.
+pub fn Proc.exited(mut p: Proc) -> Option<i64> fails { Error } {
+    if p.code.is_none() {
+        let e = p.child.try_wait() catch { e => fail refused("wait for ${p.name}", e) }
+        if e is .Some(e) { p.code = .Some(code_of(e)) }
+    }
+    p.code
+}
+
+/// Waits for it to leave. Fails after `ms`; it runs on then, until `close`.
+pub fn Proc.wait(mut p: Proc, ms: u64) -> i64 needs { std.sys.Clock } fails { Error } {
+    let end = now_ms() + ms
+    loop {
+        if p.exited()? is .Some(code) {
+            p.settle()?
+            return code
+        }
+        if now_ms() >= end { fail Error { message: "${p.name}: still running after $ms ms\n${tail(p.err())}" } }
+        p.pump(5)?
+    }
+}
+
+/// Kills it at once, but not what it started. `wait` then answers -9.
+pub fn Proc.kill(p: Proc) needs { std.sys.Process } { if p.code.is_none() { signal(p.pid, 9) } }
+
+/// Sends a signal: 15 asks to end, 9 ends, 2 is Ctrl-C. A process that isn't there is no failure.
+pub fn signal(pid: u32, number: i32) needs { std.sys.Process } {
+    let _there = (try std.sys.Process.kill(pid.to_u64(), number)).is_ok()
+}
+
+priv fn ps(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let argv: Vec<str> = ["ps"]
+    for a in args { argv.push(a.clone()) }
+    run(Cmd { argv, cwd: "/", env: ["PATH=/usr/bin:/bin", "LC_ALL=C"] })?.out
+}
+
+/// Whether it runs. One that ended and wasn't waited for does not.
+pub fn alive(pid: u32) -> bool needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let stat = ps(["-o", "stat=", "-p", "$pid"])?.trim().clone()
+    !stat.is_empty() && !stat.starts_with("Z")
+}
+
+/// What everybody on the machine can read of how it was started.
+pub fn command_line(pid: u32) -> str needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    ps(["-ww", "-o", "args=", "-p", "$pid"])?.trim().clone()
+}
+
+/// A process that runs, from `ps`.
+pub struct Running { pid: u32, parent: u32, args: str }
+
+/// All that run on this machine.
+pub fn running() -> Vec<Running> needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let out: Vec<Running> = []
+    for line in ps(["-axww", "-o", "pid=,ppid=,stat=,args="])?.lines() {
+        let words: Vec<str> = []
+        let rest = line.trim().clone()
+        while words.len() < 3 {
+            let to = rest.find(" ") catch { NotFound => break }
+            words.push(rest[0..to].clone())
+            rest = rest[to..rest.len()].trim().clone()
+        }
+        if words.len() < 3 || words[2].starts_with("Z") { continue }
+        let pid = std.num.parse_u64(words[0]) catch { std.Malformed { .. } | std.Overflow => continue }
+        let parent = std.num.parse_u64(words[1]) catch { std.Malformed { .. } | std.Overflow => continue }
+        out.push(Running { pid: pid.to_u32(), parent: parent.to_u32(), args: rest })
+    }
+    out
+}
+
+/// Those that `pid` started and that run.
+pub fn children(pid: u32) -> Vec<u32> needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let out: Vec<u32> = []
+    for r in running()? { if r.parent == pid { out.push(r.pid) } }
+    out
+}

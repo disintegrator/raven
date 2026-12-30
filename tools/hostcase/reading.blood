@@ -1,0 +1,211 @@
+// Opening a change, and what only looks.
+namespace hostcase
+
+priv fn read(path: str, snapshot: str) -> Say { say("read_file").text("snapshot_id", snapshot).text("path", path) }
+
+pub fn opens() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let _ = h.no(read("a.go", "x"), "stale_snapshot")?
+    let _ = h.no(say("ack").text("ticket", "x"), "stale_snapshot")?
+    let opened = h.open()?
+    let change = lab.at(opened, "change")?
+    lab.same(paths_of(change)?, ["a.go", "b.go"], "the files")?
+    let empty = r#"{"revision":0,"marks":[],"comments":[],"questions":[],"inquiries":[],"focus":{"folds":[],"view":"focus","asked":0},"outgoing":[]}"#
+    equal_at(opened, "review", lab.set(empty, "review_id", lab.at(change, "review_id")?)?)?
+    lab.has(lab.text(h.ok(read("a.go", h.snapshot))?, "file.head")?, "new()", "the file")?
+    let _ = h.no(read("../../etc/passwd", h.snapshot), "not_found")?
+    let _ = h.no(read("a.go", "older"), "stale_snapshot")?
+    let _ = h.no(say("open").text("base", "no-such-branch"), "not_found")?
+    // The refused open left the other one open.
+    let _ = h.ok(read("b.go", h.snapshot))?
+    h.end()?
+}
+
+pub fn no_requests() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    h.proc.line_out("not json")?
+    text_at(h.hear(0)?, "code", "bad_request")?
+    h.proc.line_out("[".repeat(500_000))?
+    text_at(h.hear(0)?, "code", "bad_request")?
+    h.proc.line_out("{\"id\":1,\"command\":{\"type\":\"open\"}}${" ".repeat(1_500_000)}")?
+    text_at(h.hear(0)?, "code", "bad_request")?
+    h.proc.send("\n\r\n{\"id\":7,\"command\":{\"type\":\"launch\"}}\n")?
+    text_at(h.hear(7)?, "code", "bad_request")?
+    h.proc.send_bytes([0x22, 0xff, 0x22, 0x0a])?
+    text_at(h.hear(0)?, "code", "bad_request")?
+    let _ = h.open()?
+    h.end()?
+    // Without a newline at the end, and from a file.
+    let input = std.path.join(w.dir, "input")
+    lab.write(input, "{\"id\":1,\"command\":{\"type\":\"open\"}}\n{\"id\":2,\"command\":{\"type\":\"ack\",\"ticket\":\"x\"}}")?
+    let r = lab.run(from_file(w, ["host", "--repo", w.repo.clone(), "--state", shelf(w)], input))?
+    let ids: Vec<i64> = []
+    for line in r.out.trim().split("\n") { if lab.text(line, "type")? != "event" { ids.push(lab.num(line, "id")?) } }
+    lab.same(ids, [1, 2], "the answers")?
+    lab.same(r.code, 0, "how it ended")?
+}
+
+/// Raven with a file for its standard input, which a pipe is not.
+pub fn from_file(w: lab.World, args: Vec<str>, input: str) -> lab.Cmd {
+    let cmd = w.cmd(args)
+    let argv: Vec<str> = ["/bin/sh", "-c", "input=$$1; shift; exec \"$$@\" < \"$$input\"", "sh", input.clone()]
+    for a in cmd.argv { argv.push(a.clone()) }
+    cmd.argv = argv
+    cmd
+}
+
+pub fn at_once() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let all = ""
+    for id in 1..=4 { all.push("{\"id\":$id,\"command\":{\"type\":\"open\"}}\n") }
+    h.proc.send(all)?
+    let heard: Vec<i64> = []
+    while heard.len() < 4 {
+        let line = h.proc.next(25_000)?
+        if lab.text(line, "type")? == "event" { continue }
+        text_at(line, "type", "answer")?
+        heard.push(lab.num(line, "id")?)
+    }
+    lab.same(heard, [1, 2, 3, 4], "the order of the answers")?
+    h.end()?
+}
+
+priv fn place(path: str, line: u64, column: u64) -> Say { members().text("path", path).text("side", "head").num("line", line).num("column", column) }
+
+pub fn places() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let _ = h.open()?
+    let there = h.review(h.about("go_to").with("place", place("a.go", 4, 1)))?
+    like_at(there, "at", r#"{"line":4,"column":1}"#)?
+    let wrong: Vec<(Say, str)> = [
+        (place("a.go", 0, 0), "bad_request"),
+        (place("a.go", 99, 0), "not_found"),
+        (place("a.go", 4, 99), "bad_request"),
+        (place("../repo/a.go", 1, 0), "bad_request"),
+        (place("/etc/passwd", 1, 0), "bad_request"),
+        (place("nowhere.go", 1, 0), "not_found"),
+    ]
+    for (to, code) in wrong { let _ = h.no(h.about("go_to").with("place", to), code)? }
+    let found = h.ok(h.about("look_up").with("from", place("a.go", 3, 5)).text("name", "A"))?
+    lab.check(!lab.flag(found, "precise")?, "a text lookup does not call itself precise")?
+    equal_at(found, "places.0", r#"{"place":{"path":"a.go","side":"head","line":3,"column":5},"definition":true,"text":"func A() {"}"#)?
+    h.end()?
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    like_at(next.open()?, "review.at", r#"{"path":"a.go","line":4}"#)?
+    next.end()?
+}
+
+pub fn markdown() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let page = Host.start(w, [])?
+    defer Host.close(move page)
+    let _ = page.open()?
+    let read = page.ok(say("render").text("text", "# Hi\n\n<img src=x onerror=alert(1)> **b** [l](javascript:alert(1))\n\n```mermaid\nflowchart LR\n  a --> b\n```\n"))?
+    let source = ""
+    for piece in lab.items(read, "markdown.pieces")? {
+        let kind = lab.text(piece, "is")?
+        if kind == "link" { lab.lacks(piece, "javascript:", "a link")? }
+        if kind == "diagram" { source = lab.text(piece, "source")? }
+    }
+    lab.check(!source.is_empty(), "the diagram is found")?
+    text_at(page.ok(say("draw").text("source", source))?, "diagram.kind", "flowchart")?
+    let _ = page.no(say("draw").text("source", "flowchart LR\n  a -->"), "bad_request")?
+
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let _ = agent.open()?
+    let stop = members().text("path", "a.go").text("body", "x").done()
+    let summary = "Fine.\n\n```mermaid\nflowchart LR\n  a -->\n```\n"
+    let why = agent.no(agent.about("put_inquiry").text("title", "T").text("summary", summary).raw("stops", list([stop])), "bad_request")?
+    lab.has(why, "In the summary: ", "why it is refused")?
+    count_at(page.open()?, "review.inquiries", 0)?
+    page.end()?
+    agent.end()?
+}
+
+pub fn history() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let _ = h.open()?
+    let blame = lab.at(h.ok(h.about("blame").text("path", "a.go"))?, "blame")?
+    let runs = lab.items(blame, "runs")?
+    lab.check(!runs.is_empty(), "blame has runs")?
+    lab.same(lab.num(runs[0], "start")?, 1, "where blame starts")?
+    lab.same(lab.num(runs[runs.len() - 1], "end")?, 5, "where blame ends")?
+    count_at(blame, "commits", 1)?
+    let sha = lab.text(blame, "commits.${lab.num(runs[0], "commit")?}.sha")?
+    let past = h.ok(h.about("history").text("path", "a.go").with("lines", lines(3, 5)))?
+    lab.equal(each(past, "history.entries", "commit.subject")?, r#"["one"]"#, "the declaration's commits")?
+    let commit = h.ok(say("commit").text("sha", sha))?
+    lab.equal(each(commit, "commit.files", "path")?, r#"["a.go","b.go"]"#, "the commit's files")?
+    text_at(h.ok(say("commit_file").text("sha", sha).text("path", "b.go"))?, "file.head", "package b\n")?
+    let _ = h.no(say("commit").text("sha", "--output=x"), "bad_request")?
+    let _ = h.no(say("commit_file").text("sha", sha).text("path", "../b.go"), "bad_request")?
+    let _ = h.no(h.about("blame").text("path", "zz.go"), "not_found")?
+
+    let added = h.ok(h.about("add_rule").text("scope", "mine").text("pattern", "b.go").flag("show", false))?
+    let mine = ""
+    for r in lab.items(added, "rules")? { if mine.is_empty() && lab.text(r, "scope")? == "mine" { mine = r.clone() } }
+    lab.check(!mine.is_empty(), "the rule is listed")?
+    lab.like(mine, r#"{"pattern":"b.go","value":"skip"}"#, "the rule")?
+    let ruled = file_of(lab.at(h.open()?, "change")?, "b.go")?
+    lab.like(ruled, r#"{"skipped":"rule","decided":{"by":"rule"}}"#, "the file it skips")?
+    let line = lab.at(mine, "line")?
+    let other = h.raw(h.about("remove_rule").text("scope", "mine").raw("line", line).text("pattern", "other"))?
+    text_at(other, "type", "failed")?
+    let _ = h.ok(h.about("remove_rule").text("scope", "mine").raw("line", line).text("pattern", "b.go"))?
+    let shown = file_of(lab.at(h.open()?, "change")?, "b.go")?
+    lab.check(!lab.present(shown, "skipped")?, "without the rule the file is shown")?
+    h.end()?
+}
+
+pub fn other_base() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    commit(w, "two")?
+    w.write("gen.go", "// Code generated by x. DO NOT EDIT.\npackage g\n")?
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let opened = h.open()?
+    count_at(opened, "change.files", 1)?
+    like_at(opened, "change.files.0", r#"{"path":"gen.go","skipped":"rule"}"#)?
+    let shown = h.open_with(h.about("show_file").text("path", "gen.go").flag("show", true))?
+    lab.check(!lab.present(shown, "change.files.0.skipped")?, "the file is shown")?
+    let change = lab.at(h.open_with(say("set_base").text("base", "HEAD~1"))?, "change")?
+    lab.same(paths_of(change)?, ["a.go", "b.go", "gen.go"], "the files against the other base")?
+    let _ = h.no(say("set_base").text("base", "nowhere"), "not_found")?
+    h.end()?
+
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    let again = lab.at(next.open()?, "change")?
+    text_at(again, "review_id", lab.text(change, "review_id")?)?
+    text_at(again, "snapshot_id", lab.text(change, "snapshot_id")?)?
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    text_at(agent.open()?, "change.snapshot_id", lab.text(change, "snapshot_id")?)?
+    // Whoever starts it with a base of their own is heard first again.
+    let other = Host.start(w, ["--base", "HEAD"])?
+    defer Host.close(move other)
+    lab.same(paths_of(lab.at(other.open()?, "change")?)?, ["gen.go"], "the files against HEAD")?
+    other.end()?
+    lab.same(paths_of(lab.at(next.open_with(say("set_base"))?, "change")?)?, ["gen.go"], "the files with the choice taken back")?
+    next.end()?
+    agent.end()?
+}

@@ -1,0 +1,118 @@
+/// The pane an agent's work and a person's answers meet in, driven in a real Chrome.
+namespace panetest
+
+/// How long an answer may take: a person's wait, and an agent's with a wait of its own inside it.
+priv const ANSWER_MS: u64 = 20_000
+priv const REVISION: str = "2026-07-28"
+
+/// A Raven that answers lines with lines, each by its id: `raven host` or `raven mcp`.
+pub linear struct Talk {
+    priv proc: lab.Proc
+    priv last: u64
+    /// What came for nobody yet, by id.
+    priv heard: Map<str, str>
+}
+
+pub fn Talk.start(w: lab.World, args: Vec<str>) -> Talk needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    Talk { proc: w.start(args)?, last: 0, heard: Map.new() }
+}
+
+pub fn Talk.close(move t: Talk) needs { std.sys.Process } {
+    let Talk { proc, .. } = move t
+    lab.Proc.close(move proc)
+}
+
+/// Sends one request with these `members` besides its method and id, and answers that id.
+priv fn Talk.request(mut t: Talk, method: str, members: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    t.last += 1
+    let id = "${t.last}"
+    t.proc.line_out("{\"id\":$id,\"method\":${lab.quote(method)},$members}")?
+    id
+}
+
+/// One request of the program around the page.
+pub fn Talk.send(mut t: Talk, method: str, input: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    t.request(method, "\"input\":$input")?
+}
+
+/// One request of an agent's host, which says on each who it is and takes no tasks.
+pub fn Talk.send_mcp(mut t: Talk, method: str, params: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let about = lab.object([
+        ("io.modelcontextprotocol/protocolVersion", lab.quote(REVISION)),
+        ("io.modelcontextprotocol/clientInfo", r#"{"name":"raven-test-host","version":"1.0.0"}"#),
+        ("io.modelcontextprotocol/clientCapabilities", "{}"),
+    ])
+    let whole = lab.set(params, "_meta", about)?
+    t.request(method, "\"jsonrpc\":\"2.0\",\"params\":$whole")?
+}
+
+/// Takes in what it said, and answers whether there was anything. Whatever isn't a line of JSON fails here.
+pub fn Talk.listen(mut t: Talk) -> bool needs { std.sys.Clock } fails { lab.Error } {
+    let any = false
+    while t.proc.line(0)? is .Some(line) {
+        any = true
+        let id = lab.at(line, "id")?
+        t.heard.insert(move id, move line)
+    }
+    any
+}
+
+/// The reply to `id`, once.
+pub fn Talk.reply(mut t: Talk, id: str) -> Option<str> { t.heard.remove(id) }
+
+/// The reply to `id`, when nothing else needs looking after meanwhile.
+pub fn Talk.wait(mut t: Talk, id: str, ms: u64 = 20_000) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let end = lab.now_ms() + ms
+    loop {
+        let _ = t.listen()?
+        if t.reply(id) is .Some(line) { return line.clone() }
+        if lab.now_ms() > end { fail lab.trouble("no answer to request $id\n${t.proc.err()}") }
+        t.proc.pump(20)?
+    }
+}
+
+/// Ends it the way its host does, by closing its input, and expects it to end well.
+pub fn Talk.end(mut t: Talk) needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    t.proc.end()
+    lab.same(t.proc.wait(10_000)?, 0, "the exit code of a Raven whose host went away")?
+}
+
+/// Meets an MCP server of the 2026 revision, as a host's client does first.
+pub fn Talk.meet(mut t: Talk) needs { std.sys.Clock } fails { lab.Error } {
+    let id = t.send_mcp("server/discover", "{}")?
+    let line = t.wait(id)?
+    lab.like(lab.at(line, "result.supportedVersions")?, "[${lab.quote(REVISION)}]", "the revisions it speaks")?
+}
+
+/// Calls a tool and answers the request's id, so that something else can happen before its answer.
+pub fn Talk.begin(mut t: Talk, name: str, args: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    t.send_mcp("tools/call", "{\"name\":${lab.quote(name)},\"arguments\":$args}")?
+}
+
+/// The record in a tool's answer.
+pub fn record(line: str) -> str fails { lab.Error } {
+    if !lab.present(line, "result")? { fail lab.trouble("a tool was refused: $line") }
+    if lab.present(line, "result.isError")? && lab.flag(line, "result.isError")? { fail lab.trouble("a tool said no: ${lab.at(line, "result.content")?}") }
+    lab.at(line, "result.structuredContent")?
+}
+
+pub fn Talk.tool(mut t: Talk, name: str, args: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let id = t.begin(name, args)?
+    record(t.wait(id, 60_000)?)?
+}
+
+priv const BASE: str = "package a\n\n// Hi greets.\nfunc Hi() string {\n\treturn \"hi\"\n}\n\nfunc Bye() string {\n\treturn \"bye\"\n}\n"
+pub const HEAD: str = "package a\n\n// Hi greets.\nfunc Hi() string {\n\tname := \"you\"\n\treturn \"hello \" + name\n}\n\nfunc Bye() string {\n\treturn \"bye\"\n}\n\nfunc More() int {\n\treturn 2\n}\n"
+
+/// A checkout on branch `feature`, off `main`, with `greet.go` changed and not committed.
+pub fn world() -> lab.World needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = lab.World.new()?
+    errdefer lab.World.close(move w)
+    w.write("greet.go", BASE)?
+    w.write("other.go", "package a\n\nfunc Other() string { return Hi() }\n")?
+    let _ = w.git(["add", "."])?
+    let _ = w.git(["commit", "-qm", "one"])?
+    let _ = w.git(["checkout", "-q", "-b", "feature"])?
+    w.write("greet.go", HEAD)?
+    w
+}

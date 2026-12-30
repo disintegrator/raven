@@ -1,0 +1,162 @@
+// What the reviewer sends, and approvals, which are of everything and so of what is there.
+namespace hostcase
+
+pub fn sending() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let _ = h.no(h.about("prepare").text("decision", "comment"), "bad_request")?
+    let _ = h.comment(change, "a.go", 4, "First")?
+    let _ = h.comment(change, "b.go", 2, "Second")?
+    let _ = h.no(h.about("prepare").text("decision", "approve"), "bad_request")?
+    let staged = h.prepare("comment")?
+    let text = lab.text(staged, "text")?
+    lab.has(text, "a.go, line 4", "the text")?
+    lab.has(text, "First", "the text")?
+    lab.equal(each(h.open()?, "review.comments", "sent")?, "[false,false]", "what is sent by staging")?
+    lab.equal(h.prepare("comment")?, staged, "the same answer staged again")?
+    h.kill()?
+
+    // Lost between sending and acknowledging: the same ticket, and it still stands.
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    let now = lab.at(next.open()?, "change")?
+    lab.equal(next.prepare("comment")?, staged, "the same answer after a restart")?
+    // Another process rewords one before the acknowledgement comes.
+    let other = Host.start(w, [])?
+    defer Host.close(move other)
+    let _ = other.open()?
+    let _ = other.ok(other.edit(now, "b.go", 2, "Second, reworded", "c2", 1)?)?
+    let review = next.review(ticketed("ack", staged)?)?
+    lab.equal(each(review, "comments", "id")?, r#"["c1","c2"]"#, "the comments")?
+    lab.equal(each(review, "comments", "sent")?, "[true,false]", "what the acknowledgement marks")?
+    lab.same(lab.num(next.review(ticketed("ack", staged)?)?, "revision")?, lab.num(review, "revision")?, "the revision after acknowledging twice")?
+    let _ = next.no(next.edit(now, "a.go", 4, "x", "c1", 1)?, "conflict")?
+    let _ = next.no(delete("c1", 1), "conflict")?
+    let _ = next.no(say("ack").text("ticket", "made-up"), "not_found")?
+    let second = next.prepare("comment")?
+    lab.check(lab.text(second, "ticket")? != lab.text(staged, "ticket")?, "another answer has another ticket")?
+    lab.lacks(lab.text(second, "text")?, "First", "the second text")?
+    let _ = next.ok(ticketed("ack", second)?)?
+
+    // An approval keeps its ticket until it is acknowledged. The next is another.
+    let yes = next.prepare("approve")?
+    next.end()?
+    let last = Host.start(w, [])?
+    defer Host.close(move last)
+    let _ = last.open()?
+    lab.equal(last.prepare("approve")?, yes, "the approval after a restart")?
+    let _ = last.ok(ticketed("ack", yes)?)?
+    lab.check(lab.text(last.prepare("approve")?, "ticket")? != lab.text(yes, "ticket")?, "a later approval is another")?
+    last.end()?
+    other.end()?
+}
+
+pub fn approving() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let first = h.prepare("approve")?
+    let said = lab.text(first, "text")?
+    lab.has(said, "working files (tree ${tree(change)?})", "the approval")?
+
+    // Edited, and asked at once: the page has not been told yet.
+    let reviewed = lab.read(in_repo(w, "b.go"))?
+    w.write("b.go", "package b\n// not reviewed\n")?
+    let _ = h.no(h.approval(), "stale_snapshot")?
+    // Told, it is refused all the same. Everything else goes on at the snapshot that is open.
+    let _ = h.event("change_stale")?
+    let _ = h.no(h.approval(), "stale_snapshot")?
+    let _ = h.comment(change, "a.go", 4, "Still mine to write")?
+    lab.lacks(lab.text(h.prepare("comment")?, "text")?, "tree ", "the text of comments")?
+    let _ = h.ok(delete("c1", 1))?
+
+    // What was approved and sent before the edit can still be acknowledged.
+    let _ = h.ok(ticketed("ack", first)?)?
+
+    let now = lab.at(h.open()?, "change")?
+    let second = h.prepare("approve")?
+    lab.check(lab.text(second, "ticket")? != lab.text(first, "ticket")?, "the approval of another state is another")?
+    lab.has(lab.text(second, "text")?, tree(now)?, "the second approval")?
+    lab.check(lab.text(second, "text")? != said, "the two approvals name different states")?
+
+    // Put back as it was reviewed first, it is that state again, and not the one that is open.
+    w.write("b.go", reviewed)?
+    let _ = h.no(h.approval(), "stale_snapshot")?
+    let _ = h.open()?
+    text_at(h.prepare("approve")?, "text", said)?
+
+    // Not being able to look is no approval.
+    let away = std.path.join(w.dir, "git-away")
+    rename(in_repo(w, ".git"), away)?
+    lab.has(h.no(h.approval(), "failed")?, "Nothing was approved", "why it is refused")?
+    rename(away, in_repo(w, ".git"))?
+    let _ = h.prepare("approve")?
+
+    // Between two commits, a branch that moved is another change too.
+    commit(w, "two")?
+    let _ = h.open_with(say("open").text("base", "HEAD~1").text("head", "HEAD"))?
+    let _ = h.prepare("approve")?
+    let _ = w.git(["commit", "-q", "--allow-empty", "-m", "three"])?
+    let _ = h.no(h.approval(), "stale_snapshot")?
+    h.end()?
+}
+
+priv fn Host.approval(h: Host) -> Say { h.about("prepare").text("decision", "approve") }
+
+/// The start of the head tree's id.
+priv fn tree(change: str) -> str fails { lab.Error } {
+    let id = lab.text(change, "head.tree")?
+    lab.check(id.len() >= 40, "a tree has an id")?
+    id[..10].clone()
+}
+
+pub fn change_stale() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let _ = h.open()?
+    // Long enough for it to have compared.
+    h.listen(3000)?
+    lab.same(h.events, [], "what is said while nothing changes")?
+    for text in ["package b\n// again\n", "package b\n// and again\n"] {
+        w.write("b.go", text)?
+        lab.equal(h.event("change_stale")?, say("change_stale").text("snapshot_id", h.snapshot).done(), "the event")?
+        // What was open can still be read.
+        let _ = h.ok(h.about("read_file").text("path", "b.go"))?
+        let _ = h.open()?
+    }
+    h.listen(3000)?
+    lab.same(h.events, [], "what is said after it was opened again")?
+    h.end()?
+}
+
+pub fn too_large() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let _ = h.open()?
+    let huge = in_repo(w, "huge.img")
+    make_sparse(huge, 600 * 1024 * 1024) catch { std.sys.IoError { kind, .. } => fail lab.trouble("could not make $huge: ${kind.message()}") }
+    lab.equal(h.event("change_stale")?, say("change_stale").text("snapshot_id", h.snapshot).done(), "the event")?
+    lab.has(h.no(h.approval(), "failed")?, "huge.img", "why it is not approved")?
+    lab.has(h.no(say("open"), "failed")?, "huge.img", "why it is not opened")?
+    let _ = h.ok(h.about("read_file").text("path", "a.go"))?
+    remove(huge)?
+    let _ = h.open()?
+    let _ = h.prepare("approve")?
+    h.end()?
+}
+
+/// Holes, so it takes no room on disk.
+priv fn make_sparse(path: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, bytes)?
+}

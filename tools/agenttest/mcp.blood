@@ -1,0 +1,620 @@
+namespace agenttest
+
+// `raven mcp` as an agent's host runs it. The requests are those that the client of the official SDK writes,
+// word for word, on both of the protocol's eras, and the results are held to what that client asks of them.
+
+priv const MODERN: str = "2026-07-28"
+priv const SKILL_URI: str = "skill://raven/SKILL.md"
+priv const TAKES_TASKS: str = "{\"extensions\":{\"io.modelcontextprotocol/tasks\":{}}}"
+priv const SHOWS_LINKS: str = "{\"elicitation\":{\"url\":{}}}"
+priv const TOOLS: str = "open_review wait_for_review reply_to_followups describe_review add_inquiry remove_inquiry order_inquiries check_diagram focus_review configure_review"
+
+/// An agent's host, on one process of `raven mcp`.
+pub linear struct Agent {
+    talk: Talk
+    modern: bool
+    /// What it says it can do, on each request of the 2026 revision.
+    can: str
+    /// What each tool declared of its results.
+    schemas: Vec<(str, str)>
+    /// Links it was asked to show the person.
+    shown: Vec<str>
+}
+
+/// A tool's result: its words, its record, and whether it is an error.
+priv struct Told { text: str, record: str, error: bool }
+
+pub fn Agent.start(cmd: lab.Cmd, modern: bool = true, can: str = "{}") -> Agent needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let a = Agent { talk: Talk.start(cmd, 0)?, modern, can: can.clone(), schemas: [], shown: [] }
+    if (try a.connect()) is .Err(e) {
+        a.close()
+        fail e
+    }
+    a
+}
+
+pub fn Agent.close(move a: Agent) needs { std.sys.Process } {
+    let Agent { talk, .. } = move a
+    talk.close()
+}
+
+/// The 2025 revisions begin with a handshake. The 2026 one has none: each request says all there is to say.
+priv fn Agent.connect(mut a: Agent) needs { std.sys.Clock } fails { lab.Error } {
+    if !a.modern {
+        let id = a.begin("initialize", [("protocolVersion", "\"2025-11-25\""), ("capabilities", a.can.clone()), ("clientInfo", "{\"name\":\"raven-test-host\",\"version\":\"1.0.0\"}")])?
+        let hello = a.result(id, "initialize")?
+        lab.same(lab.text(hello, "protocolVersion")?, "2025-11-25", "the revision")?
+        about_server(hello)?
+        a.talk.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")?
+    }
+    let id = a.begin("tools/list", [])?
+    let listed = a.result(id, "tools/list")?
+    for t in lab.items(listed, "tools")? { a.schemas.push((lab.text(t, "name")?, lab.at(t, "outputSchema")?)) }
+}
+
+priv fn about_server(hello: str) fails { lab.Error } {
+    let info = if lab.present(hello, "serverInfo")? { lab.at(hello, "serverInfo")? } else { lab.at(hello, "_meta.${lab.key("io.modelcontextprotocol/serverInfo")}")? }
+    lab.same(lab.text(info, "name")?, "raven", "the server's name")?
+    lab.check(!lab.text(info, "version")?.is_empty(), "the server has no version")?
+    lab.has(lab.text(hello, "instructions")?, "Never open the link or answer the review yourself.", "the instructions")?
+    for extension in ["io.modelcontextprotocol/skills", "io.modelcontextprotocol/tasks"] {
+        lab.equal(lab.at(hello, "capabilities.extensions.${lab.key(extension)}")?, "{}", extension)?
+    }
+    lab.check(lab.present(hello, "capabilities.tools")? && lab.present(hello, "capabilities.resources")?, "the server has no tools or resources")?
+}
+
+priv fn meta(can: str) -> str {
+    "\"io.modelcontextprotocol/protocolVersion\":\"$MODERN\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"raven-test-host\",\"version\":\"1.0.0\"},\"io.modelcontextprotocol/clientCapabilities\":$can"
+}
+
+/// Asks without waiting, and gives the id of the answer.
+priv fn Agent.begin(mut a: Agent, method: str, params: Vec<(str, str)>) -> u64 needs { std.sys.Clock } fails { lab.Error } {
+    let id = a.talk.id()
+    let all = params.clone()
+    // A call asks to hear of progress, under its own id.
+    let token = if method == "tools/call" { "\"progressToken\":$id" } else { "" }
+    if a.modern {
+        all.push(("_meta", "{${meta(a.can)}${if token.is_empty() { "" } else { ",$token" }}}"))
+    } else if !token.is_empty() {
+        all.push(("_meta", "{$token}"))
+    }
+    let tail = if all.is_empty() { "" } else { ",\"params\":${lab.object(all)}" }
+    a.talk.send("{\"method\":${lab.quote(method)},\"jsonrpc\":\"2.0\",\"id\":$id$tail}\n")?
+    id
+}
+
+/// The result under `id`. An error of the protocol is a failure, with its code first.
+priv fn Agent.result(mut a: Agent, id: u64, what: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    // As long as the SDK's client is told to wait.
+    let line = a.talk.heard(id, what, 50_000)?
+    lab.same(lab.text(line, "jsonrpc")?, "2.0", "the version of JSON-RPC")?
+    lab.same(lab.count(line, "")?, 3, "the members of a response")?
+    if lab.present(line, "error")? { fail lab.trouble("${lab.num(line, "error.code")?} ${lab.text(line, "error.message")?}") }
+    let result = lab.at(line, "result")?
+    if a.modern {
+        lab.check(!lab.text(result, "resultType")?.is_empty(), "$what has no resultType")?
+        lab.same(lab.text(result, "_meta.${lab.key("io.modelcontextprotocol/serverInfo")}.name")?, "raven", "who answered $what")?
+    }
+    result
+}
+
+priv fn Agent.ask(mut a: Agent, method: str, params: Vec<(str, str)>) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let id = a.begin(method, params)?
+    a.result(id, method)?
+}
+
+/// The error a request ends in, as its code.
+priv fn Agent.refusal(mut a: Agent, method: str, params: Vec<(str, str)>) -> i64 needs { std.sys.Clock } fails { lab.Error } {
+    let id = a.begin(method, params)?
+    let line = a.talk.heard(id, method)?
+    if !lab.present(line, "error")? { fail lab.trouble("$method was not refused: $line") }
+    lab.check(!lab.text(line, "error.message")?.is_empty(), "$method was refused without a word")?
+    lab.num(line, "error.code")?
+}
+
+priv fn Agent.begin_tool(mut a: Agent, name: str, args: str) -> u64 needs { std.sys.Clock } fails { lab.Error } {
+    a.begin("tools/call", [("name", lab.quote(name)), ("arguments", args.clone())])?
+}
+
+/// The result of a call as a tool's, or a task when the call became one.
+priv fn Agent.raw(mut a: Agent, name: str, args: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let id = a.begin_tool(name, args)?
+    a.result(id, name)?
+}
+
+/// Reads a tool's result as a host does: held to its schema, and shown the link first where it asks for that.
+priv fn Agent.told(mut a: Agent, name: str, args: str, id: u64) -> Told needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let result = a.result(id, name)?
+    if a.modern && lab.text(result, "resultType")? == "input_required" {
+        lab.same(lab.count(result, "inputRequests")?, 1, "what the host is asked")?
+        let ask = lab.at(result, "inputRequests.review_link")?
+        lab.like(ask, "{\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\"}}", "what the host is asked")?
+        lab.check(!lab.text(ask, "params.message")?.is_empty(), "the person is asked nothing")?
+        a.shown.push(lab.text(ask, "params.url")?)
+        let again = a.begin("tools/call", [("name", lab.quote(name)), ("arguments", args.clone()), ("inputResponses", "{\"review_link\":{\"action\":\"accept\"}}")])?
+        return a.told(name, args, again)?
+    }
+    if a.modern { lab.same(lab.text(result, "resultType")?, "complete", "the kind of result")? }
+    read_result(a.schemas, name, result)?
+}
+
+priv fn read_result(schemas: Vec<(str, str)>, name: str, result: str) -> Told fails { lab.Error } {
+    let words: Vec<str> = []
+    for c in lab.items(result, "content")? {
+        lab.same(lab.text(c, "type")?, "text", "the kind of content")?
+        words.push(lab.text(c, "text")?)
+    }
+    let error = lab.present(result, "isError")? && lab.flag(result, "isError")?
+    let record = if lab.present(result, "structuredContent")? { lab.at(result, "structuredContent")? } else { "" }
+    lab.check(error || !record.is_empty(), "$name gave no record")?
+    if !record.is_empty() { for (tool, schema) in schemas { if tool == name { conforms(schema, record, name)? } } }
+    Told { text: std.text.join(words, "\n"), record, error }
+}
+
+priv fn Agent.call(mut a: Agent, name: str, args: str) -> Told needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let id = a.begin_tool(name, args)?
+    a.told(name, args, id)?
+}
+
+/// The record of a call that has to work.
+priv fn Agent.ok(mut a: Agent, name: str, args: str = "{}") -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let id = a.begin_tool(name, args)?
+    a.finish(name, args, id)?
+}
+
+/// The record of a call that was begun and has to work.
+priv fn Agent.finish(mut a: Agent, name: str, args: str, id: u64) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let t = a.told(name, args, id)?
+    if t.error { fail lab.trouble("$name: ${t.text}") }
+    t.record.clone()
+}
+
+/// The words of a call that has to be refused, by the tool and not by the protocol.
+priv fn Agent.no(mut a: Agent, name: str, args: str, part: str) needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let t = a.call(name, args)?
+    if !t.error { fail lab.trouble("$name was not refused: ${t.text}") }
+    lab.check(!t.text.is_empty(), "$name was refused without a word")?
+    lab.has(t.text, part, name)?
+}
+
+/// The reviewer's own process, as the page has it.
+pub linear struct Reviewer { talk: Talk, opened: str }
+
+pub fn Reviewer.start(w: lab.World) -> Reviewer needs { std.sys.Process, std.sys.Clock } fails { lab.Error } {
+    let r = Reviewer { talk: Talk.start(w.cmd(["host"]))?, opened: "" }
+    match try r.say("{\"type\":\"open\"}") {
+        .Ok(opened) => r.opened = opened,
+        .Err(e) => {
+            r.close()
+            fail e
+        },
+    }
+    r
+}
+
+pub fn Reviewer.close(move r: Reviewer) needs { std.sys.Process } {
+    let Reviewer { talk, .. } = move r
+    talk.close()
+}
+
+priv fn Reviewer.say(mut r: Reviewer, command: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let id = r.talk.id()
+    r.talk.send("{\"id\":$id,\"command\":$command}\n")?
+    let line = r.talk.heard(id, command)?
+    if lab.text(line, "type")? != "answer" { fail lab.trouble("${lab.text(line, "code")?}: ${lab.text(line, "message")?}") }
+    lab.at(line, "answer")?
+}
+
+priv fn Reviewer.comment(mut r: Reviewer, body: str, line: u64 = 6) needs { std.sys.Clock } fails { lab.Error } {
+    let _ = r.say(lab.object([("type", "\"save_comment\""), ("snapshot_id", lab.at(r.opened, "change.snapshot_id")?), ("anchor", anchor(r.opened, "Hi", line)?), ("body", lab.quote(body))]))?
+}
+
+priv fn Reviewer.ask(mut r: Reviewer, on: str, body: str) needs { std.sys.Clock } fails { lab.Error } {
+    let _ = r.say(lab.object([("type", "\"ask\""), ("snapshot_id", lab.at(r.opened, "change.snapshot_id")?), ("on", on.clone()), ("body", lab.quote(body))]))?
+}
+
+/// Sends as the page does: the text is staged, agreed to, and left for whoever takes it. Gives the ticket.
+priv fn Reviewer.send(mut r: Reviewer, decision: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let staged = r.say(lab.object([("type", "\"prepare\""), ("snapshot_id", lab.at(r.opened, "change.snapshot_id")?), ("decision", lab.quote(decision))]))?
+    let ticket = lab.at(staged, "ticket")?
+    let _ = r.say("{\"type\":\"send\",\"ticket\":$ticket}")?
+    ticket
+}
+
+priv fn Reviewer.review(mut r: Reviewer) -> str needs { std.sys.Clock } fails { lab.Error } { lab.at(r.say("{\"type\":\"open\"}")?, "review")? }
+
+/// Whether the first comment counts as sent.
+priv fn Reviewer.sent(mut r: Reviewer, want: bool, when: str) needs { std.sys.Clock } fails { lab.Error } {
+    lab.same(lab.flag(r.review()?, "comments.0.sent")?, want, "whether the comment is sent $when")?
+}
+
+/// Waits until the page is told that an agent waits, or that none does.
+priv fn Reviewer.waited(mut r: Reviewer, want: bool) needs { std.sys.Clock } fails { lab.Error } {
+    let until = lab.now_ms() + 12_000
+    while true {
+        let last = false
+        for line in r.talk.stray { if line.contains("agent_waits") { last = lab.flag(line, "event.waits")? } }
+        if last == want { return }
+        let now = lab.now_ms()
+        if now >= until { fail lab.trouble("the page still says that an agent ${if last { "waits" } else { "does not wait" }}") }
+        let _ = r.talk.pump(until - now)?
+    }
+}
+
+pub fn mcp_cases() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net } {
+    let s = lab.Suite.new("MCP")
+    s.case("the tools and the skill, in the 2026 revision", try mcp_offers(true))
+    s.case("the tools and the skill, after a handshake", try mcp_offers(false))
+    s.case("a review is opened once, waited on, and answered", try mcp_answered())
+    s.case("a wait that ends early loses nothing", try mcp_early())
+    s.case("an approval of what is no longer there reaches no agent", try mcp_stale())
+    s.case("an agent explains, folds, orders and answers follow-ups", try mcp_explains())
+    s.case("what is not there is said as the tool's result", try mcp_refusals())
+    s.case("a host that can show a link is asked to, once", try mcp_link())
+    s.case("to a host that takes tasks a wait is one, and an answer is sent when the host comes for it", try mcp_tasks())
+    s.case("explaining and replying are the wait themselves, and a new process takes one up", try mcp_task_tools())
+    s.case("--no-tasks and --wait", try mcp_flags())
+    s.finish()
+}
+
+priv fn mcp_offers(modern: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    if modern {
+        // The SDK's client asks a process of its own what the server speaks, under an id that is a word.
+        let probe = lab.Proc.start(w.cmd(["mcp"]))?
+        defer lab.Proc.close(move probe)
+        probe.line_out("{\"jsonrpc\":\"2.0\",\"id\":\"server-discover-probe-1\",\"method\":\"server/discover\",\"params\":{\"_meta\":{${meta("{}")}}}}")?
+        let found = probe.next(ANSWER_MS)?
+        lab.same(lab.text(found, "id")?, "server-discover-probe-1", "whose answer it is")?
+        lab.like(lab.at(found, "result")?, "{\"resultType\":\"complete\",\"supportedVersions\":[\"$MODERN\"]}", "what the server speaks")?
+        about_server(lab.at(found, "result")?)?
+        cached(lab.at(found, "result")?, "server/discover")?
+        probe.end()
+        lab.same(probe.wait(ANSWER_MS)?, 0, "the exit code of the probe")?
+    }
+    let agent = Agent.start(w.cmd(["mcp"]), modern)?
+    defer Agent.close(move agent)
+    let tools = agent.ask("tools/list", [])?
+    let names: Vec<str> = []
+    for t in lab.items(tools, "tools")? {
+        let name = lab.text(t, "name")?
+        for part in ["title", "description"] { lab.check(!lab.text(t, part)?.is_empty(), "$name has no $part")? }
+        for part in ["inputSchema", "outputSchema"] { lab.same(lab.text(t, "$part.type")?, "object", "the $part of $name")? }
+        lab.same(lab.count(t, "annotations")?, 4, "the annotations of $name")?
+        for hint in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] { let _ = lab.flag(t, "annotations.$hint")? }
+        names.push(name)
+    }
+    lab.same(std.text.join(names, " "), TOOLS, "the tools")?
+
+    // The skill in the repository, word for word, with the size and digest a host checks it by.
+    let skills = agent.ask("skills/list", [])?
+    lab.same(lab.count(skills, "skills")?, 1, "the skills")?
+    lab.like(lab.at(skills, "skills.0")?, "{\"uri\":\"$SKILL_URI\",\"frontmatter\":{\"name\":\"raven\",\"license\":\"MIT\"},\"resources\":[{\"uri\":\"$SKILL_URI\"}]}", "the skill")?
+    let one = agent.ask("skills/get", [("uri", lab.quote(SKILL_URI))])?
+    lab.equal(lab.at(one, "skill")?, lab.at(skills, "skills.0")?, "the skill by its address")?
+    let file = lab.read("skills/raven/SKILL.md")?
+    let read = agent.ask("resources/read", [("uri", lab.quote(SKILL_URI))])?
+    lab.like(read, "{\"contents\":[{\"uri\":\"$SKILL_URI\",\"mimeType\":\"text/markdown\"}]}", "the skill's file")?
+    let text = lab.text(read, "contents.0.text")?
+    lab.check(text == file, "the skill is not the file in the repository")?
+    lab.same(lab.num(skills, "skills.0.resources.0.size")?.to_u64(), text.len(), "the skill's size")?
+    lab.same(lab.text(skills, "skills.0.resources.0.digest")?, "sha256:${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))}", "the skill's digest")?
+    let resources = agent.ask("resources/list", [])?
+    lab.same(lab.count(resources, "resources")?, 1, "the resources")?
+    lab.like(lab.at(resources, "resources.0")?, "{\"uri\":\"$SKILL_URI\",\"size\":${text.len()}}", "the resource")?
+    if modern { for (what, got) in [("tools/list", tools), ("skills/list", skills), ("resources/read", read), ("resources/list", resources)] { cached(got, what)? } }
+    lab.same(agent.talk.end()?, 0, "the exit code")?
+    agent.talk.quiet("to a host that only read")?
+    lab.same(agent.talk.err(), "", "standard error")?
+}
+
+/// The 2026 revision has the server say how long such a result holds.
+priv fn cached(result: str, what: str) fails { lab.Error } {
+    lab.check(lab.num(result, "ttlMs")? >= 0, "$what has no ttlMs")?
+    let scope = lab.text(result, "cacheScope")?
+    lab.check(scope == "private" || scope == "public", "$what has the cacheScope $scope")?
+}
+
+/// Opens the review of the checkout. Gives the call's record.
+priv fn Agent.open(mut a: Agent) -> str needs { std.sys.Process, std.sys.Clock } fails { lab.Error } { a.ok("open_review")? }
+
+priv fn wait_args(opened: str, seconds: str = "") -> str fails { lab.Error } {
+    let out: Vec<(str, str)> = [("review_id", lab.at(opened, "review_id")?)]
+    if !seconds.is_empty() { out.push(("timeout_seconds", seconds.clone())) }
+    lab.object(out)
+}
+
+priv fn mcp_answered() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Net } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let agent = Agent.start(w.cmd(["mcp"]))?
+    defer Agent.close(move agent)
+    let opened = agent.open()?
+    lab.like(opened, "{\"title\":\"feature\",\"base\":\"main\",\"head\":\"the working tree\",\"files\":1,\"additions\":6,\"deletions\":1,\"already_open\":false,\"browser_opened\":false}", "the review")?
+    let link = lab.text(opened, "link")?
+    lab.check(link.starts_with("http://127.0.0.1:"), "the link is $link")?
+    lab.has(lab.text(opened, "next")?, lab.text(opened, "review_id")?, "what to do next")?
+    lab.like(agent.ok("open_review", "{\"directory\":${lab.quote(w.repo)}}")?, "{\"review_id\":${lab.at(opened, "review_id")?},\"link\":${lab.quote(link)},\"already_open\":true}", "the review opened again")?
+    // Its page is there, and is Raven's.
+    let page = lab.http("GET", link, [], "")?
+    lab.same(page.status, 200, "the page's status")?
+    lab.has(page.body, "Raven", "the page")?
+
+    lab.like(agent.ok("wait_for_review", wait_args(opened, "0")?)?, "{\"decision\":\"none\",\"comments\":[],\"link\":${lab.quote(link)}}", "a wait of no time")?
+    let reviewer = Reviewer.start(w)?
+    defer Reviewer.close(move reviewer)
+    reviewer.comment("Why a variable?")?
+    // A draft is nobody's but the reviewer's.
+    lab.like(agent.ok("wait_for_review", wait_args(opened, "0")?)?, "{\"decision\":\"none\"}", "a wait while there is a draft")?
+    let args = wait_args(opened, "30")?
+    let waiting = agent.begin_tool("wait_for_review", args)?
+    reviewer.waited(true)?
+    let _ = reviewer.send("comment")?
+    let answer = agent.finish("wait_for_review", args, waiting)?
+    lab.like(answer, "{\"decision\":\"commented\",\"comments\":[{\"path\":\"greet.go\",\"line\":6,\"side\":\"new\",\"body\":\"Why a variable?\",\"quote\":\"\\treturn \\\"hello \\\" + name\"}]}", "the answer")?
+    lab.has(lab.text(answer, "message")?, "Why a variable?", "the answer's words")?
+    reviewer.sent(true, "once the agent has it")?
+    reviewer.waited(false)?
+
+    // Given while nobody waits, it is kept for the next call, also of another process.
+    let _ = reviewer.send("approve")?
+    lab.same(agent.talk.end()?, 0, "the exit code")?
+    let next = Agent.start(w.cmd(["mcp"]))?
+    defer Agent.close(move next)
+    lab.like(next.ok("wait_for_review", wait_args(opened)?)?, "{\"decision\":\"approved\",\"comments\":[]}", "the approval")?
+    lab.like(next.ok("wait_for_review", wait_args(opened, "0")?)?, "{\"decision\":\"none\"}", "a wait after the approval")?
+}
+
+priv fn mcp_early() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let agent = Agent.start(w.cmd(["mcp"]))?
+    defer Agent.close(move agent)
+    let opened = agent.open()?
+    let reviewer = Reviewer.start(w)?
+    defer Reviewer.close(move reviewer)
+    reviewer.comment("One")?
+    let waiting = agent.begin_tool("wait_for_review", wait_args(opened, "40")?)?
+    reviewer.waited(true)?
+    // The host gives up on the call, and says so.
+    agent.talk.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":$waiting,\"reason\":\"AbortError: The operation was aborted.\",\"_meta\":{${meta("{}")}}}}\n")?
+    reviewer.waited(false)?
+    let _ = reviewer.send("comment")?
+    reviewer.sent(false, "while nobody waits")?
+    lab.like(agent.ok("wait_for_review", wait_args(opened)?)?, "{\"decision\":\"commented\"}", "the next wait")?
+    lab.check(agent.talk.answered(waiting)? is .None, "a call that was cancelled was answered")?
+
+    // Taken back before anybody had it, it is no answer.
+    reviewer.comment("Two", 5)?
+    let ticket = reviewer.send("comment")?
+    let _ = reviewer.say("{\"type\":\"withdraw\",\"ticket\":$ticket}")?
+    lab.like(agent.ok("wait_for_review", wait_args(opened, "0")?)?, "{\"decision\":\"none\"}", "a wait after it was taken back")?
+}
+
+priv fn mcp_stale() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let agent = Agent.start(w.cmd(["mcp"]))?
+    defer Agent.close(move agent)
+    let opened = agent.open()?
+    let reviewer = Reviewer.start(w)?
+    defer Reviewer.close(move reviewer)
+    let _ = reviewer.send("approve")?
+    w.write("greet.go", "package a\n")?
+    lab.like(agent.ok("wait_for_review", wait_args(opened, "1")?)?, "{\"decision\":\"none\"}", "a wait after the files changed")?
+}
+
+/// `review_id` and these, as the arguments of a tool.
+priv fn with(opened: str, more: str) -> str fails { lab.Error } { "{\"review_id\":${lab.at(opened, "review_id")?},$more}" }
+
+priv fn mcp_explains() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let agent = Agent.start(w.cmd(["mcp"]))?
+    defer Agent.close(move agent)
+    let opened = agent.open()?
+    let link = lab.at(opened, "link")?
+    let about = agent.call("describe_review", wait_args(opened)?)?
+    lab.check(!about.error, about.text)?
+    lab.like(about.record, "{\"title\":\"feature\",\"base\":\"main\",\"link\":$link,\"inquiries\":[],\"focus\":{\"folds\":0,\"view\":\"focus\",\"by\":\"settings\"}}", "what the review holds")?
+    lab.has(about.text, "greet.go (modified, +6 -1): Hi 3-7, More 12-15; adds 5-6 12-15; removes 5", "what the review holds")?
+
+    lab.like(agent.ok("check_diagram", "{\"diagrams\":[\"flowchart LR\\n  a --> b\"]}")?, "{\"diagrams\":[{\"drawn\":true,\"kind\":\"flowchart\"}]}", "a flowchart")?
+    lab.like(agent.ok("check_diagram", "{\"diagrams\":[\"erDiagram\\n  A ||--o{ B : has\"]}")?, "{\"diagrams\":[{\"drawn\":true,\"kind\":\"er\"}]}", "an entity-relationship diagram")?
+    let bad = agent.ok("check_diagram", "{\"diagrams\":[\"flowchart LR\\n  a --> b\",\"flowchart LR\\n  a -->\"]}")?
+    lab.like(bad, "{\"diagrams\":[{\"drawn\":true},{\"drawn\":false}]}", "one good diagram and one bad")?
+    lab.check(lab.text(bad, "diagrams.1.error")?.len() > 5, "a bad diagram has no reason")?
+
+    let first_stop = "{\"path\":\"greet.go\",\"line\":5,\"end_line\":6,\"note\":\"The `name`.\"}"
+    let stops = "[$first_stop,{\"path\":\"other.go\",\"note\":\"Who calls it.\"}]"
+    let first = agent.ok("add_inquiry", with(opened, "\"title\":\"How does Hi greet?\",\"summary\":\"It adds a name.\",\"numbered\":true,\"stops\":$stops")?)?
+    lab.like(first, "{\"title\":\"How does Hi greet?\",\"stops\":2,\"link\":$link}", "the line of inquiry")?
+    agent.no("add_inquiry", with(opened, "\"title\":\"X\",\"summary\":\"x\",\"stops\":[{\"path\":\"greet.go\",\"line\":400,\"note\":\"x\"}]")?, "greet.go")?
+    agent.no("add_inquiry", with(opened, "\"title\":\"X\",\"summary\":\"```mermaid\\nflowchart LR\\n  a -->\\n```\",\"stops\":$stops")?, "Nothing was written")?
+    agent.no("add_inquiry", with(opened, "\"title\":\"X\",\"summary\":\"x\",\"stops\":[]")?, "")?
+    let second = agent.ok("add_inquiry", with(opened, "\"title\":\"What is More?\",\"summary\":\"A stub.\",\"stops\":[$first_stop]")?)?
+    let (a, b) = (lab.at(first, "inquiry_id")?, lab.at(second, "inquiry_id")?)
+    lab.equal(lab.at(agent.ok("order_inquiries", with(opened, "\"inquiry_ids\":[$b]")?)?, "inquiries")?, "[{\"id\":$b,\"title\":\"What is More?\"},{\"id\":$a,\"title\":\"How does Hi greet?\"}]", "the order")?
+    agent.no("remove_inquiry", with(opened, "\"inquiry_ids\":[$b,\"nope\"]")?, "nope")?
+    lab.equal(lab.at(agent.ok("remove_inquiry", with(opened, "\"inquiry_ids\":[$b]")?)?, "inquiries")?, "[{\"id\":$a,\"title\":\"How does Hi greet?\"}]", "what is left")?
+
+    lab.like(agent.ok("focus_review", with(opened, "\"folds\":[{\"path\":\"greet.go\",\"line\":12,\"end_line\":15,\"why\":\"a stub\"}]")?)?, "{\"folds\":1,\"lines\":4}", "the folds")?
+    agent.no("focus_review", with(opened, "\"folds\":[{\"path\":\"greet.go\",\"line\":1,\"why\":\"x\"}]")?, "greet.go")?
+    lab.like(agent.ok("focus_review", with(opened, "\"folds\":[]")?)?, "{\"folds\":0,\"lines\":0}", "no folds")?
+    lab.like(agent.ok("configure_review", with(opened, "\"view\":\"file\"")?)?, "{\"view\":\"file\"}", "the view")?
+    agent.no("configure_review", with(opened, "\"view\":\"sideways\"")?, "configure_review")?
+
+    let reviewer = Reviewer.start(w)?
+    defer Reviewer.close(move reviewer)
+    lab.like(lab.at(reviewer.opened, "review.focus")?, "{\"view\":\"file\",\"asked\":1}", "the view the page opens in")?
+    let note = "{\"type\":\"note\",\"on\":{\"inquiry\":${lab.at(reviewer.opened, "review.inquiries.0.id")?},\"note\":${lab.at(reviewer.opened, "review.inquiries.0.stops.0.id")?}}}"
+    reviewer.ask(note, "Who sets it?")?
+    reviewer.ask("{\"type\":\"code\",\"anchor\":${anchor(reviewer.opened, "Hi", 6)?}}", "Why plus?")?
+    let drafts = reviewer.review()?
+    let (q, p) = (lab.at(drafts, "questions.0.id")?, lab.at(drafts, "questions.1.id")?)
+    agent.no("reply_to_followups", with(opened, "\"replies\":[{\"followup_id\":$q,\"reply\":\"Nobody.\"}]")?, "")?
+    let _ = reviewer.send("ask")?
+    let asked = agent.ok("wait_for_review", wait_args(opened)?)?
+    lab.same(lab.text(asked, "decision")?, "asked", "the answer")?
+    lab.has(lab.text(asked, "next")?, "reply_to_followups", "what to do next")?
+    lab.like(lab.at(asked, "followups")?, "[{\"followup_id\":$q,\"asks\":\"Who sets it?\",\"inquiry\":\"How does Hi greet?\",\"path\":\"greet.go\",\"line\":5,\"end_line\":6,\"note\":\"The `name`.\",\"earlier\":[]},{\"followup_id\":$p,\"asks\":\"Why plus?\",\"path\":\"greet.go\",\"line\":6,\"side\":\"new\",\"code\":\"\\treturn \\\"hello \\\" + name\",\"earlier\":[]}]", "the questions")?
+    lab.check(!lab.present(asked, "followups.1.inquiry")?, "a question on code has a line of inquiry")?
+    // One reply that can't be written takes the other with it.
+    agent.no("reply_to_followups", with(opened, "\"replies\":[{\"followup_id\":$q,\"reply\":\"Hi does.\"},{\"followup_id\":\"q99\",\"reply\":\"x\"}]")?, "q99")?
+    lab.like(agent.ok("reply_to_followups", with(opened, "\"replies\":[{\"followup_id\":$q,\"reply\":\"`Hi` does.\"}]")?)?, "{\"replied\":1,\"followups\":[]}", "the reply")?
+
+    // A second question under the same note comes with what was said there, along with the reply to another.
+    reviewer.ask(note, "Always?")?
+    let _ = reviewer.send("ask")?
+    let more = agent.ok("reply_to_followups", with(opened, "\"replies\":[{\"followup_id\":$p,\"reply\":\"To join them.\"}]")?)?
+    lab.like(lab.at(more, "followups")?, "[{\"asks\":\"Always?\",\"earlier\":[{\"asked\":\"Who sets it?\",\"reply\":\"`Hi` does.\"}]}]", "the question asked meanwhile")?
+    lab.has(lab.text(more, "message")?, "Always?", "the reply's words")?
+}
+
+priv fn mcp_refusals() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    lab.write("${w.dir}/none/keep", "")?
+    let agent = Agent.start(w.cmd(["mcp"]))?
+    defer Agent.close(move agent)
+    agent.no("open_review", "{\"directory\":${lab.quote("${w.dir}/none")}}", "")?
+    agent.no("open_review", "{\"base\":\"nowhere\"}", "nowhere")?
+    agent.no("wait_for_review", "{\"review_id\":\"made-up\"}", "open_review")?
+    agent.no("wait_for_review", "{\"review_id\":\"../../etc\"}", "open_review")?
+    agent.no("wait_for_review", "{}", "review_id")?
+    // Only an agent's own tools: there is none to approve, comment or allow with, and none is reached by name.
+    for name in ["approve", "raven.command", "lsp.trust", "share"] {
+        lab.same(agent.refusal("tools/call", [("name", lab.quote(name)), ("arguments", "{}")])?, -32_602, "the code for the tool $name")?
+    }
+}
+
+priv fn mcp_link() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let agent = Agent.start(w.cmd(["mcp"]), true, SHOWS_LINKS)?
+    defer Agent.close(move agent)
+    let opened = agent.open()?
+    for _ in 0..2 { lab.like(agent.ok("wait_for_review", wait_args(opened, "0")?)?, "{\"decision\":\"none\"}", "a wait of no time")? }
+    lab.same(std.text.join(agent.shown, " "), lab.text(opened, "link")?, "the links that were shown")?
+}
+
+/// A task by its id, as it stands.
+priv fn Agent.task(mut a: Agent, id: str) -> str needs { std.sys.Clock } fails { lab.Error } { a.ask("tasks/get", [("taskId", id.clone())])? }
+
+/// Asks how a task stands until it has ended.
+priv fn Agent.done(mut a: Agent, id: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let until = lab.now_ms() + 6000
+    while lab.now_ms() < until {
+        let task = a.task(id)?
+        if lab.text(task, "status")? != "working" { return task }
+        a.talk.listen(100)?
+    }
+    fail lab.trouble("the task went on")
+}
+
+/// What a finished task carries, read as the result of the tool that began it.
+priv fn Agent.outcome(mut a: Agent, name: str, id: str) -> str needs { std.sys.Clock } fails { lab.Error } {
+    let task = a.done(id)?
+    lab.like(task, "{\"status\":\"completed\",\"result\":{\"resultType\":\"complete\"}}", "the task")?
+    let t = read_result(a.schemas, name, lab.at(task, "result")?)?
+    if t.error { fail lab.trouble(t.text) }
+    t.record.clone()
+}
+
+/// The id of the task that a call has to become.
+priv fn task_id(result: str) -> str fails { lab.Error } {
+    lab.like(result, "{\"resultType\":\"task\",\"status\":\"working\",\"ttlMs\":null,\"pollIntervalMs\":1000}", "the task")?
+    lab.check(!lab.present(result, "content")?, "a task has content, as if it were a result")?
+    lab.at(result, "taskId")?
+}
+
+priv fn mcp_tasks() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let host = Agent.start(w.cmd(["mcp"]), true, TAKES_TASKS)?
+    defer Agent.close(move host)
+    let opened = host.open()?
+    let review = lab.text(opened, "review_id")?
+    let args = wait_args(opened)?
+    let id = task_id(host.raw("wait_for_review", args)?)?
+    lab.check(lab.text(id, "")?.starts_with("$review."), "the task's id does not begin with the review's")?
+    lab.has(lab.text(host.ok("wait_for_review", args)?, "message")?, "runs on this review already", "a second wait")?
+    host.can = "{}"
+    lab.same(host.refusal("tasks/get", [("taskId", id.clone())])?, -32_021, "the code for a host that takes no tasks")?
+    host.can = TAKES_TASKS
+    lab.same(host.refusal("tasks/get", [("taskId", lab.quote("$review.nope"))])?, -32_602, "the code for a task that is none")?
+    let _ = host.ask("tasks/update", [("taskId", id.clone()), ("inputResponses", "{}")])?
+
+    let reviewer = Reviewer.start(w)?
+    defer Reviewer.close(move reviewer)
+    reviewer.waited(true)?
+    reviewer.comment("Why?")?
+    let _ = reviewer.send("comment")?
+    // Asked for again and again to say that somebody waits, it is still the reviewer's until the host asks.
+    reviewer.talk.listen(1500)?
+    reviewer.sent(false, "before the host asks")?
+    lab.like(host.outcome("wait_for_review", id)?, "{\"decision\":\"commented\"}", "the answer")?
+    reviewer.sent(true, "once the host asked")?
+    // Asked again, it says the same.
+    lab.equal(host.task(id)?, host.task(id)?, "a task that has ended")?
+    lab.like(host.outcome("wait_for_review", id)?, "{\"decision\":\"commented\"}", "the answer, asked for again")?
+
+    let stopped = task_id(host.raw("wait_for_review", args)?)?
+    let _ = host.ask("tasks/cancel", [("taskId", stopped.clone())])?
+    lab.same(lab.text(host.task(stopped)?, "status")?, "cancelled", "a task that was stopped")?
+    let _ = reviewer.send("approve")?
+    let next = task_id(host.raw("wait_for_review", args)?)?
+    lab.like(host.outcome("wait_for_review", next)?, "{\"decision\":\"approved\"}", "the approval")?
+    let short = task_id(host.raw("wait_for_review", wait_args(opened, "1")?)?)?
+    lab.like(host.outcome("wait_for_review", short)?, "{\"decision\":\"none\"}", "a task with an end")?
+    // One call that doesn't take a task is a call that waits.
+    host.can = "{}"
+    lab.like(host.ok("wait_for_review", wait_args(opened, "0")?)?, "{\"decision\":\"none\"}", "a call that waits")?
+}
+
+priv fn mcp_task_tools() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let host = Agent.start(w.cmd(["mcp"]), true, TAKES_TASKS)?
+    defer Agent.close(move host)
+    let opened = host.open()?
+    let id = task_id(host.raw("add_inquiry", with(opened, "\"title\":\"Why?\",\"summary\":\"Because.\",\"stops\":[{\"path\":\"greet.go\",\"line\":5,\"note\":\"x\"}]")?)?)?
+    let reviewer = Reviewer.start(w)?
+    defer Reviewer.close(move reviewer)
+    reviewer.ask("{\"type\":\"note\",\"on\":{\"inquiry\":${lab.at(reviewer.opened, "review.inquiries.0.id")?}}}", "Really?")?
+    let _ = reviewer.send("ask")?
+    // The host went away and came back: another process is asked about the old task.
+    lab.same(host.talk.end()?, 0, "the exit code")?
+    let again = Agent.start(w.cmd(["mcp"]), true, TAKES_TASKS)?
+    defer Agent.close(move again)
+    let asked = again.outcome("wait_for_review", id)?
+    lab.like(asked, "{\"decision\":\"asked\",\"followups\":[{\"asks\":\"Really?\",\"summary\":\"Because.\"}]}", "the question")?
+    lab.has(lab.text(asked, "next")?, "that call then waits, as a task", "what to do next")?
+
+    let reply = task_id(again.raw("reply_to_followups", with(opened, "\"replies\":[{\"followup_id\":${lab.at(asked, "followups.0.followup_id")?},\"reply\":\"Yes.\"}]")?)?)?
+    let _ = reviewer.send("approve")?
+    let ended = again.outcome("reply_to_followups", reply)?
+    lab.like(ended, "{\"decision\":\"approved\",\"replied\":1}", "how the reply's wait ended")?
+    let message = lab.text(ended, "message")?
+    lab.check(message.starts_with("Your reply is under its follow-up"), "the call is not said again: $message")?
+    lab.has(message, "What the user did after that", "the words")?
+}
+
+priv fn mcp_flags() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { lab.Error } {
+    let w = checkout()?
+    defer lab.World.close(move w)
+    let host = Agent.start(w.cmd(["mcp", "--no-tasks", "--wait", "0.02"]), true, TAKES_TASKS)?
+    defer Agent.close(move host)
+    lab.lacks(host.ask("tools/list", [])?, "as tasks", "the tools without tasks")?
+    let opened = host.open()?
+    let began = lab.now_ms()
+    lab.like(host.ok("wait_for_review", wait_args(opened)?)?, "{\"decision\":\"none\"}", "a wait of 1.2 seconds")?
+    lab.check(lab.now_ms() - began > 900, "the wait took ${lab.now_ms() - began} ms, and not the time it was given")?
+    lab.same(host.refusal("tasks/get", [("taskId", lab.quote("${lab.text(opened, "review_id")?}.x"))])?, -32_601, "the code for a method that is not there")?
+    for wait in ["soon", "0", "-1", "9999"] {
+        let r = w.run(["mcp", "--wait", wait.clone()])?
+        lab.same(r.code, 2, "the exit code of --wait $wait")?
+        lab.check(!r.err.is_empty(), "--wait $wait is refused without a word")?
+    }
+}

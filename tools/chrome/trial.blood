@@ -1,0 +1,196 @@
+namespace chrome
+
+// The driver on a page of its own: a frame in a sandbox, as Raven's review is, under a policy that lets no
+// script make another. Nothing of it touches the network.
+
+priv const OUTER: str = r#"<!doctype html><title>Outer</title><style>body{margin:0}iframe{position:absolute;left:100px;top:50px;width:700px;height:500px;border:3px solid;padding:7px}</style>
+<iframe sandbox="allow-scripts allow-forms allow-downloads" src="/frame"></iframe>
+<script>
+  let asks = false; addEventListener('message', (e) => { if (e.data === 'ask') asks = true; });
+  addEventListener('beforeunload', (e) => { if (asks) e.preventDefault(); });
+</script>"#
+
+priv const INNER: str = r#"<!doctype html><style>.row{height:20px}#deep{margin-top:1500px}#drawn{position:absolute;left:480px;top:0;width:200px;height:60px}#drawn button{pointer-events:none}</style>
+<button id="go" aria-label="Send comments">x</button><button>Send</button><button disabled>Never</button>
+<div id="drawn"><button>Drawn</button></div>
+<label>Files <input id="files"></label><textarea aria-label="Words"></textarea>
+<p class="row">Hello   <b>wide</b> world</p><p class="row" hidden>Hello hidden</p><script>const words = 'Hello script';</script>
+<section aria-label="name: Hello"><h2>Hello</h2></section>
+<button id="deep">Far down</button><button id="save">Save</button><button id="ask">Ask</button>
+<script>
+  globalThis.did = [];
+  const say = (what) => did.push(what);
+  go.onclick = (e) => say(`go ${e.detail} ${e.shiftKey} ${e.isTrusted}`);
+  drawn.onclick = () => say('drawn');
+  deep.onclick = () => say('deep');
+  files.onkeydown = (e) => { say(`${e.key} ${e.code} ${e.keyCode} ${e.ctrlKey} ${e.shiftKey}`); };
+  save.onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['whole é'])); a.download = 'review.html'; a.click(); };
+  ask.onclick = () => parent.postMessage('ask', '*');
+  setTimeout(() => { const late = document.createElement('p'); late.id = 'late'; late.textContent = 'Late'; document.body.append(late); }, 200);
+</script>"#
+
+priv const POLICY: str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+
+priv fn fixture(mut b: Browser, options: PageOptions) -> (Page, Frame) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let p = b.page(options)?
+    b.serve(p, "http://a.test/", Reply { headers: [("content-type", "text/html")], body: OUTER })?
+    b.serve(p, "http://a.test/frame*", Reply { headers: [("content-type", "text/html; charset=utf-8"), ("content-security-policy", POLICY)], body: INNER })?
+    b.goto(p, "http://a.test/")?
+    let f = b.frame(p, "/frame")?
+    b.wait(f.css("#late"))?
+    (p, f)
+}
+
+priv fn refused<T>(move got: Result<T, lab.Error>, part: str) fails { lab.Error } {
+    match got {
+        .Ok(_) => fail trouble("Nothing was wrong, but it should say: $part"),
+        .Err(e) => lab.has(e.message, part, "why it failed")?,
+    }
+}
+
+priv fn finds(mut b: Browser) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let (p, f) = fixture(mut b, PageOptions { dark: true, reduced_motion: true, wait_ms: 1500 })?
+    lab.same(b.title(p)?, "Outer", "title")?
+    lab.same(b.eval(f, "[origin, matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('(prefers-reduced-motion: reduce)').matches]")?, "[\"null\",true,true]", "what the frame knows")?
+    lab.same(b.eval_str(f, "new Promise((ok) => setTimeout(() => { try { new Function('')(); ok('in'); } catch { ok('refused'); } }))")?, "refused", "the policy")?
+    lab.same(b.count(f.button("Send"))?, 2, "buttons that say Send")?
+    lab.same(b.count(f.button("=Send"))?, 1, "the button Send")?
+    lab.same(b.count(f.button("/^send c/i"))?, 1, "by an expression")?
+    lab.same(b.count(f.role("region", "name: hello").role("heading", ""))?, 1, "inside another")?
+    lab.same(b.texts(f.css(".row").has("hello wide"))?, ["Hello   wide world"], "with text")?
+    lab.same(b.count(f.text("Hello"))?, 3, "innermost with that text")?
+    lab.same(b.count(f.css(".row").and(f.text("hidden")).or(f.css("h2")))?, 2, "and, or")?
+    lab.same(b.visible(f.css(".row").last())?, false, "a hidden one")?
+    lab.same(b.disabled(f.button("Never"))?, true, "disabled")?
+    lab.same(b.attr(f.css("#go"), "aria-label")?, .Some("Send comments"), "attribute")?
+    lab.same(b.attr(f.css("#go"), "title")?, .None, "no attribute")?
+    refused(try b.wait(f.button("Send")), "strict: 2 elements")?
+    refused(try b.click(f.button("Never")), "it is disabled")?
+    refused(try b.wait_for(f.css("#none"), .Visible, 100), "never visible in 100 ms")?
+    refused(try b.until_for(f, "did.length > 90", 100), "It was false")?
+    refused(try b.eval(f, "missing.thing"), "missing is not defined")?
+    lab.same(b.noise(p), [], "noise")?
+    b.close_page(p)?
+}
+
+priv fn presses(mut b: Browser) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let (p, f) = fixture(mut b, PageOptions {})?
+    b.click(f.css("#go"))?
+    b.click_with(f.css("#go"), Click { count: 2, mods: "Shift" })?
+    b.press_at(f.button("Drawn"))?
+    b.click(f.button("Far down"))?
+    lab.same(b.eval(f, "did.splice(0)")?, r#"["go 1 false true","go 1 true true","go 2 true true","drawn","deep"]"#, "clicks")?
+    let r = b.box(f.css("#drawn"))?
+    lab.same((r.x, r.width), (590.0, 200.0), "a box on the page")?
+    b.click(f.label("Files"))?
+    b.key(p, "Control+Enter")?
+    b.key(p, "Shift+ArrowDown")?
+    b.key(p, "?")?
+    b.type(p, "aB é漢")?
+    lab.same(b.value(f.label("Files"))?, "?aB é漢", "typed")?
+    lab.same(b.eval(f, "did.splice(0).slice(0, 6)")?, r#"["Control ControlLeft 17 true false","Enter Enter 13 true false","Shift ShiftLeft 16 false true","ArrowDown ArrowDown 40 false true","? Slash 191 false false","a KeyA 65 false false"]"#, "keys")?
+    b.fill(f.css("#files"), "new")?
+    lab.same(b.value(f.css("#files"))?, "new", "filled")?
+    b.fill(f.css("#files"), "")?
+    lab.same(b.value(f.css("#files"))?, "", "emptied")?
+    b.click(f.label("Words"))?
+    b.type(p, "one\ntwo")?
+    lab.same(b.value(f.css("textarea"))?, "one\ntwo", "lines")?
+    b.resize(p, 390, 700)?
+    b.until(p.main(), "innerWidth === 390")?
+    b.close_page(p)?
+}
+
+priv fn asks(mut b: Browser) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let (p, f) = fixture(mut b, PageOptions { dialogs: .Hold })?
+    b.click(f.css("#ask"))?
+    b.click(f.css("#files"))?
+    b.reload_start(p)?
+    lab.same(b.dialog(p)?.kind, "beforeunload", "what it asks")?
+    b.answer_dialog(p, false)?
+    b.type(p, "still here")?
+    lab.same(b.value(f.css("#files"))?, "still here", "it stayed")?
+    b.close_start(p)?
+    let _ = b.dialog(p)?
+    b.answer_dialog(p, false)?
+    let before = b.loads(p)
+    b.reload_start(p)?
+    let _ = b.dialog(p)?
+    b.answer_dialog(p, true)?
+    b.wait_load(p, before)?
+    let again = b.frame(p, "/frame")?
+    b.wait(again.css("#late"))?
+    lab.same(b.value(again.css("#files"))?, "", "loaded again")?
+    b.close_page(p)?
+}
+
+priv fn saves(mut b: Browser, dir: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let (p, f) = fixture(mut b, PageOptions {})?
+    b.click(f.button("Save"))?
+    let d = b.download(p)?
+    lab.same(d.name, "review.html", "its name")?
+    lab.same(lab.read(d.path)?, "whole é", "what is in it")?
+    b.shot(p, "$dir/x.png")?
+    let png = std.sys.Fs.read("$dir/x.png") catch { std.sys.IoError { .. } => fail trouble("no picture") }
+    lab.check(png.len() > 1000 && png[1] == 'P', "a picture")?
+    b.close_page(p)?
+}
+
+priv fn hears(mut b: Browser) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    let (p, f) = fixture(mut b, PageOptions { script: "globalThis.early = 1" })?
+    lab.same(b.eval_u64(f, "early")?, 1, "a script of ours came first")?
+    b.eval(f, "(setTimeout(() => { throw new Error('thrown late'); }), console.error('said', 2, new Error('three')), console.log('fine'), 1)")?
+    b.until(f, "new Promise((ok) => setTimeout(() => ok(true), 50))")?
+    let noise = std.text.join(b.noise(p), "\n")
+    lab.has(noise, "thrown late", "exceptions")?
+    lab.has(noise, "said 2 Error: three", "the console")?
+    lab.lacks(noise, "fine", "the console")?
+    b.clear_noise(p)
+    b.bind(p, "tell")?
+    b.eval(f, "(tell('open', { a: 1 }).then((v) => { globalThis.told = v; }), tell('no').catch((e) => { globalThis.why = e.message; }), 1)")?
+    let .Some(call) = b.take_call(p, 2000)? else { fail trouble("no call") }
+    lab.same((call.name.clone(), call.args.clone()), ("tell", r#"["open",{"a":1}]"#), "a call")?
+    b.answer_call(call, "{\"b\":2}")?
+    let .Some(other) = b.take_call(p, 2000)? else { fail trouble("no second call") }
+    b.refuse_call(other, "not \"now\"")?
+    lab.same(b.until(f, "globalThis.told && globalThis.why && [told.b, why]")?, r#"[2,"not \"now\""]"#, "answers")?
+    b.reload(p)?
+    b.until(b.frame(p, "/frame")?, "typeof tell === 'function'")?
+    lab.same(b.requests(p).contains("http://a.test/frame"), true, "what was asked for")?
+    lab.same(b.noise(p), [], "noise")?
+    b.close_page(p)?
+}
+
+priv fn apart(mut b: Browser, dir: str) needs { std.sys.Clock, std.sys.Fs } fails { lab.Error } {
+    lab.write("$dir/a.html", "<!doctype html><meta charset=utf-8><title>From disk</title><p>Text")?
+    let one = b.page(PageOptions { offline: true })?
+    let two = b.page(PageOptions { offline: true })?
+    let same = b.page(PageOptions { beside: .Some(one) })?
+    for p in [one, two, same] { b.goto(p, "file://$dir/a.html")? }
+    b.eval(one.main(), "(localStorage.kept = 'yes', 1)")?
+    lab.same(b.eval(two.main(), "localStorage.kept ?? null")?, "null", "another context")?
+    lab.same(b.eval_str(same.main(), "localStorage.kept")?, "yes", "the same context")?
+    lab.same(b.eval_str(one.main(), "fetch('http://127.0.0.1:1/').then(() => 'in', () => 'refused')")?, "refused", "offline")?
+    b.reload(one)?
+    lab.same(b.eval_str(one.main(), "localStorage.kept")?, "yes", "kept over a reload")?
+    b.close_page(one)?
+    b.wait(same.main().text("Text"))?
+    b.close_page(same)?
+    b.close_page(two)?
+}
+
+/// Runs the driver's own cases, and answers the exit code. It is no `main`: a package others use may not take the machine by itself.
+pub fn try_driver() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { lab.Error } {
+    let dir = std.r#test.TempDir.with_prefix("chrome-driver-") catch { std.sys.IoError { kind, .. } => fail trouble(kind.message()) }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let b = open()?
+    defer Browser.close(move b)
+    let s = lab.Suite.new("Chrome driver")
+    s.case("elements are found by what they are and say", try finds(mut b))
+    s.case("the mouse and the keys arrive in a sandboxed frame", try presses(mut b))
+    s.case("a page that asks before it goes is answered", try asks(mut b))
+    s.case("a file saved from a frame, and a picture", try saves(mut b, dir.path()))
+    s.case("noise, calls and scripts of ours", try hears(mut b))
+    s.case("contexts are apart, also from disk and offline", try apart(mut b, dir.path()))
+    s.finish()
+}

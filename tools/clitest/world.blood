@@ -1,0 +1,154 @@
+namespace clitest
+
+/// A checkout with one change in it, and a home where no other raven is.
+priv fn world() -> lab.World needs { Machine } fails { lab.Error } {
+    let w = lab.World.new()?
+    errdefer lab.World.close(move w)
+    w.write("a.go", "package a\n\nfunc A() string {\n\treturn \"old\"\n}\n")?
+    w.write("b.txt", "one\n")?
+    let _ = w.git(["add", "."])?
+    let _ = w.git(["commit", "-qm", "one"])?
+    w.write("a.go", "package a\n\nfunc A() string {\n\treturn \"new\"\n}\n")?
+    w
+}
+
+/// Another port than the usual, where a reviewer's own raven may be.
+priv fn settings(w: lab.World, port: u64, more: str) needs { Machine } fails { lab.Error } { lab.write("${w.dir}/config/raven/config.toml", "[web]\nport = $port\n$more\n")? }
+
+/// Runs it, and has it leave with that.
+priv fn leaves(w: lab.World, code: i64, args: Vec<str>) -> lab.Ran needs { Machine } fails { lab.Error } { left_with(w.run(args)?, code, args)? }
+
+/// The same, with this in its environment.
+priv fn leaves_in(w: lab.World, code: i64, args: Vec<str>, name: str, value: str) -> lab.Ran needs { Machine } fails { lab.Error } {
+    let cmd = w.cmd(args)
+    lab.env_set(mut cmd.env, name, value)
+    left_with(lab.run(cmd)?, code, args)?
+}
+
+priv fn left_with(r: lab.Ran, code: i64, args: Vec<str>) -> lab.Ran fails { lab.Error } {
+    let what = "raven ${std.text.join(args, " ")}"
+    if r.code != code { fail lab.trouble("$what left with ${r.code}, not $code. It said:\n${r.out}\n${r.err}") }
+    // Standard output has the answer and nothing else, so what couldn't be asked says nothing there.
+    if code == 1 || code == 2 { lab.same(r.out, "", "standard output of $what")? }
+    lab.Ran { code: r.code, out: r.out.clone(), err: r.err.clone() }
+}
+
+/// Where the page is, of a review that nobody waits for.
+priv fn page_link(w: lab.World) -> str needs { Machine } fails { lab.Error } { leaves(w, 0, ["review", "--no-wait"])?.out.trim().clone() }
+
+/// Where the page is, once the command says so.
+priv fn link_of(mut c: lab.Proc) -> str needs { Machine } fails { lab.Error } {
+    let link = ""
+    lab.until<lab.Error>("a link", 15_000) { =>
+        c.pump(0)?
+        link = link_in("${c.err()}${c.out()}")
+        !link.is_empty()
+    } catch { lab.Error { message } => fail lab.trouble("$message. It said:\n${c.err()}") }
+    link
+}
+
+/// `http://127.0.0.1:PORT/r/KEY/`, whole.
+priv fn link_in(text: str) -> str {
+    let a = text.find("http://127.0.0.1:") catch { NotFound => return "" }
+    let end = a + 17
+    let slashes: u64 = 0
+    while end < text.len() && slashes < 3 {
+        let b = text.byte(end)
+        if b == '/' { slashes += 1 } else if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || b == 'r') { return "" }
+        end += 1
+    }
+    if slashes == 3 { text[a..end].clone() } else { "" }
+}
+
+priv fn waits(mut c: lab.Proc) needs { Machine } fails { lab.Error } {
+    lab.until<lab.Error>("it waits for an answer", 15_000) { => c.pump(0)?; c.err().contains("Waiting for an answer") } catch {
+        lab.Error { message } => fail lab.trouble("$message. It said:\n${c.err()}")
+    }
+}
+
+/// How a command that was started leaves.
+priv fn ends(mut c: lab.Proc, code: i64, within_ms: u64) -> str needs { Machine } fails { lab.Error } {
+    lab.same(c.wait(within_ms)?, code, "how it left, having said \"${c.err()}\"")?
+    c.out()
+}
+
+/// Several of the same at once. Each leaves well, and says what the first does.
+priv fn together(w: lab.World, n: u64, args: Vec<str>) -> str needs { Machine } fails { lab.Error } {
+    let all: Vec<lab.Proc> = Vec.new_linear<lab.Proc>()
+    let started = try { for _ in 0..n { all.push_linear(w.start(args)?) } }
+    let said: Vec<str> = []
+    let wrong = if started is .Err(e) { e.message.clone() } else { "" }
+    std.Vec.drain_with(move all) { move p =>
+        let c = move p
+        match try c.wait(20_000) {
+            .Ok(0) => said.push(c.out()),
+            .Ok(code) => wrong = "one left with $code: ${c.err()}",
+            .Err(e) => wrong = e.message.clone(),
+        }
+        lab.Proc.close(move c)
+    }
+    if !wrong.is_empty() { fail lab.trouble(wrong) }
+    for s in said { lab.same(s, said[0], "what they all say")? }
+    said[0].clone()
+}
+
+/// What `raven background --json` says.
+priv fn standing(w: lab.World) -> str needs { Machine } fails { lab.Error } { leaves(w, 0, ["background", "--json"])?.out }
+
+/// How the background process that runs stands. When there is none, the failure has its log.
+priv fn running(w: lab.World) -> str needs { Machine } fails { lab.Error } {
+    let said = standing(w)?
+    if !lab.flag(said, "running")? {
+        fail lab.trouble("no background process runs. Its log:\n${lab.read("${w.dir}/state/raven-blood/background.log") ?? "(none)"}\nStill there:\n${listed(w)?}")
+    }
+    lab.at(said, "status")?
+}
+
+priv fn pid_in(status: str) -> u32 fails { lab.Error } { lab.num(status, "pid")?.to_u32() }
+
+priv fn background(w: lab.World) -> u32 needs { Machine } fails { lab.Error } { pid_in(running(w)?)? }
+
+priv fn listed(w: lab.World) -> str needs { Machine } fails { lab.Error } {
+    let out = ""
+    for p in w.processes()? { out.push("$p ${lab.command_line(p)?}\n") }
+    if out.is_empty() { "(nothing)" } else { out }
+}
+
+/// Those of this world whose command line has this in it.
+priv fn those(w: lab.World, args: str) -> Vec<u32> needs { Machine } fails { lab.Error } {
+    let out: Vec<u32> = []
+    for p in w.processes()? { if lab.command_line(p)?.contains(args) { out.push(p) } }
+    out
+}
+
+priv fn only(w: lab.World, args: str) -> u32 needs { Machine } fails { lab.Error } {
+    let found = those(w, args)?
+    if found.len() != 1 { fail lab.trouble("${found.len()} processes are \"$args\", among:\n${listed(w)?}") }
+    found[0]
+}
+
+priv fn review_process(w: lab.World) -> u32 needs { Machine } fails { lab.Error } { only(w, " background review")? }
+
+priv fn any_alive(pids: Vec<u32>) -> bool needs { Machine } fails { lab.Error } {
+    for p in pids { if lab.alive(p)? { return true } }
+    false
+}
+
+priv fn gone(pids: Vec<u32>, what: str, ms: u64) needs { Machine } fails { lab.Error } { lab.until<lab.Error>(what, ms) { => !any_alive(pids)? }? }
+
+priv fn nothing_left(w: lab.World, ms: u64) needs { Machine } fails { lab.Error } {
+    lab.until<lab.Error>("nothing of it is left", ms) { => w.processes()?.is_empty() } catch { lab.Error { message } => fail lab.trouble("$message. Still there:\n${listed(w)?}") }
+}
+
+priv fn socket_of(w: lab.World) -> str { "${w.dir}/run/raven-blood/background.sock" }
+
+/// It has begun to end: nobody can reach it any more, though it isn't gone.
+priv fn unreachable(w: lab.World) needs { Machine } fails { lab.Error } { lab.until<lab.Error>("it has no socket", 5000) { => !lab.exists(socket_of(w)) }? }
+
+priv const HUP: i32 = 1
+priv const INT: i32 = 2
+priv const KILL: i32 = 9
+priv const TERM: i32 = 15
+/// These two have other numbers on macOS.
+priv const STOP: i32 = if std.os.linux() { 19 } else { 17 }
+priv const CONT: i32 = if std.os.linux() { 18 } else { 19 }

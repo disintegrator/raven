@@ -1,0 +1,158 @@
+namespace hostcase
+
+priv const ANSWER_MS: u64 = 25_000
+priv const EVENT_MS: u64 = 10_000
+
+/// One `raven host`, spoken to as a pane does: a request a line, answers by their id, events as they come.
+pub linear struct Host {
+    pub proc: lab.Proc
+    /// The snapshot that was last opened.
+    pub snapshot: str
+    next: u64
+    /// Answers nobody asked for yet.
+    answers: Vec<str>
+    pub events: Vec<str>
+}
+
+/// Where the hosts of a world keep their reviews.
+pub fn shelf(w: lab.World) -> str { std.path.join(w.dir, "shelf") }
+
+pub fn Host.start(w: lab.World, flags: Vec<str>) -> Host needs { Checkout } fails { lab.Error } {
+    let args: Vec<str> = ["host", "--repo", w.repo.clone(), "--state", shelf(w)]
+    for f in flags { args.push(f.clone()) }
+    let proc = w.start(args)?
+    Host { proc, snapshot: "", next: 1, answers: [], events: [] }
+}
+
+pub fn Host.close(move h: Host) needs { Checkout } {
+    let Host { proc, .. } = move h
+    lab.Proc.close(move proc)
+}
+
+/// A JSON object, written a member at a time.
+pub struct Say { json: str }
+
+pub fn members() -> Say { Say { json: "{" } }
+pub fn say(kind: str) -> Say { members().text("type", kind) }
+
+pub fn Say.raw(s: Say, key: str, json: str) -> Say {
+    let comma = if s.json == "{" { "" } else { "," }
+    Say { json: "${s.json}$comma${lab.quote(key)}:$json" }
+}
+pub fn Say.text(s: Say, key: str, value: str) -> Say { s.raw(key, lab.quote(value)) }
+pub fn Say.num(s: Say, key: str, value: u64) -> Say { s.raw(key, "$value") }
+pub fn Say.flag(s: Say, key: str, value: bool) -> Say { s.raw(key, "$value") }
+pub fn Say.with(s: Say, key: str, value: Say) -> Say { s.raw(key, value.done()) }
+pub fn Say.done(s: Say) -> str { "${s.json}}" }
+
+pub fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// A command about the snapshot that is open.
+pub fn Host.about(h: Host, kind: str) -> Say { say(kind).text("snapshot_id", h.snapshot) }
+
+/// Sends without waiting, and gives the id to `hear`.
+pub fn Host.send(mut h: Host, command: Say) -> u64 needs { Checkout } fails { lab.Error } {
+    let id = h.next
+    h.next += 1
+    h.proc.line_out(members().num("id", id).with("command", command).done())?
+    id
+}
+
+/// The answer or the refusal of that id. Everything on standard output has to be a message.
+pub fn Host.hear(mut h: Host, id: u64) -> str needs { Checkout } fails { lab.Error } {
+    let until = lab.now_ms() + ANSWER_MS
+    while lab.now_ms() < until {
+        for i in 0..h.answers.len() {
+            if lab.num(h.answers[i], "id")? == id.to_i64() {
+                let .Some(found) = h.answers.try_remove(i) else { break }
+                return found
+            }
+        }
+        let _ = h.take_in(left(until))?
+    }
+    fail lab.trouble("no answer to request $id. ${h.proc.err()}")
+}
+
+priv fn left(until: u64) -> u64 needs { std.sys.Clock } {
+    let now = lab.now_ms()
+    if now < until { until - now } else { 0 }
+}
+
+/// Reads one message, if one comes in time.
+priv fn Host.take_in(mut h: Host, within_ms: u64) -> bool needs { Checkout } fails { lab.Error } {
+    let .Some(line) = h.proc.line(within_ms)? else { return false }
+    if lab.text(line, "type")? != "event" {
+        h.answers.push(line)
+        return true
+    }
+    // Language servers have tests of their own.
+    if lab.text(line, "event.type")? != "servers_changed" { h.events.push(lab.at(line, "event")?) }
+    true
+}
+
+/// Listens for that long, for what should not be said.
+pub fn Host.listen(mut h: Host, ms: u64) needs { Checkout } fails { lab.Error } {
+    let until = lab.now_ms() + ms
+    while lab.now_ms() < until { let _ = h.take_in(left(until))? }
+}
+
+pub fn Host.raw(mut h: Host, command: Say) -> str needs { Checkout } fails { lab.Error } {
+    let id = h.send(command)?
+    h.hear(id)?
+}
+
+/// What it answers, or a failure if it refuses.
+pub fn Host.ok(mut h: Host, command: Say) -> str needs { Checkout } fails { lab.Error } {
+    let m = h.raw(command)?
+    if lab.text(m, "type")? != "answer" { fail lab.trouble("refused ${command.done()}: $m") }
+    lab.at(m, "answer")?
+}
+
+pub fn Host.review(mut h: Host, command: Say) -> str needs { Checkout } fails { lab.Error } { lab.at(h.ok(command)?, "review")? }
+
+/// It has to refuse with that code, and a sentence. Gives the sentence.
+pub fn Host.no(mut h: Host, command: Say, code: str) -> str needs { Checkout } fails { lab.Error } {
+    let m = h.raw(command)?
+    let asked = lab.text(command.done(), "type")?
+    if lab.text(m, "type")? != "failed" { fail lab.trouble("$asked was not refused: ${command.done()}") }
+    lab.same(lab.text(m, "code")?, code, "the refusal of ${command.done()}")?
+    let message = lab.text(m, "message")?
+    lab.check(message.len() > 5, "$asked is refused with a sentence, not \"$message\"")?
+    message
+}
+
+/// Opens the change, and gives all of `opened`.
+pub fn Host.open(mut h: Host) -> str needs { Checkout } fails { lab.Error } { h.open_with(say("open"))? }
+
+pub fn Host.open_with(mut h: Host, command: Say) -> str needs { Checkout } fails { lab.Error } {
+    let opened = h.ok(command)?
+    h.snapshot = lab.text(opened, "change.snapshot_id")?
+    opened
+}
+
+/// The next event of that kind.
+pub fn Host.event(mut h: Host, kind: str) -> str needs { Checkout } fails { lab.Error } {
+    let until = lab.now_ms() + EVENT_MS
+    while lab.now_ms() < until {
+        for i in 0..h.events.len() {
+            if lab.text(h.events[i], "type")? == kind {
+                let .Some(found) = h.events.try_remove(i) else { break }
+                return found
+            }
+        }
+        let _ = h.take_in(left(until))?
+    }
+    fail lab.trouble("no $kind was said")
+}
+
+/// Ends its input, which has to end it, with 0.
+pub fn Host.end(mut h: Host) needs { Checkout } fails { lab.Error } {
+    h.proc.end()
+    lab.same(h.proc.wait(10_000)?, 0, "how it ended. ${h.proc.err()}")?
+}
+
+/// Ends it with no chance to say or write anything more.
+pub fn Host.kill(mut h: Host) needs { Checkout } fails { lab.Error } {
+    h.proc.kill()
+    let _ = h.proc.wait(10_000)?
+}

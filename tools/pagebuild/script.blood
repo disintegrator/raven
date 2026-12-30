@@ -1,0 +1,515 @@
+// Puts the page's JavaScript modules into one script. It takes the few forms of `import` and `export` that
+// these modules use, and refuses every other: a page that is built is one whose modules were all understood.
+// Nothing is renamed. Each module is a function of its own, and what it imports are that function's names.
+namespace pagebuild
+
+/// Why the page can't be built, as a sentence.
+@derive(std.Eq, std.Show)
+pub struct Stop { pub why: str }
+
+@derive(Copy, std.Eq)
+priv enum Kind {
+    Word
+    Number
+    /// A string, or the end of a template.
+    Text
+    /// A template up to a `${`. What is in it is one deeper.
+    Hole
+    Regex
+    Mark
+}
+
+@derive(Copy)
+priv struct Token {
+    kind: Kind
+    /// How many brackets and templates it is in.
+    depth: u64
+    start: u64
+    end: u64
+    /// It is not on the line of the one before.
+    first: bool
+}
+
+/// How deep templates may hold each other.
+priv const MAX_NESTING: u64 = 50
+
+priv struct Lexer {
+    file: str
+    source: str
+    at: u64 = 0
+    depth: u64 = 0
+    tokens: Vec<Token> = []
+}
+
+priv fn stop(why: str) -> Stop { Stop { why: why.clone() } }
+
+/// `file:line: what`.
+priv fn Lexer.stop(lx: Lexer, at: u64, what: str) -> Stop {
+    let line = std.text.count(lx.source[0..lx.source.floor_char_boundary(std.num.min(at, lx.source.len()))], "\n") + 1
+    Stop { why: "${lx.file}:$line: $what" }
+}
+
+priv fn Lexer.byte(lx: Lexer, i: u64) -> u8 { if i < lx.source.len() { lx.source.byte(i) } else { 0 } }
+
+priv fn Lexer.put(mut lx: Lexer, kind: Kind, start: u64, first: bool) {
+    lx.tokens.push(Token { kind, depth: lx.depth, start, end: lx.at, first })
+}
+
+priv fn word_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c == '#' || c >= 128 }
+
+priv fn word_byte(c: u8) -> bool { word_start(c) || (c >= '0' && c <= '9') }
+
+priv fn tokens_of(file: str, source: str) -> Vec<Token> fails { Stop } {
+    let lx = Lexer { file: file.clone(), source: source.clone() }
+    lx.code(false, 0)?
+    std.mem.take(mut lx.tokens)
+}
+
+/// Words that an expression follows, so that a `/` after one starts a regular expression.
+priv fn expects_value(word: str) -> bool {
+    match word {
+        "return" | "typeof" | "case" | "do" | "else" | "in" | "instanceof" | "new" | "void" | "delete" | "throw" | "await" | "yield" | "of" | "extends" | "default" => true,
+        _ => false,
+    }
+}
+
+/// Reads code to the end or, `inside` a template, to the `}` that ends its hole.
+priv fn Lexer.code(mut lx: Lexer, inside: bool, level: u64) fails { Stop } {
+    if level > MAX_NESTING { fail lx.stop(lx.at, "templates are nested too deep") }
+    // The bracket that closes each open one, and whether it holds the condition of an `if` or a loop.
+    let open: Vec<(u8, bool)> = []
+    let value = false
+    let after_dot = false
+    let condition = false
+    let first = true
+    loop {
+        let c = lx.byte(lx.at)
+        let next = lx.byte(lx.at + 1)
+        if lx.at >= lx.source.len() {
+            if inside || !open.is_empty() { fail lx.stop(lx.at, "a bracket is not closed") }
+            return
+        }
+        if c == '\n' { first = true; lx.at += 1; continue }
+        if c == ' ' || c == '\t' || c == '\r' { lx.at += 1; continue }
+        let start = lx.at
+        if c == '/' && next == '/' {
+            lx.at = lx.source.find_from("\n", start) ?? lx.source.len()
+            continue
+        }
+        if c == '/' && next == '*' {
+            let end = lx.source.find_from("*/", start + 2) catch { std.NotFound { .. } => fail lx.stop(start, "a comment is not closed") }
+            if lx.source[start..end].contains("\n") { first = true }
+            lx.at = end + 2
+            continue
+        }
+        let dot = after_dot
+        let held = condition
+        after_dot = false
+        condition = false
+        if c == '"' || c == '\'' {
+            lx.quoted()?
+            lx.put(.Text, start, first)
+            value = true
+        } else if c == '`' {
+            lx.template(first, level)?
+            value = true
+        } else if (c >= '0' && c <= '9') || (c == '.' && next >= '0' && next <= '9') {
+            while word_byte(lx.byte(lx.at)) || lx.byte(lx.at) == '.' || ((lx.byte(lx.at) == '-' || lx.byte(lx.at) == '+') && (lx.byte(lx.at - 1) | 32) == 'e' && (lx.byte(start + 1) | 32) != 'x') { lx.at += 1 }
+            lx.put(.Number, start, first)
+            value = true
+        } else if c == '\\' {
+            fail lx.stop(start, "a name is written with a backslash")
+        } else if word_start(c) {
+            while word_byte(lx.byte(lx.at)) { lx.at += 1 }
+            lx.put(.Word, start, first)
+            let word = lx.source[start..lx.at].clone()
+            value = dot || !expects_value(word)
+            condition = !dot && (word == "if" || word == "while" || word == "for" || word == "with")
+        } else if c == '/' && !value {
+            lx.regex()?
+            lx.put(.Regex, start, first)
+            value = true
+        } else if c == '(' || c == '[' || c == '{' {
+            lx.at += 1
+            lx.put(.Mark, start, first)
+            open.push((match c { '(' => ')', '[' => ']', _ => '}' }, held))
+            lx.depth += 1
+            value = false
+        } else if c == ')' || c == ']' || c == '}' {
+            if inside && open.is_empty() && c == '}' { return }
+            let (closes, was_condition) = open.pop() catch { std.NotFound { .. } => fail lx.stop(start, "a bracket closes nothing") }
+            if closes != c { fail lx.stop(start, "a bracket closes another kind") }
+            lx.depth -= 1
+            lx.at += 1
+            lx.put(.Mark, start, first)
+            value = !was_condition
+        } else {
+            let doubled = (c == '+' && next == '+') || (c == '-' && next == '-')
+            lx.at += if doubled || (c == '=' && next == '>') { 2 } else { 1 }
+            lx.put(.Mark, start, first)
+            after_dot = c == '.'
+            // `x++` and `x!` leave what was a value one.
+            if !doubled { value = false }
+        }
+        first = false
+    }
+}
+
+priv fn Lexer.quoted(mut lx: Lexer) fails { Stop } {
+    let start = lx.at
+    let quote = lx.byte(start)
+    lx.at += 1
+    while lx.byte(lx.at) != quote {
+        if lx.at >= lx.source.len() || lx.byte(lx.at) == '\n' { fail lx.stop(start, "a string is not closed") }
+        lx.at += if lx.byte(lx.at) == '\\' { 2 } else { 1 }
+    }
+    lx.at += 1
+}
+
+priv fn Lexer.regex(mut lx: Lexer) fails { Stop } {
+    let start = lx.at
+    let class = false
+    lx.at += 1
+    loop {
+        let c = lx.byte(lx.at)
+        if lx.at >= lx.source.len() || c == '\n' { fail lx.stop(start, "a regular expression is not closed") }
+        if c == '\\' { lx.at += 2; continue }
+        if c == '/' && !class { break }
+        if c == '[' { class = true } else if c == ']' { class = false }
+        lx.at += 1
+    }
+    lx.at += 1
+    while word_byte(lx.byte(lx.at)) { lx.at += 1 }
+}
+
+priv fn Lexer.template(mut lx: Lexer, first: bool, level: u64) fails { Stop } {
+    let start = lx.at
+    let opening = start
+    let leads = first
+    lx.at += 1
+    loop {
+        let c = lx.byte(lx.at)
+        if lx.at >= lx.source.len() { fail lx.stop(opening, "a template is not closed") }
+        if c == '\\' { lx.at += 2; continue }
+        lx.at += 1
+        if c == '`' { lx.put(.Text, start, leads); return }
+        if c == '$' && lx.byte(lx.at) == '{' {
+            lx.at += 1
+            lx.put(.Hole, start, leads)
+            lx.depth += 1
+            lx.code(true, level + 1)?
+            lx.depth -= 1
+            // The `}` begins the next piece.
+            start = lx.at
+            leads = false
+            lx.at += 1
+        }
+    }
+}
+
+// Modules -------------------------------------------------------------------------------------------
+
+/// A module by its name in the graph, such as `browser/page.js`.
+pub struct Module { pub name: str, pub source: str }
+
+/// A name that a module takes from another, and what it calls it.
+priv struct Taken { name: str, own: str }
+
+priv struct Import {
+    from: str
+    /// `* as own`, or else `names`.
+    whole: Option<str>
+    names: Vec<Taken>
+}
+
+priv struct Parsed {
+    name: str
+    imports: Vec<Import>
+    exports: Vec<str>
+    /// The code without its imports, its `export`s and its comments.
+    body: str
+}
+
+/// Reads the tokens of one module.
+priv struct Reader { name: str, source: str, tokens: Vec<Token> }
+
+priv fn Reader.text(r: Reader, i: u64) -> str {
+    let .Some(t) = r.tokens.get_cloned(i) else { return "" }
+    r.source[t.start..t.end].clone()
+}
+
+priv fn Reader.kind(r: Reader, i: u64) -> Kind {
+    let .Some(t) = r.tokens.get_cloned(i) else { return .Mark }
+    t.kind
+}
+
+priv fn Reader.stop(r: Reader, i: u64, what: str) -> Stop {
+    let at = if r.tokens.get_cloned(i) is .Some(t) { t.start } else { r.source.len() }
+    Lexer { file: r.name.clone(), source: r.source.clone() }.stop(at, what)
+}
+
+priv fn Reader.word(r: Reader, i: u64) -> str fails { Stop } {
+    if !(r.kind(i) is .Word) { fail r.stop(i, "a name should be here") }
+    let word = r.text(i)
+    match word {
+        "default" | "import" | "export" | "from" | "as" | "let" | "var" | "const" | "function" | "class" | "async" | "await" => fail r.stop(i, "\"$word\" can't be a name here"),
+        _ => word,
+    }
+}
+
+priv fn Reader.expect(r: Reader, i: u64, what: str) fails { Stop } {
+    if r.text(i) != what { fail r.stop(i, "\"$what\" should be here") }
+}
+
+/// `{ a, b as c, }`. Gives the names and the token after it.
+priv fn Reader.names(r: Reader, from: u64) -> (Vec<Taken>, u64) fails { Stop } {
+    r.expect(from, "{")?
+    let out: Vec<Taken> = []
+    let i = from + 1
+    while r.text(i) != "}" {
+        let name = r.word(i)?
+        i += 1
+        let own = name.clone()
+        if r.text(i) == "as" {
+            own = r.word(i + 1)?
+            i += 2
+        }
+        out.push(Taken { name, own })
+        if r.text(i) == "," { i += 1 } else { r.expect(i, "}")? }
+    }
+    if out.is_empty() { fail r.stop(from, "nothing is named here") }
+    (out, i + 1)
+}
+
+priv fn parse(m: Module) -> Parsed fails { Stop } {
+    let r = Reader { name: m.name.clone(), source: m.source.clone(), tokens: tokens_of(m.name, m.source)? }
+    let imports: Vec<Import> = []
+    let exports: Vec<str> = []
+    // Which tokens are left out of the body.
+    let gone: Vec<bool> = Vec.filled(r.tokens.len(), false)
+    let i: u64 = 0
+    while i < r.tokens.len() {
+        let t = r.tokens[i]
+        let word = if t.kind is .Word { r.text(i) } else { "" }
+        // A member or a key of that name is none of this.
+        let plain = (i == 0 || r.text(i - 1) != ".") && r.text(i + 1) != ":"
+        if word == "import" && plain {
+            if t.depth != 0 || r.text(i + 1) == "(" || r.text(i + 1) == "." { fail r.stop(i, "import() and import.meta are not taken") }
+            if !t.first { fail r.stop(i, "an import should start its line") }
+            let (found, end) = read_import(r, i)?
+            imports.push(found)
+            for k in i..end { gone[k] = true }
+            i = end
+            continue
+        }
+        if word == "await" && plain && t.depth == 0 { fail r.stop(i, "a module can't wait for something while it loads") }
+        if word == "export" && plain {
+            if t.depth != 0 || !t.first { fail r.stop(i, "an export should start its line") }
+            gone[i] = true
+            if r.text(i + 1) == "{" {
+                let (names, end) = r.names(i + 1)?
+                for n in names {
+                    if n.name != n.own { fail r.stop(i, "an export under another name is not taken") }
+                    exports.push(n.name.clone())
+                }
+                if r.text(end) == "from" { fail r.stop(end, "an export from another module is not taken") }
+                if r.text(end) == ";" { end += 1 } else if end < r.tokens.len() && !r.tokens[end].first { fail r.stop(end, "a new line should start here") }
+                for k in i..end { gone[k] = true }
+                i = end
+                continue
+            }
+            exports.push(read_export(r, i + 1)?)
+        }
+        i += 1
+    }
+    let seen: Set<str> = Set.new()
+    for e in exports { if !seen.insert(e.clone()) { fail stop("${m.name} exports $e twice") } }
+    Parsed { name: m.name.clone(), imports, exports, body: without_comments(r, gone)? }
+}
+
+/// `import * as a from 'x'` and `import { a, b as c } from 'x'`. Gives the token after it.
+priv fn read_import(r: Reader, i: u64) -> (Import, u64) fails { Stop } {
+    let whole: Option<str> = .None
+    let names: Vec<Taken> = []
+    let at = i + 1
+    if r.text(at) == "*" {
+        r.expect(at + 1, "as")?
+        whole = .Some(r.word(at + 2)?)
+        at += 3
+    } else if r.text(at) == "{" {
+        let (found, end) = r.names(at)?
+        names = found
+        at = end
+    } else {
+        fail r.stop(i, "only \"import * as name\" and \"import { names }\" are taken")
+    }
+    r.expect(at, "from")?
+    let quoted = r.text(at + 1)
+    if !(r.kind(at + 1) is .Text) || quoted.starts_with("`") || quoted.contains("\\") { fail r.stop(at + 1, "the module should be named by a plain string") }
+    let end = at + 2
+    if r.text(end) == ";" { end += 1 } else if end < r.tokens.len() && !r.tokens[end].first { fail r.stop(end, "a new line should start here") }
+    (Import { from: resolve(r, at + 1, quoted[1..quoted.len() - 1])?, whole, names }, end)
+}
+
+/// `./x.js` is beside the module, `built:js/x.js` is Blood's, as this build changed it.
+priv fn resolve(r: Reader, i: u64, name: str) -> str fails { Stop } {
+    let (folder, file): (str, str) = if name.starts_with("./") {
+        ((r.name.split("/"))[0].clone(), name[2..].clone())
+    } else if name.starts_with("built:js/") {
+        ("js", name[9..].clone())
+    } else {
+        fail r.stop(i, "\"$name\" is no module of the page's")
+    }
+    if !file.ends_with(".js") || file.contains("/") || file.contains("..") { fail r.stop(i, "\"$name\" is no module of the page's") }
+    "$folder/$file"
+}
+
+/// The name that `const`, `function`, `async function` or `class` gives, at token `i`.
+priv fn read_export(r: Reader, i: u64) -> str fails { Stop } {
+    let kind = r.text(i)
+    if kind == "class" { return r.word(i + 1)? }
+    if kind == "async" { r.expect(i + 1, "function")? }
+    if kind == "function" || kind == "async" {
+        let at = if kind == "async" { i + 2 } else { i + 1 }
+        return r.word(if r.text(at) == "*" { at + 1 } else { at })?
+    }
+    // What is exported is given once, when the module has run. A `let` could change after that.
+    if kind != "const" { fail r.stop(i, "only a const, a function or a class can be exported where it is written") }
+    let name = r.word(i + 1)?
+    r.expect(i + 2, "=")?
+    // One name for each `export const`: a second one would not be exported.
+    let k = i + 3
+    while k < r.tokens.len() {
+        let t = r.tokens[k]
+        if t.depth == 0 {
+            if r.text(k) == "," { fail r.stop(k, "an exported const should give one name") }
+            if r.text(k) == ";" || (t.first && k > i + 3 && !goes_on(r, k)) { break }
+        }
+        k += 1
+    }
+    name
+}
+
+/// Whether the statement goes on at token `k`, though it is on a new line.
+priv fn goes_on(r: Reader, k: u64) -> bool {
+    let c = r.text(k)
+    let before = r.text(k - 1)
+    let closes = c == ")" || c == "]" || c == "}"
+    let joins = r.kind(k) is .Mark && c != "{" && c != "++" && c != "--"
+    let waits = r.kind(k - 1) is .Mark && before != ")" && before != "]" && before != "}" && before != "++" && before != "--"
+    closes || joins || waits
+}
+
+/// The code without the tokens that are `gone`, and with no more space between the others than they need. A
+/// line that ended still ends, wherever that could end a statement.
+priv fn without_comments(r: Reader, gone: Vec<bool>) -> str fails { Stop } {
+    let out = std.bytes.Bytes.with_capacity(r.source.len())
+    let last: Option<u64> = .None
+    let broke = false
+    for i in 0..r.tokens.len() {
+        let t = r.tokens[i]
+        if t.first { broke = true }
+        if gone[i] { continue }
+        let text = r.source[t.start..t.end]
+        if last is .Some(k) && r.tokens[k].end != t.start {
+            let before = r.source.byte(r.tokens[k].end - 1)
+            let after = text.byte(0)
+            let opens = !(r.tokens[k].kind is .Text | .Regex) && std.text.contains("{([,;", std.text.from_scalar(before.to_u32()))
+            let shuts = t.kind is .Mark && (after == ')' || after == ']' || after == '}')
+            // A hole and the end of its template hold their code as it is.
+            let hole = r.tokens[k].kind is .Hole || (t.kind is .Text | .Hole && after == '}')
+            if opens || shuts || hole {
+                ()
+            } else if broke {
+                out.push_byte('\n')
+            } else if !(joins_nothing(r.tokens[k], before) || joins_nothing(t, after)) {
+                out.push_byte(' ')
+            }
+        }
+        out.push_str(text)
+        last = .Some(i)
+        broke = false
+    }
+    let body = out.to_str() catch { std.Malformed { .. } => fail stop("${r.name} is not UTF-8") }
+    // Read again, it has to be the same code: that is what makes the rest of this safe to get wrong.
+    let kept: Vec<u64> = [i for i in 0..r.tokens.len() if !gone[i]]
+    let again = tokens_of(r.name, body)?
+    let same = again.len() == kept.len()
+    if same {
+        for i in 0..kept.len() {
+            let t = r.tokens[kept[i]]
+            if r.source[t.start..t.end] != body[again[i].start..again[i].end] || !(t.kind == again[i].kind) { same = false }
+        }
+    }
+    if !same { fail stop("${r.name} does not read the same without its comments") }
+    body
+}
+
+/// Whether nothing next to this mark could be read as part of it.
+priv fn joins_nothing(t: Token, c: u8) -> bool {
+    t.kind is .Mark && (c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == ';' || c == ':' || c == '=' || (c == '>' && t.end - t.start == 2))
+}
+
+/// One script of all that `entry` needs, each module run once, after those it imports. `find` gives a
+/// module's source by its name.
+pub fn bundle(entry: str, modules: Vec<Module>) -> str fails { Stop } {
+    let order: Vec<Parsed> = []
+    let done: Map<str, u64> = Map.new()
+    let path: Vec<str> = []
+    visit(entry, modules, mut order, mut done, mut path)?
+    for m in modules { if !done.contains(m.name) { fail stop("${m.name} is used by no module") } }
+    // A function called with nothing has no `this`, and `use strict` holds in all of it: as in a module.
+    let out = "(function(){\"use strict\";\n"
+    for i in 0..order.len() {
+        let m: view Parsed = order[i]
+        out.push("const m$i=(function(){")
+        for n in m.imports {
+            let from = done.lookup(n.from) ?? fail stop("${n.from} was not read")
+            if n.whole is .Some(own) { out.push("const $own=m$from;") } else {
+                for t in n.names { if !order[from].exports.contains(t.name) { fail stop("${m.name} imports ${t.name}, which ${n.from} does not export") } }
+                out.push("const {${std.text.join([if t.name == t.own { t.name.clone() } else { "${t.name}:${t.own}" } for t in n.names], ",")}}=m$from;")
+            }
+        }
+        out.push("\n${m.body}\n")
+        // Frozen, as what a module gives is.
+        out.push("return Object.freeze({${std.text.join(m.exports, ",")}})})();\n")
+    }
+    out.push("})();")
+    out
+}
+
+/// Reads `name` and, before it, what it imports.
+priv fn visit(name: str, modules: Vec<Module>, mut order: Vec<Parsed>, mut done: Map<str, u64>, mut path: Vec<str>) fails { Stop } {
+    if done.contains(name) { return }
+    if path.contains(name) { fail stop("${std.text.join(path, ", ")} and $name import each other in a circle") }
+    path.push(name.clone())
+    let found: Option<Module> = .None
+    for m in modules { if m.name == name { found = .Some(m.clone()) } }
+    let .Some(m) = found else { fail stop("${path[path.len() - 1]} is no module of the page's") }
+    let parsed = parse(m)?
+    for i in parsed.imports { visit(i.from, modules, mut order, mut done, mut path)? }
+    let _ = path.pop() ?? ""
+    done.insert(name.clone(), order.len())
+    order.push(move parsed)
+}
+
+/// The script as it may stand in HTML, where `</script` ends it and `<!--` changes how it ends. Both can only
+/// be in a string, a template or a regular expression, and mean the same there when they are written so.
+pub fn for_html(script: str) -> str fails { Stop } {
+    for t in tokens_of("the script", script)? {
+        // Between tokens there is only space. Marks that make one of these would be code.
+        if t.kind is .Mark && (script[t.start..].starts_with("<!--") || std.text.ascii_lower_str(script[t.start..script.floor_char_boundary(std.num.min(t.start + 8, script.len()))].clone()) == "</script") { fail stop("the script has \"<!--\" or \"</script\" outside a string") }
+    }
+    let out = std.bytes.Bytes.with_capacity(script.len() + 64)
+    let i: u64 = 0
+    while i < script.len() {
+        let c = script.byte(i)
+        if c == '<' && script[i..].starts_with("<!--") { out.push_str("\\x3C"); i += 1; continue }
+        out.push_byte(c)
+        i += 1
+        if c == '<' && i + 7 <= script.len() && script.byte(i) == '/' && script.is_char_boundary(i + 7) && std.text.ascii_lower_str(script[i..i + 7].clone()) == "/script" { out.push_byte('\\') }
+    }
+    let safe = out.to_str() catch { std.Malformed { .. } => fail stop("the script is not UTF-8") }
+    if safe.contains("<!--") || std.text.ascii_lower_str(safe).contains("</script") { fail stop("the script could not be made safe for HTML") }
+    safe
+}

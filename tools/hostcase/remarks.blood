@@ -1,0 +1,256 @@
+// What the reviewer marks and writes, and what becomes of it when the code changes.
+namespace hostcase
+
+pub fn marks() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    w.write("new.go", "package n\n")?
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let a = unit_of(change, "a.go")?
+    let key = lab.text(a, "key")?
+    let _ = h.no(h.about("set_viewed").text("unit", key).text("fingerprint", "head:other").flag("viewed", true), "conflict")?
+    let _ = h.no(h.about("set_viewed").text("unit", "zz#").text("fingerprint", "").flag("viewed", true), "not_found")?
+    let _ = h.view(a, true)?
+    let _ = h.view(unit_of(change, "b.go")?, true)?
+    lab.same(lab.num(h.view(unit_of(change, "new.go")?, true)?, "revision")?, 3, "the revision after three marks")?
+    lab.same(lab.num(h.view(a, true)?, "revision")?, 3, "the revision after the same mark again")?
+    h.end()?
+
+    // One edited, one moved, one left alone, and a new process.
+    w.write("a.go", A_NEW.replace("new()", "newer()"))?
+    rename(in_repo(w, "new.go"), in_repo(w, "moved.go"))?
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    let opened = next.open()?
+    let now = lab.at(opened, "change")?
+    let moved = unit_of(now, "moved.go")?
+    let want = "{}"
+    want = lab.set(want, lab.key(key), "\"changed\"")?
+    want = lab.set(want, lab.key(lab.text(unit_of(now, "b.go")?, "key")?), "\"viewed\"")?
+    want = lab.set(want, lab.key(lab.text(moved, "key")?), "\"viewed\"")?
+    lab.equal(states(lab.at(opened, "review")?)?, want, "the marks")?
+    // Taken away, it does not come back under the old name.
+    let _ = next.view(moved, false)?
+    count_at(next.open()?, "review.marks", 2)?
+
+    // Moved to two places that hold the same: which one was viewed is a guess, so neither is.
+    let _ = next.view(moved, true)?
+    remove(in_repo(w, "moved.go"))?
+    w.write("x.go", "package n\n")?
+    w.write("y.go", "package n\n")?
+    count_at(next.open()?, "review.marks", 2)?
+    next.end()?
+}
+
+/// The state of each mark, by its unit.
+priv fn states(review: str) -> str fails { lab.Error } {
+    let out = "{}"
+    for m in lab.items(review, "marks")? { out = lab.set(out, lab.key(lab.text(m, "unit")?), lab.at(m, "state")?)? }
+    out
+}
+
+priv fn Host.save(h: Host, place: str, body: str) -> Say { h.about("save_comment").raw("anchor", place).text("body", body) }
+
+pub fn comments() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let first = h.comment(change, "a.go", 4, "Why?")?
+    like_at(first, "comments.0", r#"{"id":"c1","revision":1,"sent":false,"outdated":false,"anchor":{"quote":"\tnew()"}}"#)?
+    let good = anchor(change, "a.go", 1, 1)?
+    for (start, end) in [(0u64, 0u64), (3, 2), (5, 6), (1, 9_007_199_254_740_991)] {
+        let _ = h.no(h.save(lab.set(good.done(), "lines", lines(start, end).done())?, "x"), "bad_request")?
+    }
+    let _ = h.no(h.save(lab.set(good.done(), "path", "\"b.go\"")?, "x"), "bad_request")?
+    let _ = h.no(h.save(good.done(), " \n"), "bad_request")?
+    let _ = h.no(h.save(good.done(), "x".repeat(70_000)), "bad_request")?
+    let _ = h.no(h.save(good.done(), "x").text("id", "c1"), "bad_request")?
+    like_at(h.review(h.edit(change, "a.go", 4, "Why not?", "c1", 1)?)?, "comments.0", r#"{"revision":2,"body":"Why not?"}"#)?
+    let _ = h.no(h.edit(change, "a.go", 4, "late", "c1", 1)?, "conflict")?
+    let _ = h.no(delete("c1", 1), "conflict")?
+
+    // Lines above it push it down.
+    let edited = "package a\n\n// One.\n// Two.\nfunc A() {\n\tnew()\n}\n"
+    w.write("a.go", edited)?
+    let _ = h.no(say("save_comment").text("snapshot_id", "older").with("anchor", anchor(change, "a.go", 4, 4)?).text("body", "x"), "stale_snapshot")?
+    let opened = h.open()?
+    like_at(opened, "review.comments.0", r#"{"outdated":false,"anchor":{"lines":{"start":6,"end":6},"quote":"\tnew()"}}"#)?
+
+    // Its change taken back: outdated, and still readable. Made again: not.
+    let _ = w.git(["checkout", "-q", "a.go"])?
+    like_at(h.open()?, "review.comments.0", r#"{"outdated":true,"anchor":{"quote":"\tnew()"}}"#)?
+    w.write("a.go", edited)?
+    let back = h.open()?
+    lab.check(!lab.flag(back, "review.comments.0.outdated")?, "a comment whose change is made again is not outdated")?
+
+    count_at(h.review(delete("c1", 2))?, "comments", 0)?
+    let _ = h.no(delete("c1", 2), "not_found")?
+    // An id is not used again.
+    text_at(h.comment(lab.at(back, "change")?, "a.go", 1, "Next")?, "comments.0.id", "c2")?
+    h.end()?
+}
+
+pub fn binary() needs { Checkout } fails { lab.Error } {
+    let w = scene()?
+    defer lab.World.close(move w)
+    lab.write_bytes(in_repo(w, "x.bin"), [0, 1, 2, 0])?
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let _ = h.no(h.about("read_file").text("path", "x.bin"), "unavailable")?
+    let _ = h.view(unit_of(change, "x.bin")?, true)?
+    let review = h.comment(change, "x.bin", 0, "Is this needed?")?
+    like_at(review, "comments.0.anchor", r#"{"lines":{"start":0,"end":0},"quote":""}"#)?
+    h.end()?
+}
+
+pub fn seen_text() needs { Checkout } fails { lab.Error } {
+    let w = committed()?
+    defer lab.World.close(move w)
+    let keep = "func Keep() {\n\tkeep()\n}\n"
+    let gone = "func Gone() {\n\tgone()\n}\n"
+    let added = "func Added() {\n\tadded()\n}\n"
+    let base = "package a\n\n$gone\n$keep"
+    let head = "package a\n\n$keep\n$added"
+    w.write("a.go", base)?
+    commit(w, "two")?
+    w.write("a.go", head)?
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let seen = std.path.join(folder(w, change)?, "seen")
+
+    // Its file is still there at head: what was on screen is what it was at base.
+    let deleted = unit_named(change, "a.go", "Gone")?
+    text_at(deleted, "kind", "declaration")?
+    lab.check(!lab.present(deleted, "head")?, "a deleted declaration has no lines at head")?
+    let _ = h.view(deleted, true)?
+    let was = cut(base, lab.at(deleted, "base")?)?
+    let one = texts(seen)?
+    lab.same(one, [was.clone()], "what is kept of the deleted one")?
+    lab.check(was.starts_with(gone.trim_end()), "it is the declaration")?
+    for other in ["keep", "added", "package"] { lab.lacks(was, other, "what is kept of the deleted one")? }
+
+    // And one that is only at head, though the file is at base too.
+    let fresh = unit_named(change, "a.go", "Added")?
+    text_at(fresh, "kind", "declaration")?
+    lab.check(!lab.present(fresh, "base")?, "a new declaration has no lines at base")?
+    let _ = h.view(fresh, true)?
+    let now = cut(head, lab.at(fresh, "head")?)?
+    let both: Vec<str> = [was, now.clone()]
+    both.sort()
+    lab.same(texts(seen)?, both, "what is kept of the two")?
+    lab.has(now, added.trim_end(), "what is kept of the new one")?
+    for other in ["keep", "gone", "package"] { lab.lacks(now, other, "what is kept of the new one")? }
+    h.end()?
+}
+
+/// Which blank lines go with a declaration is the engine's to say, so its own lines are cut out.
+priv fn cut(text: str, range: str) -> str fails { lab.Error } {
+    let all = text.split("\n")
+    let out: Vec<str> = []
+    for i in lab.num(range, "start")?..=lab.num(range, "end")? { out.push(all.get_cloned((i - 1).to_u64()) ?? "") }
+    std.text.join(out, "\n")
+}
+
+/// What the files of a folder hold, sorted.
+priv fn texts(dir: str) -> Vec<str> needs { std.sys.Fs } fails { lab.Error } {
+    let out: Vec<str> = []
+    for name in names(dir)? { out.push(lab.read(std.path.join(dir, name))?) }
+    out.sort()
+    out
+}
+
+pub fn lifecycle() needs { Checkout } fails { lab.Error } {
+    let w = committed()?
+    defer lab.World.close(move w)
+    let moving = "func Move() string {\n\treturn \"move\"\n}\n"
+    let edited = "func Edit() string {\n\treturn \"before\"\n}\n"
+    let dropped = "func Drop() string {\n\treturn \"drop\"\n}\n"
+    w.write("new.go", "package a\n\n$moving\n$edited\n$dropped")?
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let change = lab.at(h.open()?, "change")?
+    let _ = h.view(unit_named(change, "new.go", "Move")?, true)?
+    let _ = h.view(unit_named(change, "new.go", "Edit")?, true)?
+    let review = h.comment(change, "new.go", 12, "DRAFT: is this used?")?
+    like_at(review, "comments.0.anchor", r#"{"unit":"new.go#Drop","quote":"\treturn \"drop\""}"#)?
+    lab.equal(each(review, "marks", "state")?, r#"["viewed","viewed"]"#, "the marks")?
+    h.end()?
+
+    w.write("moved.go", "package a\n\n$moving")?
+    w.write("new.go", "package a\n\n${edited.replace("before", "after")}")?
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    after_the_move(lab.at(next.open()?, "review")?)?
+
+    let agent = Host.start(w, ["--agent"])?
+    defer Host.close(move agent)
+    let told = agent.open()?
+    count_at(told, "review.comments", 0)?
+    agent.listen(600)?
+    lab.lacks("$told ${list(agent.events)}", "DRAFT", "what the agent is told")?
+    agent.end()?
+    // The agent's look changed nothing, on disk either.
+    next.end()?
+    let last = Host.start(w, [])?
+    defer Host.close(move last)
+    after_the_move(lab.at(last.open()?, "review")?)?
+    last.end()?
+}
+
+priv fn after_the_move(review: str) fails { lab.Error } {
+    lab.equal(states(review)?, r#"{"moved.go#Move":"viewed","new.go#Edit":"changed"}"#, "the marks after the move")?
+    like_at(review, "comments", r#"[{"body":"DRAFT: is this used?","sent":false,"outdated":true,"anchor":{"unit":"new.go#Drop","quote":"\treturn \"drop\""}}]"#)?
+}
+
+priv fn Host.some_lines(h: Host, path: str, start: u64, end: u64) -> Say { h.about("read_lines").text("path", path).num("start", start).num("end", end) }
+
+pub fn since_viewed() needs { Checkout } fails { lab.Error } {
+    let w = committed()?
+    defer lab.World.close(move w)
+    w.write("c.txt", "1\n2\n3\n")?
+    commit(w, "c")?
+    w.write("a.go", A_NEW)?
+    let h = Host.start(w, [])?
+    defer Host.close(move h)
+    let unit = unit_at(lab.at(h.open()?, "change")?, "a.go", 4)?
+    let key = lab.text(unit, "key")?
+    let _ = h.no(h.about("since_viewed").text("unit", key), "not_found")?
+    let _ = h.view(unit, true)?
+    count_at(h.ok(h.about("since_viewed").text("unit", key))?, "hunks", 0)?
+    w.write("a.go", "package a\n\n// Moved.\n\nfunc A() {\n\tnewer()\n}\n")?
+    h.end()?
+
+    let next = Host.start(w, [])?
+    defer Host.close(move next)
+    let _ = next.open()?
+    let rows: Vec<str> = []
+    for hunk in lab.items(next.ok(next.about("since_viewed").text("unit", key))?, "hunks")? {
+        for row in lab.items(hunk, "rows")? {
+            if lab.text(row, "kind")? != "context" && !lab.text(row, "text")?.is_empty() { rows.push(row.clone()) }
+        }
+    }
+    lab.equal(list(rows), r#"[{"kind":"delete","base":2,"text":"\tnew()"},{"kind":"add","head":6,"text":"\tnewer()"}]"#, "what changed since")?
+
+    like_at(next.ok(next.some_lines("c.txt", 2, 99))?, "excerpt", r#"{"start":2,"lines":["2","3"],"total":3,"changed":false}"#)?
+    let _ = next.no(next.some_lines("../input", 1, 2), "bad_request")?
+    let _ = next.no(next.some_lines("none.txt", 1, 2), "not_found")?
+    let _ = next.no(next.some_lines("c.txt", 0, 2), "bad_request")?
+
+    let revision = lab.num(next.open()?, "review.revision")?
+    let _ = next.no(say("save_page").text("page", "{not json"), "bad_request")?
+    let _ = next.no(say("save_page").text("page", lab.quote("x".repeat(300_000))), "bad_request")?
+    let _ = next.ok(say("save_page").text("page", "{\"at\":1}"))?
+    next.end()?
+    let last = Host.start(w, [])?
+    defer Host.close(move last)
+    let kept = last.open()?
+    text_at(kept, "page", "{\"at\":1}")?
+    lab.same(lab.num(kept, "review.revision")?, revision, "the revision, which a page does not raise")?
+    last.end()?
+}

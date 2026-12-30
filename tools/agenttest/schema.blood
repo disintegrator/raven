@@ -1,0 +1,98 @@
+namespace agenttest
+
+/// Holds a value to a JSON Schema, by the words that Raven's tools use: a client of the official SDK refuses a
+/// result that is not what its tool declared. A word it doesn't know is a failure, so that none is passed over.
+pub fn conforms(schema: str, value: str, at: str) fails { lab.Error } {
+    // A schema may be a word: `true` takes anything, and `false` nothing.
+    if kind_of(schema) == "boolean" { return lab.check(schema == "true", "$at should not be there: ${clip(value)}")? }
+    for word in members(schema)? {
+        let known: Vec<str> = ["type", "properties", "required", "items", "enum", "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "prefixItems", "description", "default"]
+        if !known.contains(word) { fail lab.trouble("the schema at $at says $word, which this does not check") }
+    }
+    if lab.present(schema, "type")? {
+        let want = lab.text(schema, "type")?
+        let got = kind_of(value)
+        lab.check(got == want || (want == "number" && got == "integer"), "$at is $got and not $want: ${clip(value)}")?
+    }
+    if lab.present(schema, "enum")? {
+        let one = false
+        for e in lab.items(schema, "enum")? { if e == value { one = true } }
+        lab.check(one, "$at is ${clip(value)}, and not one of ${lab.at(schema, "enum")?}")?
+    }
+    match kind_of(value) {
+        "object" => {
+            if lab.present(schema, "required")? {
+                for name in lab.items(schema, "required")? {
+                    let key = lab.text(name, "")?
+                    lab.check(members(value)?.contains(key), "$at has no $key")?
+                }
+            }
+            if !lab.present(schema, "properties")? { return }
+            let known = members(lab.at(schema, "properties")?)?
+            for name in members(value)? {
+                lab.check(known.contains(name), "$at.$name is not in the schema")?
+                conforms(lab.at(schema, "properties.${lab.key(name)}")?, lab.at(value, lab.key(name))?, "$at.$name")?
+            }
+        },
+        "array" => {
+            let items = lab.items(value, "")?
+            bound(schema, "minItems", "maxItems", items.len().to_i64(), at)?
+            let first = if lab.present(schema, "prefixItems")? { lab.items(schema, "prefixItems")? } else { [] }
+            for i in 0..items.len() {
+                if i < first.len() { conforms(first[i], items[i], "$at.$i")? }
+                else if lab.present(schema, "items")? { conforms(lab.at(schema, "items")?, items[i], "$at.$i")? }
+            }
+        },
+        "string" => bound(schema, "minLength", "maxLength", letters(lab.text(value, "")?), at)?,
+        "integer" => bound(schema, "minimum", "maximum", lab.num(value, "")?, at)?,
+        _ => (),
+    }
+}
+
+priv fn bound(schema: str, least: str, most: str, n: i64, at: str) fails { lab.Error } {
+    if lab.present(schema, least)? { lab.check(n >= lab.num(schema, least)?, "$at is under its $least: $n")? }
+    if lab.present(schema, most)? { lab.check(n <= lab.num(schema, most)?, "$at is over its $most: $n")? }
+}
+
+priv fn letters(text: str) -> i64 {
+    let n: i64 = 0
+    // Every character has one byte that does not go on from another.
+    for b in std.bytes.of_str(text) { if b & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+priv fn clip(text: str) -> str { text[..text.floor_char_boundary(std.num.min(text.len(), 200))].clone() }
+
+priv fn kind_of(value: str) -> str {
+    let v = value.trim()
+    if v.is_empty() { return "nothing" }
+    match v.byte(0) {
+        '{' => "object",
+        '[' => "array",
+        '"' => "string",
+        't' | 'f' => "boolean",
+        'n' => "null",
+        _ => if v.contains(".") || v.contains("e") { "number" } else { "integer" },
+    }
+}
+
+/// The names in an object, in their order.
+priv fn members(object: str) -> Vec<str> fails { lab.Error } {
+    let v = std.json.Value.parse(object) catch { std.json.Bad { .. } => fail lab.trouble("not JSON: ${clip(object)}") }
+    match v {
+        .Object { keys, .. } => { let out: Vec<str> = []; for i in 0..keys.len() { out.push(keys[i].clone()) }; out },
+        _ => fail lab.trouble("not an object: ${clip(object)}"),
+    }
+}
+
+test "a value is held to what its schema says" {
+    let schema = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\",\"minimum\":1},\"b\":{\"type\":\"array\",\"items\":{\"enum\":[\"x\",\"y\"]}}},\"required\":[\"a\"]}"
+    conforms(schema, "{\"a\":2,\"b\":[\"x\"]}", "it")?
+    for wrong in ["{\"b\":[]}", "{\"a\":0}", "{\"a\":\"2\"}", "{\"a\":2,\"b\":[\"z\"]}", "{\"a\":2,\"c\":1}", "[]"] {
+        assert (try conforms(schema, wrong, "it")) is .Err(_)
+    }
+    let pair = "{\"type\":\"array\",\"prefixItems\":[{\"type\":\"integer\"},{\"type\":\"string\"}],\"items\":false,\"minItems\":2}"
+    conforms(pair, "[1,\"é\"]", "it")?
+    for wrong in ["[1]", "[1,2]", "[1,\"a\",3]"] { assert (try conforms(pair, wrong, "it")) is .Err(_) }
+    assert (try conforms("{\"oneOf\":[]}", "1", "it")) is .Err(_)
+}
