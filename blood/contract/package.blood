@@ -1,0 +1,6 @@
+/// What the engine, the host and the page say to each other. No I/O: it builds for Wasm as it is.
+Package {
+    name: "raven.contract"
+    version: "0.1.0"
+    caps: []
+}

@@ -1,0 +1,11 @@
+/// The `raven` command.
+Package {
+    name: "raven"
+    version: "0.1.0"
+    entry: "raven.main"
+    caps: [.Process, .Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "raven.contract" }
+        Dep { name: "raven.engine", caps: [.Process, .Fs, .Env], allow_ffi: true }
+    ]
+}

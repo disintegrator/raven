@@ -1,0 +1,100 @@
+namespace raven.contract
+
+/// One line of the host's standard input. `id` is the caller's to choose.
+@derive(std.Json)
+pub struct Request { pub id: u64, pub command: Command }
+
+/// `snapshot_id` is the snapshot the caller was looking at. Any other than the open one is refused
+/// with `StaleSnapshot`.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Command {
+    /// Reads the change afresh. Without `base`, against `HEAD`; without `head`, the working tree.
+    /// Answers `Opened`.
+    Open { base: Option<str>, head: Option<str> }
+    /// Answers `File`.
+    ReadFile { snapshot_id: str, path: str }
+    /// `fingerprint` is the one that was on screen. Answers `Review`.
+    SetViewed { snapshot_id: str, unit: str, fingerprint: str, viewed: bool }
+    /// Without `id` it is new. With one, `revision` is the one that was edited. Answers `Review`.
+    SaveComment { snapshot_id: str, id: Option<str>, revision: Option<u64>, anchor: Anchor, body: str }
+    /// A question for the agent, a draft until it is acknowledged. Otherwise as `SaveComment`.
+    Ask { snapshot_id: str, id: Option<str>, revision: Option<u64>, anchor: Anchor, body: str }
+    /// Deletes a comment or question that was not sent. Answers `Review`.
+    Delete { id: str, revision: u64 }
+    /// Where `name`, as it stands at `from`, is defined and used. Answers `Places`.
+    LookUp { snapshot_id: str, from: Place, name: str }
+    /// Moves the reviewer there and remembers it. Answers `Review`.
+    GoTo { snapshot_id: str, place: Place }
+    /// Stages what to send, and changes nothing. The same answer gives the same ticket. Answers `Prepared`.
+    Prepare { snapshot_id: str, decision: Decision }
+    /// The conversation has the text for good. Marks sent only what still reads as it was staged.
+    /// May be repeated. Answers `Review`.
+    Ack { ticket: str }
+    /// The agent's answer to a question that was sent. Answers `Review`.
+    Reply { question: str, body: str }
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum Decision {
+    /// The comments not sent yet.
+    Comment
+    /// Refused while there are any.
+    Approve
+    /// The questions not sent yet.
+    Ask
+}
+
+/// One line of the host's standard output: `Answer` or `Failed` once for every request, in any
+/// order, and `Event` unasked.
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Message {
+    Answer { id: u64, answer: Answer }
+    Failed { id: u64, code: FailureCode, message: str }
+    Event { event: Event }
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Answer {
+    Opened { change: Change, review: Review }
+    File { snapshot_id: str, file: FileContent }
+    Review { review: Review }
+    Places { places: Vec<FoundPlace>, precise: bool }
+    Prepared { ticket: str, text: str }
+}
+
+@derive(std.Json)
+pub struct FoundPlace {
+    pub place: Place
+    pub definition: bool
+    /// The line, to show in a list.
+    pub text: str
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum FailureCode {
+    BadRequest
+    StaleSnapshot
+    /// Somebody else changed it since: `revision` or `fingerprint` is not the current one.
+    Conflict
+    NotFound
+    /// Nothing can answer this here, such as a lookup with no language server.
+    Unavailable
+    /// Git or the disk failed.
+    Failed
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Event {
+    /// The checkout differs from this snapshot. Open again when the reviewer wants to.
+    ChangeStale { snapshot_id: str }
+    /// Something other than the page's own command changed it, such as an agent's reply.
+    ReviewChanged { review: Review }
+    /// An agent asks the page to show this.
+    GoTo { place: Place }
+}

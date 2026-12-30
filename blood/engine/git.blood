@@ -1,0 +1,284 @@
+namespace raven.engine
+
+priv const READ_NS: u64 = 30_000_000_000
+/// Staging reads every changed and untracked file.
+priv const STAGE_NS: u64 = 120_000_000_000
+priv const MAX_LISTING_BYTES: u64 = 8_388_608
+priv const MAX_PATCH_BYTES: u64 = 67_108_864
+/// Ids written to `cat-file` at once.
+priv const BATCH: u64 = 200
+
+/// Where Git runs and with what environment.
+priv struct Place {
+    dir: str
+    env: Vec<str>
+}
+
+/// Reads the checkout with the `git` on PATH. Nothing is written to the repository, and nothing the
+/// repository or its attributes name is run: see `docs/contract.md`.
+pub layer Source.Git: Source needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    fn read(target: Target) -> Raw fails { Fault } {
+        let place = Place { dir: target.dir.clone(), env: clean_env() }
+        let found = try { git(place, "find the checkout", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects"], READ_NS, 65_536)? } catch {
+            Fault.Git { .. } => fail Fault.NotACheckout { dir: target.dir.clone() },
+            _ => ?,
+        }
+        let paths = text(found).lines()
+        if paths.len() != 3 { fail .Unreadable { what: "answer about the checkout" } }
+        place.dir = paths[0].clone()
+        let base = base_side(place, target.base)?
+        if target.head is .Some(rev) {
+            let head = commit_side(place, rev)?
+            return compare(place, base, move head)?
+        }
+        // The working tree becomes a tree in a folder of its own, objects and index both.
+        let tmp = std.r#test.TempDir.with_prefix("raven") catch { std.sys.IoError { path, .. } => fail Fault.Disk { path } }
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let tree = stage(mut place, tmp.path(), paths[1], paths[2])?
+        compare(place, base, raven.contract.Side { rev: "worktree", commit: .None, tree })?
+    }
+}
+
+/// The tree of the working files: tracked ones, and untracked ones that are not ignored.
+priv fn stage(mut place: Place, tmp: str, index: str, objects: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+    let copy = std.path.join(tmp, "index")
+    let store = std.path.join(tmp, "objects")
+    try {
+        std.sys.Fs.make_dir_all(store)?
+        if std.sys.Fs.exists(index)? {
+            let was = std.sys.Fs.stat(index)?
+            let _ = std.sys.Fs.copy_file(index, copy)?
+            // Git takes a file for unchanged only when it is older than the index: a copy that looks newer would hide an edit.
+            std.sys.Fs.set_times(copy, .At { value: was.modified }, .At { value: was.modified })?
+        }
+    } catch { std.sys.IoError { path, .. } => fail Fault.Disk { path } }
+    place.env.push("GIT_INDEX_FILE=$copy")
+    place.env.push("GIT_OBJECT_DIRECTORY=$store")
+    place.env.push("GIT_ALTERNATE_OBJECT_DIRECTORIES=${quote(objects)}")
+    disarm_filters(mut place)?
+    // Not `git add`: it asks each submodule for its status, which runs what that submodule's own settings name.
+    // Tracked files go first, so that a file whose place a folder took is gone before what is in the folder comes.
+    let found = git(place, "list the working files", ["ls-files", "-z", "--modified", "--deleted"], STAGE_NS, MAX_LISTING_BYTES)?
+    found.append_copy(git(place, "list the working files", ["ls-files", "-z", "--others", "--exclude-standard"], STAGE_NS, MAX_LISTING_BYTES)?)
+    let paths = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < found.len() {
+        let path = field(found, mut at)?
+        // A folder is a repository of its own that is not a submodule. Its files are not this one's.
+        if path.is_empty() || path[path.len() - 1] == '/' { continue }
+        paths.push_bytes(path)
+        paths.push_byte(0)
+    }
+    let _ = feed(place, "read the working files", ["update-index", "-z", "--add", "--remove", "--replace", "--stdin"], paths, STAGE_NS, 65_536)?
+    line(git(place, "read the working files", ["write-tree"], READ_NS, 4096)?)
+}
+
+/// Sets every configured filter to nothing. `.gitattributes` picks filters by name, and their commands
+/// may come from the checkout's own configuration, which came with it if it was unpacked and not cloned.
+/// So an edited file under Git LFS is compared as it is on disk, not as the pointer LFS would store.
+priv fn disarm_filters(mut place: Place) needs { std.sys.Process } fails { Fault } {
+    let keys = text(git(place, "read its settings", ["config", "--list", "--null", "--name-only"], READ_NS, 8_388_608)?)
+    let n: u64 = 0
+    for key in keys.split("\0") {
+        if !key.starts_with("filter.") { continue }
+        let value = if key.ends_with(".clean") || key.ends_with(".process") { "" } else if key.ends_with(".required") { "false" } else { continue }
+        // By environment, not `-c`, where a name with `=` in it would end early.
+        place.env.push("GIT_CONFIG_KEY_$n=$key")
+        place.env.push("GIT_CONFIG_VALUE_$n=$value")
+        n += 1
+    }
+    place.env.push("GIT_CONFIG_COUNT=$n")
+}
+
+/// As Git unquotes a path in a list of them, where a colon would end it.
+priv fn quote(path: str) -> str {
+    let escaped = path.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$escaped\""
+}
+
+priv fn base_side(place: Place, base: Option<str>) -> raven.contract.Side needs { std.sys.Process } fails { Fault } {
+    if base is .Some(rev) { return commit_side(place, rev)? }
+    try { commit_side(place, "HEAD")? } catch {
+        // No commit yet: everything is new.
+        Fault.NotACommit { .. } => raven.contract.Side {
+            rev: "HEAD",
+            commit: .None,
+            tree: line(git(place, "name the empty tree", ["hash-object", "-t", "tree", "--stdin"], READ_NS, 4096)?),
+        },
+        _ => ?,
+    }
+}
+
+priv fn commit_side(place: Place, rev: str) -> raven.contract.Side needs { std.sys.Process } fails { Fault } {
+    let commit = try { line(git(place, "find a commit", ["rev-parse", "--verify", "--end-of-options", "$rev^{commit}"], READ_NS, 4096)?) } catch {
+        Fault.Git { .. } => fail Fault.NotACommit { rev: rev.clone() },
+        _ => ?,
+    }
+    let tree = line(git(place, "find a tree", ["rev-parse", "--verify", "$commit^{tree}"], READ_NS, 4096)?)
+    raven.contract.Side { rev: rev.clone(), commit: .Some(commit), tree }
+}
+
+priv fn compare(place: Place, base: raven.contract.Side, move head: raven.contract.Side) -> Raw needs { std.sys.Process } fails { Fault } {
+    let listing = diff_tree(place, ["--raw", "-z", "--no-abbrev"], base.tree, head.tree, MAX_LISTING_BYTES)?
+    let entries = parse_listing(listing)?
+    let patch = diff_tree(place, ["--patch", "--unified=3", "--inter-hunk-context=0"], base.tree, head.tree, MAX_PATCH_BYTES)?
+    let ids: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for e in entries {
+        if e.base_mode == "160000" || e.head_mode == "160000" { continue }
+        for side in [e.base_blob.clone(), e.head_blob.clone()] {
+            if side is .Some(id) && seen.insert(id.clone()) { ids.push(id.clone()) }
+        }
+    }
+    let sizes = blob_sizes(place, ids)?
+    let skipped = skips(entries, sizes)?
+    let wanted: Vec<str> = []
+    let asked: Set<str> = Set.new()
+    for i in 0..entries.len() {
+        if skipped[i] is .Some(_) { continue }
+        for side in [entries[i].base_blob.clone(), entries[i].head_blob.clone()] {
+            if side is .Some(id) && asked.insert(id.clone()) { wanted.push(id.clone()) }
+        }
+    }
+    let bytes = blob_bytes(place, wanted)?
+    Raw { root: place.dir.clone(), base: base.clone(), head, listing, patch, blobs: Blobs { sizes, bytes } }
+}
+
+/// The plumbing command, which passes over the user's own diff settings. A file too large to read is
+/// binary to it, so its lines are not printed.
+priv fn diff_tree(place: Place, shape: Vec<str>, base: str, head: str, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let args: Vec<str> = ["-c", "core.bigFileThreshold=$MAX_FILE_BYTES", "diff-tree", "-r", "-M", "-l1000", "-O/dev/null", "--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=none", "--diff-algorithm=myers", "--indent-heuristic"]
+    for s in shape { args.push(s.clone()) }
+    args.push(base.clone())
+    args.push(head.clone())
+    args.push("--")
+    git(place, "compare", args, READ_NS, limit)?
+}
+
+priv fn blob_sizes(place: Place, ids: Vec<str>) -> Map<str, u64> needs { std.sys.Process } fails { Fault } {
+    let out: Map<str, u64> = Map.new()
+    let at: u64 = 0
+    while at < ids.len() {
+        let end = std.num.min(at + BATCH, ids.len())
+        for l in text(ask(place, "--batch-check", ids[at..end], 65_536)?).lines() {
+            let words = l.split(" ")
+            if words.len() != 3 || words[1] != "blob" { fail .Unreadable { what: "object ${words[0]}" } }
+            out.insert(words[0].clone(), std.num.parse_u64(words[2]) ?? fail Fault.Unreadable { what: "object ${words[0]}" })
+        }
+        at = end
+    }
+    out
+}
+
+priv fn blob_bytes(place: Place, ids: Vec<str>) -> Map<str, Vec<u8>> needs { std.sys.Process } fails { Fault } {
+    let out: Map<str, Vec<u8>> = Map.new()
+    let at: u64 = 0
+    while at < ids.len() {
+        let end = std.num.min(at + BATCH, ids.len())
+        // `id blob size`, a newline, the bytes, a newline.
+        let d = ask(place, "--batch", ids[at..end], MAX_TEXT_BYTES + 65_536)?
+        let p: u64 = 0
+        while p < d.len() {
+            let eol = std.bytes.find_byte(d, p, d.len(), '\n')
+            let words = std.text.from_utf8_lossy(d[p..eol]).split(" ")
+            if words.len() != 3 { fail .Unreadable { what: "objects" } }
+            let size = std.num.parse_u64(words[2]) ?? fail Fault.Unreadable { what: "objects" }
+            if size > MAX_FILE_BYTES || eol + 1 + size >= d.len() { fail .Unreadable { what: "objects" } }
+            out.insert(words[0].clone(), d[eol + 1..eol + 1 + size].to_vec())
+            p = eol + size + 2
+        }
+        at = end
+    }
+    out
+}
+
+/// `cat-file` about `ids`.
+priv fn ask(place: Place, how: str, ids: [str], limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let input = std.bytes.Bytes.new()
+    for id in ids {
+        input.push_str(id)
+        input.push_byte('\n')
+    }
+    feed(place, "read files", ["cat-file", how.clone()], input, READ_NS, limit)?
+}
+
+/// Runs Git with `input` on its standard input, and otherwise as `git` does.
+priv fn feed(place: Place, step: str, args: Vec<str>, input: [u8], ns: u64, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command(place, args, ns), options) catch { e => fail not_run(e, step) }
+    let out = std.bytes.Bytes.new()
+    let said = std.bytes.Bytes.new()
+    if (try exchange(mut child, step, input, mut out, mut said, limit)) is .Err(fault) {
+        child.abort()
+        fail fault
+    }
+    let end = child.wait() catch { e => fail not_run(e, step) }
+    if !(end is .Code(0)) { fail refused(step, said) }
+    out.into_vec()
+}
+
+priv fn exchange(mut child: std.sys.IoChild, step: str, input: [u8], mut out: std.bytes.Bytes, mut said: std.bytes.Bytes, limit: u64) needs { std.sys.Process } fails { Fault } {
+    try {
+        // Git that stops reading early says why, and that is read below.
+        if (try child.write_all(input)) is .Err(e) && !(e.kind is .BrokenPipe) { fail not_run(e, step) }
+        child.close_stdin()
+        while child.read_stdout_some(mut out)? > 0 {
+            if out.len() > limit { fail Fault.TooLarge { what: "text", limit } }
+        }
+        while child.read_stderr_some(mut said)? > 0 {
+            if said.len() > 65_536 { break }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail not_run(std.sys.IoError { kind, path }, step),
+        _ => ?,
+    }
+}
+
+/// Git's own last words.
+priv fn refused(step: str, said: [u8]) -> Fault {
+    let lines = std.text.from_utf8_lossy(said).trim().lines()
+    .Git { step: step.clone(), detail: if lines.is_empty() { "it said nothing" } else { lines[lines.len() - 1].clone() } }
+}
+
+priv fn not_run(e: std.sys.IoError, step: str) -> Fault {
+    if e.kind is .TimedOut { .TimedOut { step: step.clone() } } else { .Git { step: step.clone(), detail: "it could not be run" } }
+}
+
+/// Runs Git and gives what it printed, at most `limit` bytes.
+priv fn git(place: Place, step: str, args: Vec<str>, ns: u64, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let out = std.sys.run_bytes(command(place, args, ns), limit) catch { e => fail not_run(e, step) }
+    if out.timed_out { fail Fault.TimedOut { step: step.clone() } }
+    if out.truncated { fail Fault.TooLarge { what: "diff", limit } }
+    if !(out.status is .Code(0)) {
+        fail refused(step, out.stderr)
+    }
+    std.mem.take(mut out.stdout)
+}
+
+/// No shell: every argument reaches Git as it is.
+priv fn command(place: Place, args: Vec<str>, ns: u64) -> std.sys.Command {
+    let cmd = std.sys.command("git")
+    cmd.cwd = place.dir.clone()
+    cmd.env = .Some(place.env.clone())
+    cmd.args = ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false"]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.timeout_ns = ns
+    cmd
+}
+
+/// This program's environment without what would point Git elsewhere or have it run something.
+priv fn clean_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key)
+        if key.starts_with("GIT_") && !(key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_SYSTEM" || key == "GIT_CONFIG_NOSYSTEM") { continue }
+        if key == "LC_ALL" || key.is_empty() { continue }
+        out.push("$key=${std.text.from_utf8_lossy(e.value)}")
+    }
+    for fixed in ["LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_LITERAL_PATHSPECS=0"] { out.push(fixed.clone()) }
+    out
+}
+
+priv fn text(bytes: Vec<u8>) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn line(bytes: Vec<u8>) -> str { text(bytes).trim() }

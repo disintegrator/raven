@@ -1,0 +1,651 @@
+{
+  "snapshot": {
+    "change": {
+      "version": 1,
+      "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+      "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+      "root": "/home/me/a",
+      "base": {
+        "rev": "HEAD",
+        "commit": "c0c0",
+        "tree": "aaaa"
+      },
+      "head": {
+        "rev": "worktree",
+        "tree": "bbbb"
+      },
+      "totals": {
+        "files": 2,
+        "skipped": 1,
+        "units": 2,
+        "additions": 1,
+        "deletions": 1
+      },
+      "files": [
+        {
+          "path": "hi.go",
+          "status": "modified",
+          "base_mode": "100644",
+          "head_mode": "100644",
+          "base_blob": "11aa",
+          "head_blob": "22bb",
+          "additions": 1,
+          "deletions": 1,
+          "units": [
+            {
+              "key": "hi.go#",
+              "kind": "rest",
+              "name": "",
+              "fingerprint": "head:100644:22bb",
+              "base": {
+                "start": 1,
+                "end": 5
+              },
+              "head": {
+                "start": 1,
+                "end": 5
+              },
+              "additions": 1,
+              "deletions": 1
+            }
+          ]
+        },
+        {
+          "path": "dump.sql",
+          "status": "added",
+          "base_mode": "000000",
+          "head_mode": "100644",
+          "head_blob": "33cc",
+          "additions": 0,
+          "deletions": 0,
+          "skipped": "too_large",
+          "units": [
+            {
+              "key": "dump.sql#",
+              "kind": "rest",
+              "name": "",
+              "fingerprint": "head:100644:33cc",
+              "additions": 0,
+              "deletions": 0
+            }
+          ]
+        }
+      ]
+    },
+    "contents": [
+      {
+        "path": "hi.go",
+        "base": "package a\n\nfunc Hi() string {\n\treturn \"hi\"\n}\n",
+        "head": "package a\n\nfunc Hi() string {\n\treturn \"hello\"\n}\n",
+        "lossy": false,
+        "hunks": [
+          {
+            "section": "",
+            "base_start": 1,
+            "base_count": 5,
+            "head_start": 1,
+            "head_count": 5,
+            "rows": [
+              {
+                "kind": "context",
+                "base": 1,
+                "head": 1,
+                "text": "package a"
+              },
+              {
+                "kind": "context",
+                "base": 2,
+                "head": 2,
+                "text": ""
+              },
+              {
+                "kind": "context",
+                "base": 3,
+                "head": 3,
+                "text": "func Hi() string {"
+              },
+              {
+                "kind": "delete",
+                "base": 4,
+                "text": "\treturn \"hi\""
+              },
+              {
+                "kind": "add",
+                "head": 4,
+                "text": "\treturn \"hello\""
+              },
+              {
+                "kind": "context",
+                "base": 5,
+                "head": 5,
+                "text": "}"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "requests": [
+    {
+      "id": 1,
+      "command": {
+        "type": "open",
+        "base": null,
+        "head": null
+      }
+    },
+    {
+      "id": 2,
+      "command": {
+        "type": "read_file",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "path": "hi.go"
+      }
+    },
+    {
+      "id": 3,
+      "command": {
+        "type": "set_viewed",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "unit": "hi.go#",
+        "fingerprint": "head:100644:22bb",
+        "viewed": true
+      }
+    },
+    {
+      "id": 4,
+      "command": {
+        "type": "save_comment",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "id": null,
+        "revision": null,
+        "anchor": {
+          "unit": "hi.go#",
+          "path": "hi.go",
+          "side": "head",
+          "lines": {
+            "start": 4,
+            "end": 4
+          },
+          "quote": "\treturn \"hello\""
+        },
+        "body": "Why not `Hi, there`?"
+      }
+    },
+    {
+      "id": 5,
+      "command": {
+        "type": "ask",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "id": null,
+        "revision": null,
+        "anchor": {
+          "unit": "hi.go#",
+          "path": "hi.go",
+          "side": "head",
+          "lines": {
+            "start": 4,
+            "end": 4
+          },
+          "quote": "\treturn \"hello\""
+        },
+        "body": "Who calls this?"
+      }
+    },
+    {
+      "id": 6,
+      "command": {
+        "type": "delete",
+        "id": "c1",
+        "revision": 1
+      }
+    },
+    {
+      "id": 7,
+      "command": {
+        "type": "look_up",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "from": {
+          "path": "hi.go",
+          "side": "head",
+          "line": 3,
+          "column": 5
+        },
+        "name": "Hi"
+      }
+    },
+    {
+      "id": 8,
+      "command": {
+        "type": "go_to",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "place": {
+          "path": "hi.go",
+          "side": "head",
+          "line": 3,
+          "column": 5
+        }
+      }
+    },
+    {
+      "id": 9,
+      "command": {
+        "type": "prepare",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "decision": "comment"
+      }
+    },
+    {
+      "id": 10,
+      "command": {
+        "type": "ack",
+        "ticket": "t1"
+      }
+    },
+    {
+      "id": 11,
+      "command": {
+        "type": "reply",
+        "question": "q1",
+        "body": "Only `main`."
+      }
+    }
+  ],
+  "messages": [
+    {
+      "type": "answer",
+      "id": 1,
+      "answer": {
+        "type": "opened",
+        "change": {
+          "version": 1,
+          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+          "root": "/home/me/a",
+          "base": {
+            "rev": "HEAD",
+            "commit": "c0c0",
+            "tree": "aaaa"
+          },
+          "head": {
+            "rev": "worktree",
+            "tree": "bbbb"
+          },
+          "totals": {
+            "files": 2,
+            "skipped": 1,
+            "units": 2,
+            "additions": 1,
+            "deletions": 1
+          },
+          "files": [
+            {
+              "path": "hi.go",
+              "status": "modified",
+              "base_mode": "100644",
+              "head_mode": "100644",
+              "base_blob": "11aa",
+              "head_blob": "22bb",
+              "additions": 1,
+              "deletions": 1,
+              "units": [
+                {
+                  "key": "hi.go#",
+                  "kind": "rest",
+                  "name": "",
+                  "fingerprint": "head:100644:22bb",
+                  "base": {
+                    "start": 1,
+                    "end": 5
+                  },
+                  "head": {
+                    "start": 1,
+                    "end": 5
+                  },
+                  "additions": 1,
+                  "deletions": 1
+                }
+              ]
+            },
+            {
+              "path": "dump.sql",
+              "status": "added",
+              "base_mode": "000000",
+              "head_mode": "100644",
+              "head_blob": "33cc",
+              "additions": 0,
+              "deletions": 0,
+              "skipped": "too_large",
+              "units": [
+                {
+                  "key": "dump.sql#",
+                  "kind": "rest",
+                  "name": "",
+                  "fingerprint": "head:100644:33cc",
+                  "additions": 0,
+                  "deletions": 0
+                }
+              ]
+            }
+          ]
+        },
+        "review": {
+          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "revision": 7,
+          "marks": [
+            {
+              "unit": "hi.go#",
+              "fingerprint": "head:100644:0f0f",
+              "state": "changed"
+            }
+          ],
+          "comments": [
+            {
+              "id": "c1",
+              "revision": 1,
+              "anchor": {
+                "unit": "hi.go#",
+                "path": "hi.go",
+                "side": "head",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "quote": "\treturn \"hello\""
+              },
+              "body": "Why not `Hi, there`?",
+              "sent": false,
+              "outdated": false,
+              "at_ms": 1798000000000
+            }
+          ],
+          "questions": [
+            {
+              "id": "q1",
+              "revision": 1,
+              "anchor": {
+                "unit": "hi.go#",
+                "path": "hi.go",
+                "side": "head",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "quote": "\treturn \"hello\""
+              },
+              "body": "Who calls this?",
+              "sent": true,
+              "outdated": false,
+              "at_ms": 1798000000000,
+              "replies": [
+                {
+                  "body": "Only `main`.",
+                  "at_ms": 1798000060000
+                }
+              ]
+            }
+          ],
+          "at": {
+            "path": "hi.go",
+            "side": "head",
+            "line": 3,
+            "column": 5
+          }
+        }
+      }
+    },
+    {
+      "type": "answer",
+      "id": 2,
+      "answer": {
+        "type": "file",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
+        "file": {
+          "path": "hi.go",
+          "base": "package a\n\nfunc Hi() string {\n\treturn \"hi\"\n}\n",
+          "head": "package a\n\nfunc Hi() string {\n\treturn \"hello\"\n}\n",
+          "lossy": false,
+          "hunks": [
+            {
+              "section": "",
+              "base_start": 1,
+              "base_count": 5,
+              "head_start": 1,
+              "head_count": 5,
+              "rows": [
+                {
+                  "kind": "context",
+                  "base": 1,
+                  "head": 1,
+                  "text": "package a"
+                },
+                {
+                  "kind": "context",
+                  "base": 2,
+                  "head": 2,
+                  "text": ""
+                },
+                {
+                  "kind": "context",
+                  "base": 3,
+                  "head": 3,
+                  "text": "func Hi() string {"
+                },
+                {
+                  "kind": "delete",
+                  "base": 4,
+                  "text": "\treturn \"hi\""
+                },
+                {
+                  "kind": "add",
+                  "head": 4,
+                  "text": "\treturn \"hello\""
+                },
+                {
+                  "kind": "context",
+                  "base": 5,
+                  "head": 5,
+                  "text": "}"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "answer",
+      "id": 3,
+      "answer": {
+        "type": "review",
+        "review": {
+          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "revision": 7,
+          "marks": [
+            {
+              "unit": "hi.go#",
+              "fingerprint": "head:100644:0f0f",
+              "state": "changed"
+            }
+          ],
+          "comments": [
+            {
+              "id": "c1",
+              "revision": 1,
+              "anchor": {
+                "unit": "hi.go#",
+                "path": "hi.go",
+                "side": "head",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "quote": "\treturn \"hello\""
+              },
+              "body": "Why not `Hi, there`?",
+              "sent": false,
+              "outdated": false,
+              "at_ms": 1798000000000
+            }
+          ],
+          "questions": [
+            {
+              "id": "q1",
+              "revision": 1,
+              "anchor": {
+                "unit": "hi.go#",
+                "path": "hi.go",
+                "side": "head",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "quote": "\treturn \"hello\""
+              },
+              "body": "Who calls this?",
+              "sent": true,
+              "outdated": false,
+              "at_ms": 1798000000000,
+              "replies": [
+                {
+                  "body": "Only `main`.",
+                  "at_ms": 1798000060000
+                }
+              ]
+            }
+          ],
+          "at": {
+            "path": "hi.go",
+            "side": "head",
+            "line": 3,
+            "column": 5
+          }
+        }
+      }
+    },
+    {
+      "type": "answer",
+      "id": 7,
+      "answer": {
+        "type": "places",
+        "places": [
+          {
+            "place": {
+              "path": "hi.go",
+              "side": "head",
+              "line": 3,
+              "column": 5
+            },
+            "definition": true,
+            "text": "func Hi() string {"
+          }
+        ],
+        "precise": false
+      }
+    },
+    {
+      "type": "answer",
+      "id": 9,
+      "answer": {
+        "type": "prepared",
+        "ticket": "t1",
+        "text": "On hi.go, line 4: Why not `Hi, there`?"
+      }
+    },
+    {
+      "type": "failed",
+      "id": 3,
+      "code": "stale_snapshot",
+      "message": "The change was read again since. Open it to see it as it is."
+    },
+    {
+      "type": "event",
+      "event": {
+        "type": "change_stale",
+        "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a"
+      }
+    },
+    {
+      "type": "event",
+      "event": {
+        "type": "review_changed",
+        "review": {
+          "review_id": "55cc2f2eb30fab5c5996787e3ac47d47bc58c41903017e0b0063200cf0ca48a8",
+          "revision": 7,
+          "marks": [
+            {
+              "unit": "hi.go#",
+              "fingerprint": "head:100644:0f0f",
+              "state": "changed"
+            }
+          ],
+          "comments": [
+            {
+              "id": "c1",
+              "revision": 1,
+              "anchor": {
+                "unit": "hi.go#",
+                "path": "hi.go",
+                "side": "head",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "quote": "\treturn \"hello\""
+              },
+              "body": "Why not `Hi, there`?",
+              "sent": false,
+              "outdated": false,
+              "at_ms": 1798000000000
+            }
+          ],
+          "questions": [
+            {
+              "id": "q1",
+              "revision": 1,
+              "anchor": {
+                "unit": "hi.go#",
+                "path": "hi.go",
+                "side": "head",
+                "lines": {
+                  "start": 4,
+                  "end": 4
+                },
+                "quote": "\treturn \"hello\""
+              },
+              "body": "Who calls this?",
+              "sent": true,
+              "outdated": false,
+              "at_ms": 1798000000000,
+              "replies": [
+                {
+                  "body": "Only `main`.",
+                  "at_ms": 1798000060000
+                }
+              ]
+            }
+          ],
+          "at": {
+            "path": "hi.go",
+            "side": "head",
+            "line": 3,
+            "column": 5
+          }
+        }
+      }
+    },
+    {
+      "type": "event",
+      "event": {
+        "type": "go_to",
+        "place": {
+          "path": "hi.go",
+          "side": "head",
+          "line": 3,
+          "column": 5
+        }
+      }
+    }
+  ]
+}

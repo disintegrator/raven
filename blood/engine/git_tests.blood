@@ -1,0 +1,122 @@
+namespace raven.engine
+
+/// Runs `script` in `dir` with settings of its own, and gives what it printed.
+priv fn sh(dir: str, script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("sh")
+    cmd.cwd = dir.clone()
+    cmd.args = ["-ec", "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@a\n$script"]
+    cmd.timeout_ns = 30_000_000_000
+    std.sys.Process.run(cmd)?.stdout
+}
+
+priv const FIRST: str = r#"
+    git init -q -b main .
+    printf 'ignored\n' > .gitignore
+    printf 'one\ntwo\n' > staged; printf 'one\ntwo\n' > unstaged; printf 'same\n' > both
+    printf 'a\nb\nc\nd\ne\n' > old-name; printf 'bye\n' > gone; printf 'text\n' > becomes-link
+    printf 'a\0b' > picture; printf 'caf\351\n' > latin; printf 'x\r\n' > ends
+    mkdir dir; printf 'd\n' > dir/in; printf 'd\n' > file
+    git add . && git commit -qm one
+    "#
+
+priv const EDITS: str = r#"
+    printf 'one\n2\n' > staged; git add staged
+    printf 'one\n2\n' > unstaged
+    printf 'index\n' > both; git add both; printf 'disk\n' > both
+    git mv old-name new-name; rm gone; rm becomes-link; ln -s staged becomes-link
+    printf 'a\0c' > picture; printf 'th\351\n' > latin; printf 'x\n' > ends
+    rm dir/in; rmdir dir; printf 'f\n' > dir; rm file; mkdir file; printf 'f\n' > file/in
+    git init -q nested; printf 'theirs\n' > nested/x
+    printf 'new\n' > 'un tracked#1'; printf 'no\n' > ignored
+    head -c 2097153 /dev/zero | tr '\0' 'x' > large
+    "#
+
+priv fn file_of(s: raven.contract.Snapshot, path: str) -> raven.contract.File fails { std.NotFound } {
+    for f in s.change.files { if f.path == path { return f.clone() } }
+    fail std.NotFound {}
+}
+
+priv fn head_of(s: raven.contract.Snapshot, path: str) -> str fails { std.NotFound } {
+    for c in s.contents { if c.path == path { return c.head.clone() ?? "" } }
+    fail std.NotFound {}
+}
+
+test "staged, unstaged and untracked files are all in it, ignored ones are not" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "$FIRST\n$EDITS")?
+        let s = snapshot(Target { dir: tmp.path().clone() })?
+        assert s.change.totals.files == 15 && s.change.totals.skipped == 2
+        assert head_of(s, "staged")? == "one\n2\n" && head_of(s, "unstaged")? == "one\n2\n"
+        assert head_of(s, "both")? == "disk\n"
+        assert head_of(s, "un tracked#1")? == "new\n"
+        let moved = file_of(s, "new-name")?
+        assert moved.status is .Renamed && moved.old_path == .Some("old-name")
+        assert head_of(s, "dir")? == "f\n" && head_of(s, "file/in")? == "f\n"
+        assert file_of(s, "gone")?.status is .Deleted
+        assert file_of(s, "becomes-link")?.status is .TypeChanged && head_of(s, "becomes-link")? == "staged"
+        assert file_of(s, "picture")?.skipped == .Some(.Binary) && file_of(s, "large")?.skipped == .Some(.TooLarge)
+        assert head_of(s, "latin")? == "th\u{fffd}\n"
+        for c in s.contents {
+            if c.path == "ends" { assert c.hunks[0].rows[0].text == "x\r" && c.hunks[0].rows[1].text == "x" }
+        }
+    }
+}
+
+test "the repository is not written to, its filters and hooks do not run, and nothing is left behind" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "mkdir r marks sub; (cd sub; $FIRST\n)\ncd r; $FIRST")?
+        let repo = tmp.join("r")?
+        let _ = sh(repo, r#"
+            git -c protocol.file.allow=always submodule --quiet add ../sub mod; git commit -qm two
+            for where in .git/config .git/modules/mod/config; do
+              for part in clean process smudge; do git config -f $where "filter.a=b.$part" "touch '$PWD/../marks/filter'; cat"; done
+              git config -f $where 'filter.a=b.required' true
+              git config -f $where diff.x.textconv "touch '$PWD/../marks/textconv'; cat"
+              git config -f $where diff.x.command "touch '$PWD/../marks/external'"
+              git config -f $where core.fsmonitor "touch '$PWD/../marks/fsmonitor'; false"
+            done
+            printf '* filter=a=b diff=x\n' > .gitattributes
+            git config submodule.mod.ignore none; git config -f .gitmodules submodule.mod.ignore none
+            git config -f .git/modules/mod/config filter.own.clean "touch '$PWD/../marks/own'; cat"
+            printf '* filter=own diff=x\n' > mod/.gitattributes
+            printf '#!/bin/sh\ntouch "%s"\n' "$PWD/../marks/hook" > .git/hooks/post-index-change
+            chmod +x .git/hooks/post-index-change; cp .git/hooks/post-index-change .git/modules/mod/hooks/
+            printf 'edited\n' > staged; printf 'edited\n' > mod/staged; printf 'new\n' > fresh; touch ../ready
+            "#)?
+        let list = "find .git -print | sort; find .git -type f -print0 | sort -z | xargs -0 cksum"
+        let before = sh(repo, list)?
+        let left = std.sys.Fs.list(std.sys.temp_dir())?.len()
+        let s = snapshot(Target { dir: repo.clone() })?
+        assert head_of(s, "staged")? == "edited\n" && head_of(s, "fresh")? == "new\n"
+        assert sh(repo, list)? == before
+        // Not even the same bytes again. Git does touch the time of an object it finds already there.
+        assert sh(repo, "find .git -type f -newer ../ready ! -path '*/objects/*'")? == ""
+        assert sh(tmp.path(), "ls marks")? == ""
+        // Nor after it failed.
+        let failed = try snapshot(Target { dir: repo.clone(), base: .Some("--output=x") })
+        assert failed is .Err(.NotACommit { .. })
+        let _ = sh(repo, "chmod 000 fresh")?
+        let stuck = try snapshot(Target { dir: repo.clone() })
+        assert stuck is .Err(.Git { .. })
+        assert std.sys.Fs.list(std.sys.temp_dir())?.len() == left
+    }
+}
+
+test "two commits are compared without the working tree; no commit yet is all new; no checkout is said" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "mkdir r new bare; cd r; $FIRST\n printf 'two\n' > gone; git commit -qam two; printf 'three\n' > gone; cd ../new; git init -q .; printf 'n\n' > n")?
+        let s = snapshot(Target { dir: tmp.join("r")?, base: .Some("HEAD^"), head: .Some("main") })?
+        assert s.change.totals.files == 1 && head_of(s, "gone")? == "two\n"
+        assert s.change.head.commit is .Some(_)
+        let fresh = snapshot(Target { dir: tmp.join("new")? })?
+        assert fresh.change.totals.files == 1 && fresh.change.base.commit is .None
+        let nowhere = try snapshot(Target { dir: tmp.join("bare")? })
+        assert nowhere is .Err(.NotACheckout { .. })
+    }
+}

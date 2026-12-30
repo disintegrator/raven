@@ -1,0 +1,87 @@
+namespace raven.example
+
+/// `docs/contract.example.json`: a snapshot the engine made of a made-up change, then one line of
+/// each kind the host and its caller say.
+@derive(std.Json)
+priv struct Example {
+    snapshot: raven.contract.Snapshot
+    requests: Vec<raven.contract.Request>
+    messages: Vec<raven.contract.Message>
+}
+
+priv fn change() -> raven.contract.Snapshot fails { raven.engine.Fault } {
+    let blobs = raven.engine.Blobs { sizes: Map.new(), bytes: Map.new() }
+    for (id, text) in [("11aa", "package a\n\nfunc Hi() string {\n\treturn \"hi\"\n}\n"), ("22bb", "package a\n\nfunc Hi() string {\n\treturn \"hello\"\n}\n")] {
+        blobs.sizes.insert(id.clone(), text.len())
+        blobs.bytes.insert(id.clone(), std.bytes.of_str(text))
+    }
+    blobs.sizes.insert("33cc", 9_000_000)
+    let raw = raven.engine.Raw {
+        root: "/home/me/a",
+        base: raven.contract.Side { rev: "HEAD", commit: .Some("c0c0"), tree: "aaaa" },
+        head: raven.contract.Side { rev: "worktree", commit: .None, tree: "bbbb" },
+        listing: std.bytes.of_str(":100644 100644 11aa 22bb M\0hi.go\0:000000 100644 0000 33cc A\0dump.sql\0"),
+        patch: std.bytes.of_str("diff --git a/hi.go b/hi.go\n--- a/hi.go\n+++ b/hi.go\n@@ -1,5 +1,5 @@\n package a\n \n func Hi() string {\n-\treturn \"hi\"\n+\treturn \"hello\"\n }\ndiff --git a/dump.sql b/dump.sql\nBinary files /dev/null and b/dump.sql differ\n"),
+        blobs,
+    }
+    raven.engine.assemble(raw, raven.engine.Target { dir: "." })?
+}
+
+priv fn example() -> Example fails { raven.engine.Fault } {
+    let s = change()?
+    let snapshot_id = s.change.snapshot_id.clone()
+    let unit = s.change.files[0].units[0].key.clone()
+    let fingerprint = s.change.files[0].units[0].fingerprint.clone()
+    let anchor = raven.contract.Anchor { unit: unit.clone(), path: "hi.go", side: .Head, lines: raven.contract.Lines { start: 4, end: 4 }, quote: "\treturn \"hello\"" }
+    let place = raven.contract.Place { path: "hi.go", side: .Head, line: 3, column: 5 }
+    let review = raven.contract.Review {
+        review_id: s.change.review_id.clone(),
+        revision: 7,
+        marks: [raven.contract.Mark { unit: unit.clone(), fingerprint: "head:100644:0f0f", state: .Changed }],
+        comments: [raven.contract.Comment { id: "c1", revision: 1, anchor: anchor.clone(), body: "Why not `Hi, there`?", sent: false, outdated: false, at_ms: 1_798_000_000_000 }],
+        questions: [raven.contract.Question { id: "q1", revision: 1, anchor: anchor.clone(), body: "Who calls this?", sent: true, outdated: false, at_ms: 1_798_000_000_000, replies: [raven.contract.Reply { body: "Only `main`.", at_ms: 1_798_000_060_000 }] }],
+        at: .Some(place.clone()),
+    }
+    let commands: Vec<raven.contract.Command> = [
+        .Open { base: .None, head: .None },
+        .ReadFile { snapshot_id: snapshot_id.clone(), path: "hi.go" },
+        .SetViewed { snapshot_id: snapshot_id.clone(), unit, fingerprint, viewed: true },
+        .SaveComment { snapshot_id: snapshot_id.clone(), id: .None, revision: .None, anchor: anchor.clone(), body: "Why not `Hi, there`?" },
+        .Ask { snapshot_id: snapshot_id.clone(), id: .None, revision: .None, anchor, body: "Who calls this?" },
+        .Delete { id: "c1", revision: 1 },
+        .LookUp { snapshot_id: snapshot_id.clone(), from: place.clone(), name: "Hi" },
+        .GoTo { snapshot_id: snapshot_id.clone(), place: place.clone() },
+        .Prepare { snapshot_id: snapshot_id.clone(), decision: .Comment },
+        .Ack { ticket: "t1" },
+        .Reply { question: "q1", body: "Only `main`." },
+    ]
+    let requests: Vec<raven.contract.Request> = []
+    for i in 0..commands.len() { requests.push(raven.contract.Request { id: i + 1, command: commands[i].clone() }) }
+    let messages: Vec<raven.contract.Message> = [
+        .Answer { id: 1, answer: .Opened { change: s.change.clone(), review: review.clone() } },
+        .Answer { id: 2, answer: .File { snapshot_id: snapshot_id.clone(), file: s.contents[0].clone() } },
+        .Answer { id: 3, answer: .Review { review: review.clone() } },
+        .Answer { id: 7, answer: .Places { places: [raven.contract.FoundPlace { place: place.clone(), definition: true, text: "func Hi() string {" }], precise: false } },
+        .Answer { id: 9, answer: .Prepared { ticket: "t1", text: "On hi.go, line 4: Why not `Hi, there`?" } },
+        .Failed { id: 3, code: .StaleSnapshot, message: "The change was read again since. Open it to see it as it is." },
+        .Event { event: .ChangeStale { snapshot_id } },
+        .Event { event: .ReviewChanged { review } },
+        .Event { event: .GoTo { place } },
+    ]
+    Example { snapshot: s, requests, messages }
+}
+
+pub fn main() fails { raven.engine.Fault, std.json.Bad, std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out(std.json.format_pretty(std.json.encode(example()?))?)?
+        std.sys.Stdio.write_out("\n")?
+    }
+}
+
+test "every request and message reads back as it was written" {
+    let text = std.json.encode(example()?)
+    assert std.json.encode(std.json.decode<Example>(text)?) == text
+    for kind in ["open", "read_file", "set_viewed", "save_comment", "ask", "delete", "look_up", "go_to", "prepare", "ack", "reply"] {
+        assert text.contains("\"command\":{\"type\":\"$kind\"")
+    }
+}

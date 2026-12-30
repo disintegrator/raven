@@ -1,0 +1,97 @@
+namespace raven.contract
+
+/// What the reviewer did, whole each time. Kept under `Change.review_id`.
+@derive(std.Json)
+pub struct Review {
+    pub review_id: str
+    /// Goes up with every change to it.
+    pub revision: u64
+    /// Units of this snapshot that were ever marked. One that is not here is unviewed.
+    pub marks: Vec<Mark>
+    pub comments: Vec<Comment>
+    pub questions: Vec<Question>
+    /// Where the reviewer was.
+    @std.Json(omit_empty) pub at: Option<Place>
+}
+
+@derive(std.Json)
+pub struct Mark {
+    pub unit: str
+    /// The unit's fingerprint when it was marked.
+    pub fingerprint: str
+    pub state: MarkState
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum MarkState {
+    Viewed
+    /// It was viewed, and reads otherwise now.
+    Changed
+}
+
+/// How a mark made at `fingerprint` stands for the unit as it is now.
+pub fn mark_state(unit: Unit, fingerprint: str) -> MarkState {
+    if unit.fingerprint == fingerprint { .Viewed } else { .Changed }
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum SideName { Base, Head }
+
+/// A place in the change or elsewhere in the checkout.
+@derive(std.Json)
+pub struct Place {
+    pub path: str
+    pub side: SideName
+    pub line: u64
+    /// Bytes of UTF-8 before it in the line. A browser and a language server count UTF-16 units: convert there.
+    pub column: u64 = 0
+}
+
+/// What a comment or a question is about.
+@derive(std.Json)
+pub struct Anchor {
+    pub unit: str
+    pub path: str
+    pub side: SideName
+    pub lines: Lines
+    /// Those lines as they read when it was written, to show once they are gone.
+    pub quote: str
+}
+
+@derive(std.Json)
+pub struct Comment {
+    pub id: str
+    /// Goes up when it is reworded.
+    pub revision: u64
+    pub anchor: Anchor
+    pub body: str
+    pub sent: bool
+    /// Its unit is gone.
+    pub outdated: bool
+    pub at_ms: u64
+}
+
+/// A follow-up for the agent.
+@derive(std.Json)
+pub struct Question {
+    pub id: str
+    pub revision: u64
+    pub anchor: Anchor
+    pub body: str
+    pub sent: bool
+    pub outdated: bool
+    pub at_ms: u64
+    pub replies: Vec<Reply>
+}
+
+@derive(std.Json)
+pub struct Reply { pub body: str, pub at_ms: u64 }
+
+test "a mark stays through an unrelated edit and reopens when its unit changes" {
+    let unit = Unit { key: "a#", kind: .Rest, name: "", fingerprint: "head:1", base: .None, head: .None, additions: 1, deletions: 0 }
+    assert mark_state(unit, "head:1") is .Viewed
+    assert mark_state(unit, "head:2") is .Changed
+    assert mark_state(unit, "base:1") is .Changed
+}

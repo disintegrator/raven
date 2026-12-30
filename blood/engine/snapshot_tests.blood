@@ -1,0 +1,82 @@
+namespace raven.engine
+
+/// A change made up here: no Git, no disk.
+priv layer Source.Fixture(move raw: Raw): Source {
+    fn read(_target: Target) -> Raw { raw.clone() }
+}
+
+priv fn side(rev: str, tree: str) -> raven.contract.Side {
+    raven.contract.Side { rev: rev.clone(), commit: .None, tree: tree.clone() }
+}
+
+priv fn made_up(listing: str, patch: str, texts: [(str, str)]) -> Raw {
+    let blobs = Blobs { sizes: Map.new(), bytes: Map.new() }
+    for (id, text) in texts {
+        blobs.sizes.insert(id.clone(), text.len())
+        blobs.bytes.insert(id.clone(), std.bytes.of_str(text))
+    }
+    Raw { root: "/r", base: side("HEAD", "t1"), head: side("worktree", "t2"), listing: std.bytes.of_str(listing), patch: std.bytes.of_str(patch), blobs }
+}
+
+test "rows, numbers and totals; what looks like a header inside a hunk is code" {
+    let raw = made_up(
+        ":100644 100644 a1 a2 M\0x.sql\0:100644 000000 b1 0000 D\0gone#1\0",
+        "diff --git a/x.sql b/x.sql\n--- a/x.sql\n+++ b/x.sql\n@@ -1,2 +1,2 @@ select\n keep\r\n--- old\n+++ δ\n\\ No newline at end of file\ndiff --git a/gone#1 b/gone#1\n--- a/gone#1\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n",
+        [("a1", "keep\r\n-- old\n"), ("a2", "keep\r\n++ δ"), ("b1", "bye\n")],
+    )
+    provide { Source.Fixture(move raw) } {
+        let s = snapshot(Target { dir: "." })?
+        assert s.change.totals.files == 2 && s.change.totals.units == 2 && s.change.totals.skipped == 0
+        assert s.change.totals.additions == 1 && s.change.totals.deletions == 2
+        let rows = s.contents[0].hunks[0].rows.clone()
+        assert s.contents[0].hunks[0].section == "select"
+        assert rows.len() == 3
+        assert rows[0].kind is .Context && rows[0].base == .Some(1) && rows[0].head == .Some(1)
+        assert rows[0].text == "keep\r"
+        assert rows[1].kind is .Delete && rows[1].base == .Some(2) && rows[1].head == .None && rows[1].text == "-- old"
+        assert rows[2].kind is .Add && rows[2].head == .Some(2) && rows[2].text == "++ δ"
+        let gone = s.change.files[1].units[0].clone()
+        assert gone.key == "gone%231#"
+        assert gone.fingerprint == "base:100644:b1"
+        assert gone.head is .None && gone.base == .Some(raven.contract.Lines { start: 1, end: 1 })
+        // What is printed is what a page reads.
+        let again = std.json.decode<raven.contract.Snapshot>(std.json.encode(s))?
+        assert std.json.encode(again) == std.json.encode(s)
+    }
+}
+
+test "an edit changes the snapshot and the unit's fingerprint, not the review or the unit's key" {
+    let patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+    let one = assemble(made_up(":100644 100644 a1 a2 M\0x\0", patch, [("a1", "a\n"), ("a2", "b\n")]), Target { dir: "." })?.change
+    let raw = made_up(":100644 100644 a1 a3 M\0x\0", patch, [("a1", "a\n"), ("a3", "b\n")])
+    raw.head.tree = "t3"
+    let two = assemble(raw, Target { dir: "." })?.change
+    assert one.review_id == two.review_id && one.snapshot_id != two.snapshot_id
+    assert one.files[0].units[0].key == two.files[0].units[0].key
+    assert one.files[0].units[0].fingerprint != two.files[0].units[0].fingerprint
+    assert assemble(raw, Target { dir: ".", base: .Some("main") })?.change.review_id != one.review_id
+    assert assemble(raw, Target { dir: ".", head: .Some("worktree") })?.change.review_id != one.review_id
+}
+
+test "text stops at the budget, counted for every file that shows it, and large files are left out" {
+    let listing = ""
+    let patch = ""
+    for i in 0..20 {
+        listing.push(":000000 100644 0000 big A\0f$i\0")
+        patch.push("diff --git a/f$i b/f$i\n")
+    }
+    listing.push(":000000 100644 0000 huge A\0h\0")
+    patch.push("diff --git a/h b/h\n")
+    let raw = made_up(listing, patch, [("big", "x")])
+    raw.blobs.sizes.insert("big", MAX_FILE_BYTES)
+    raw.blobs.sizes.insert("huge", MAX_FILE_BYTES + 1)
+    let s = assemble(raw, Target { dir: "." })?
+    assert s.contents.len() == 16
+    assert s.change.files[15].skipped == .None && s.change.files[16].skipped == .Some(.OverBudget)
+    assert s.change.files[20].skipped == .Some(.TooLarge)
+}
+
+test "a diff that is not the listed files is refused" {
+    let r = try assemble(made_up(":100644 100644 a1 a2 M\0x\0", "", [("a1", "a"), ("a2", "b")]), Target { dir: "." })
+    assert r is .Err(.Unreadable { .. })
+}

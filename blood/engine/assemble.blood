@@ -1,0 +1,188 @@
+namespace raven.engine
+
+/// One file's part of the patch.
+@derive(std.Default)
+priv struct Patch {
+    hunks: Vec<raven.contract.Hunk> = []
+    additions: u64 = 0
+    deletions: u64 = 0
+    binary: bool = false
+}
+
+/// Makes the snapshot. Pure, so a test can hand it any change.
+pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fault } {
+    let entries = parse_listing(raw.listing)?
+    let patches = parse_patch(raw.patch, entries)?
+    let skipped = skips(entries, raw.blobs.sizes)?
+    let files: Vec<raven.contract.File> = []
+    let contents: Vec<raven.contract.FileContent> = []
+    let totals = raven.contract.Totals { files: entries.len() }
+    for i in 0..entries.len() {
+        let e: view Entry = entries[i]
+        let p = std.mem.take(mut patches[i])
+        let base = side_bytes(e.base_blob, raw.blobs)
+        let head = side_bytes(e.head_blob, raw.blobs)
+        let skip = skipped[i]
+        if skip is .None && (p.binary || (p.hunks.is_empty() && (has_nul(base) || has_nul(head)))) { skip = .Some(.Binary) }
+        let has_text = skip is .None
+        let (additions, deletions): (u64, u64) = if has_text { (p.additions, p.deletions) } else { (0, 0) }
+        if has_text {
+            contents.push(raven.contract.FileContent {
+                path: e.path.clone(),
+                lossy: !(valid(base) && valid(head)),
+                base: decode(base),
+                head: decode(head),
+                hunks: std.mem.take(mut p.hunks),
+            })
+        } else {
+            totals.skipped += 1
+        }
+        totals.additions += additions
+        totals.deletions += deletions
+        // Declarations will be split off here. What none of them holds stays this unit, under the same key.
+        let units: Vec<raven.contract.Unit> = [raven.contract.Unit {
+            key: raven.contract.unit_key(e.path, ""),
+            kind: .Rest,
+            name: "",
+            fingerprint: fingerprint(e),
+            base: if has_text { whole(base) } else { .None },
+            head: if has_text { whole(head) } else { .None },
+            additions,
+            deletions,
+        }]
+        totals.units += units.len()
+        files.push(raven.contract.File {
+            path: e.path.clone(),
+            old_path: e.old_path.clone(),
+            status: e.status,
+            base_mode: e.base_mode.clone(),
+            head_mode: e.head_mode.clone(),
+            base_blob: e.base_blob.clone(),
+            head_blob: e.head_blob.clone(),
+            additions,
+            deletions,
+            skipped: skip,
+            units,
+        })
+    }
+    // No revision starts with a space, so none reads as the working tree.
+    let base_choice = target.base.clone() ?? "HEAD"
+    let head_choice = target.head.clone() ?? " worktree"
+    raven.contract.Snapshot {
+        change: raven.contract.Change {
+            version: raven.contract.VERSION,
+            review_id: digest(["review", raw.root.clone(), base_choice, head_choice]),
+            snapshot_id: digest(["snapshot", raw.base.tree.clone(), raw.head.tree.clone()]),
+            root: raw.root.clone(),
+            base: raw.base.clone(),
+            head: raw.head.clone(),
+            totals,
+            files,
+        },
+        contents,
+    }
+}
+
+/// What the unit holds at head, wherever it is: a moved file keeps it, and so does one whose base
+/// moved. `base:` keeps a deleted file apart from one that still holds the same.
+priv fn fingerprint(e: Entry) -> str {
+    match (e.head_blob, e.base_blob) {
+        (.Some(id), _) => "head:${e.head_mode}:$id",
+        (.None, .Some(id)) => "base:${e.base_mode}:$id",
+        (.None, .None) => "none",
+    }
+}
+
+/// Reads the patch along with the list of files, which has the same ones in the same order.
+priv fn parse_patch(patch: [u8], entries: Vec<Entry>) -> Vec<Patch> fails { Fault } {
+    let out: Vec<Patch> = []
+    let rows = diff.patch_rows(patch)
+    // A file that became a link, or the other way round, is printed as a deletion and an addition.
+    let second_half = false
+    while rows.next() is .Some(row) {
+        if row is .Meta { text, .. } {
+            let line = patch[text.start..text.end]
+            if std.bytes.starts_with(line, b"diff --git ") {
+                if second_half { second_half = false; continue }
+                second_half = out.len() < entries.len() && entries[out.len()].status is .TypeChanged
+                out.push(Patch {})
+            } else if std.bytes.starts_with(line, b"Binary files ") && !out.is_empty() {
+                out[out.len() - 1].binary = true
+            }
+            continue
+        }
+        if out.is_empty() { fail .Unreadable { what: "diff" } }
+        let f = out.len() - 1
+        match row {
+            .HunkHeader { header, section, .. } => out[f].hunks.push(raven.contract.Hunk {
+                section: std.text.from_utf8_lossy(patch[section.start..section.end]),
+                base_start: header.a_start,
+                base_count: header.a_count,
+                head_start: header.b_start,
+                head_count: header.b_count,
+                rows: [],
+            }),
+            .Context { old_line, new_line, raw, .. } => push_row(mut out[f], .Context, .Some(old_line), .Some(new_line), patch[raw.start..raw.end])?,
+            .Add { new_line, raw, .. } => {
+                out[f].additions += 1
+                push_row(mut out[f], .Add, .None, .Some(new_line), patch[raw.start..raw.end])?
+            },
+            .Delete { old_line, raw, .. } => {
+                out[f].deletions += 1
+                push_row(mut out[f], .Delete, .Some(old_line), .None, patch[raw.start..raw.end])?
+            },
+            _ => (),
+        }
+    }
+    if out.len() != entries.len() { fail .Unreadable { what: "diff" } }
+    out
+}
+
+/// `line` with its mark and its newline. The parser's own text also drops a `\r`, and then a change
+/// of line endings would show the same line twice.
+priv fn push_row(mut p: Patch, kind: raven.contract.RowKind, base: Option<u64>, head: Option<u64>, line: [u8]) fails { Fault } {
+    if p.hunks.is_empty() { fail .Unreadable { what: "diff" } }
+    let end = if line.len() > 0 && line[line.len() - 1] == '\n' { line.len() - 1 } else { line.len() }
+    let start = if end > 0 { 1 } else { 0 }
+    let h = p.hunks.len() - 1
+    p.hunks[h].rows.push(raven.contract.Row { kind, base, head, text: std.text.from_utf8_lossy(line[start..end]) })
+}
+
+priv fn side_bytes(id: Option<str>, blobs: Blobs) -> Option<Vec<u8>> {
+    match id {
+        .None => .None,
+        .Some(known) => blobs.bytes.lookup(known),
+    }
+}
+
+priv fn has_nul(side: Option<Vec<u8>>) -> bool {
+    if side is .Some(b) { std.bytes.find_byte(b, 0, b.len(), 0) < std.num.min(b.len(), 8000) } else { false }
+}
+
+priv fn valid(side: Option<Vec<u8>>) -> bool {
+    if side is .Some(b) { std.bytes.is_valid_utf8(b) } else { true }
+}
+
+priv fn decode(side: Option<Vec<u8>>) -> Option<str> {
+    if side is .Some(b) { .Some(std.text.from_utf8_lossy(b)) } else { .None }
+}
+
+/// All its lines. An empty file has none.
+priv fn whole(side: Option<Vec<u8>>) -> Option<raven.contract.Lines> {
+    let .Some(b) = side else { return .None }
+    if b.is_empty() { return .None }
+    let n: u64 = if b[b.len() - 1] == '\n' { 0 } else { 1 }
+    for c in b { if c == '\n' { n += 1 } }
+    .Some(raven.contract.Lines { start: 1, end: n })
+}
+
+/// Of all parts, each with its length, so that no two lists give the same.
+priv fn digest(parts: Vec<str>) -> str {
+    let all = std.bytes.Bytes.new()
+    for p in parts {
+        all.push_u64(p.len())
+        all.push_str(":")
+        all.push_str(p)
+    }
+    std.enc.hex_32(std.crypto.sha256(all))
+}

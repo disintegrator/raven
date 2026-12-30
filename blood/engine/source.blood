@@ -1,0 +1,62 @@
+namespace raven.engine
+
+/// What to compare. Without `base`, against `HEAD`; without `head`, the working tree as it is now.
+pub struct Target {
+    pub dir: str
+    pub base: Option<str> = .None
+    pub head: Option<str> = .None
+}
+
+/// A change as Git tells it, before anything is made of it.
+pub struct Raw {
+    pub root: str
+    pub base: raven.contract.Side
+    pub head: raven.contract.Side
+    /// `git diff-tree --raw -z`.
+    pub listing: Vec<u8>
+    /// `git diff-tree --patch`, of the same files in the same order.
+    pub patch: Vec<u8>
+    pub blobs: Blobs
+}
+
+/// The contents that were read, by object id, and the size of every one asked about.
+pub struct Blobs {
+    pub sizes: Map<str, u64>
+    pub bytes: Map<str, Vec<u8>>
+}
+
+@derive(std.Eq, std.Show)
+pub enum Fault {
+    NotACheckout { dir: str }
+    NotACommit { rev: str }
+    /// Git said no. `detail` is the end of what it said.
+    Git { step: str, detail: str }
+    TimedOut { step: str }
+    TooLarge { what: str, limit: u64 }
+    /// Git printed something this doesn't read.
+    Unreadable { what: str }
+    Disk { path: str }
+}
+
+/// The sentence a person is shown.
+pub fn Fault.message(f: Fault) -> str {
+    match f {
+        .NotACheckout { dir } => "$dir is not inside a Git checkout.",
+        .NotACommit { rev } => "\"$rev\" is not a commit in this checkout.",
+        .Git { step, detail } => "Git could not $step: $detail",
+        .TimedOut { step } => "Git took too long to $step.",
+        .TooLarge { what, limit } => "The $what is larger than $limit bytes. Compare something smaller.",
+        .Unreadable { what } => "Git's $what could not be read.",
+        .Disk { path } => "Could not use $path.",
+    }
+}
+
+/// Where changes come from. `Source.Git` is the real one; a test brings its own.
+pub service Source {
+    fn read(target: Target) -> Raw fails { Fault }
+}
+
+/// The change `target` names, with the text of every file that has one.
+pub fn snapshot(target: Target) -> raven.contract.Snapshot needs { Source } fails { Fault } {
+    assemble(Source.read(target)?, target)?
+}

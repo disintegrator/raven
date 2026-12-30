@@ -1,0 +1,162 @@
+namespace raven.contract
+
+/// The wire format. A reader refuses any other.
+pub const VERSION: u64 = 1
+
+/// Everything about a change except its text, which is read a file at a time (`Command.ReadFile`).
+@derive(std.Json)
+pub struct Change {
+    pub version: u64
+    /// Names the review: the checkout and what it was asked to compare. The same after an edit, a
+    /// commit or a moved base, so what the reviewer did is kept under it.
+    pub review_id: str
+    /// Names exactly these two trees. Commands carry it, so one about an older state is refused.
+    pub snapshot_id: str
+    /// The checkout's absolute path.
+    pub root: str
+    pub base: Side
+    pub head: Side
+    pub totals: Totals
+    pub files: Vec<File>
+}
+
+/// One end of the comparison.
+@derive(std.Json)
+pub struct Side {
+    /// As it was asked for: `HEAD`, `origin/main`, or `worktree`.
+    pub rev: str
+    /// `.None` for the working tree, and for the base of a repository with no commit yet.
+    @std.Json(omit_empty) pub commit: Option<str>
+    pub tree: str
+}
+
+/// Counted over all files. Lines of skipped files are not counted.
+@derive(std.Json, Copy)
+pub struct Totals {
+    pub files: u64 = 0
+    pub skipped: u64 = 0
+    pub units: u64 = 0
+    pub additions: u64 = 0
+    pub deletions: u64 = 0
+}
+
+@derive(std.Json)
+pub struct File {
+    /// Its path at head, or at base when it was deleted.
+    pub path: str
+    @std.Json(omit_empty) pub old_path: Option<str>
+    pub status: Status
+    /// Git's modes, `000000` where the file is not there.
+    pub base_mode: str
+    pub head_mode: str
+    /// Git's object ids. `.None` where the file is not there.
+    @std.Json(omit_empty) pub base_blob: Option<str>
+    @std.Json(omit_empty) pub head_blob: Option<str>
+    pub additions: u64
+    pub deletions: u64
+    /// Why there is no text to read. A skipped file still has its unit, so it can be marked viewed.
+    @std.Json(omit_empty) pub skipped: Option<Skip>
+    pub units: Vec<Unit>
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum Status { Added, Modified, Deleted, Renamed, TypeChanged }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum Skip {
+    Binary
+    /// One side is larger than the engine reads.
+    TooLarge
+    /// The files before it used up what one snapshot may hold.
+    OverBudget
+    Submodule
+    /// Its path is not UTF-8. `path` shows the other bytes as `\xNN`.
+    PathEncoding
+}
+
+/// What a reviewer marks as viewed and comments on: a changed declaration, or the rest of a file.
+@derive(std.Json)
+pub struct Unit {
+    /// Made by `unit_key`. The same as long as the file and the name are.
+    pub key: str
+    pub kind: UnitKind
+    /// Empty for the rest of a file.
+    pub name: str
+    /// What it holds at head, or, marked `base:`, at base when it was deleted. Compare it, don't read it.
+    pub fingerprint: str
+    /// Its lines on each side. `.None` where it is not there, and for a file with no text.
+    @std.Json(omit_empty) pub base: Option<Lines>
+    @std.Json(omit_empty) pub head: Option<Lines>
+    pub additions: u64
+    pub deletions: u64
+}
+
+/// `Rest` is what no declaration holds. Until declarations are read, that is the whole file.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum UnitKind { Rest, Declaration }
+
+/// Lines `start` to `end`, from 1, both included.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub struct Lines { pub start: u64, pub end: u64 }
+
+/// A file's text and its diff. Lines end at `\n`; a `\r` before it is part of the line.
+@derive(std.Json)
+pub struct FileContent {
+    pub path: str
+    /// The whole text of each side. `.None` where the file is not there.
+    @std.Json(omit_empty) pub base: Option<str>
+    @std.Json(omit_empty) pub head: Option<str>
+    /// Some bytes were not UTF-8, and show as U+FFFD.
+    pub lossy: bool
+    /// Empty when only the path or mode changed.
+    pub hunks: Vec<Hunk>
+}
+
+@derive(std.Json)
+pub struct Hunk {
+    /// The line Git found to say where this is, often a function's first. It may be empty.
+    pub section: str
+    pub base_start: u64
+    pub base_count: u64
+    pub head_start: u64
+    pub head_count: u64
+    pub rows: Vec<Row>
+}
+
+@derive(std.Json)
+pub struct Row {
+    pub kind: RowKind
+    /// Its line number on each side, from 1.
+    @std.Json(omit_empty) pub base: Option<u64>
+    @std.Json(omit_empty) pub head: Option<u64>
+    pub text: str
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum RowKind { Context, Add, Delete }
+
+/// A change with the text of every file that has one. `raven snapshot` prints it.
+@derive(std.Json)
+pub struct Snapshot {
+    pub change: Change
+    pub contents: Vec<FileContent>
+}
+
+/// `path#name`, and `path#` for the rest of the file. `%` and `#` in the path are escaped, so the
+/// first `#` always ends it and no two units share a key. Repeats of a name add `~2`, `~3`.
+pub fn unit_key(path: str, name: str) -> str {
+    let file = path.replace("%", "%25").replace("#", "%23")
+    "$file#$name"
+}
+
+test "a unit's key says where its path ends" {
+    assert unit_key("src/a.go", "") == "src/a.go#"
+    assert unit_key("src/a.go", "C.#x") == "src/a.go#C.#x"
+    assert unit_key("a#b", "") == "a%23b#"
+    assert unit_key("a#b", "") != unit_key("a", "b")
+    assert unit_key("a%23b", "") != unit_key("a#b", "")
+}

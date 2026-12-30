@@ -1,0 +1,98 @@
+namespace raven.engine
+
+/// More of one file than this is not read, nor is its diff.
+pub const MAX_FILE_BYTES: u64 = 2_097_152
+/// Text of all files together, both sides.
+pub const MAX_TEXT_BYTES: u64 = 33_554_432
+
+priv struct Entry {
+    path: str
+    old_path: Option<str>
+    status: raven.contract.Status
+    base_mode: str
+    head_mode: str
+    base_blob: Option<str>
+    head_blob: Option<str>
+    readable_path: bool
+}
+
+/// Reads `git diff-tree --raw -z --no-abbrev`: `:mode mode id id S`, then one path, or two for a rename.
+priv fn parse_listing(listing: [u8]) -> Vec<Entry> fails { Fault } {
+    let out: Vec<Entry> = []
+    let at: u64 = 0
+    while at < listing.len() {
+        let head = std.text.from_utf8_lossy(field(listing, mut at)?)
+        let words = head.split(" ")
+        if words.len() != 5 || !head.starts_with(":") || words[4].is_empty() { fail .Unreadable { what: "list of files" } }
+        let first = field(listing, mut at)?
+        let renamed = words[4].starts_with("R")
+        let second = if renamed { field(listing, mut at)? } else { first }
+        let status: raven.contract.Status = match words[4][0..1] {
+            "A" => .Added,
+            "D" => .Deleted,
+            "R" => .Renamed,
+            "T" => .TypeChanged,
+            "M" => .Modified,
+            _ => fail .Unreadable { what: "list of files" },
+        }
+        let mode = words[0]
+        out.push(Entry {
+            path: show_path(second),
+            old_path: if renamed { .Some(show_path(first)) } else { .None },
+            status,
+            base_mode: mode[1..mode.len()].clone(),
+            head_mode: words[1].clone(),
+            base_blob: present(words[2]),
+            head_blob: present(words[3]),
+            readable_path: std.bytes.is_valid_utf8(first) && std.bytes.is_valid_utf8(second),
+        })
+    }
+    out
+}
+
+/// The bytes up to the next NUL, moving past it.
+priv fn field(d: [u8], mut at: u64) -> [u8] from { d } fails { Fault } {
+    let start = at
+    let end = std.bytes.find_byte(d, start, d.len(), 0)
+    if end >= d.len() { fail .Unreadable { what: "list of files" } }
+    at = end + 1
+    d[start..end]
+}
+
+priv fn present(id: str) -> Option<str> {
+    if id.replace("0", "").is_empty() { .None } else { .Some(id.clone()) }
+}
+
+/// The path, with any byte that is not UTF-8 as `\xNN`.
+priv fn show_path(path: [u8]) -> str {
+    if std.bytes.is_valid_utf8(path) { return std.text.from_utf8_lossy(path) }
+    let out = ""
+    for b in path {
+        if b < 128 { out.push_byte(b) } else { out.push("\\x"); out.push(std.enc.hex_str([b])) }
+    }
+    out
+}
+
+/// Which files have no text to give, going by their sizes alone. Binary ones show once they are read.
+priv fn skips(entries: Vec<Entry>, sizes: Map<str, u64>) -> Vec<Option<raven.contract.Skip>> fails { Fault } {
+    let out: Vec<Option<raven.contract.Skip>> = []
+    let used: u64 = 0
+    for e in entries {
+        if e.base_mode == "160000" || e.head_mode == "160000" { out.push(.Some(.Submodule)); continue }
+        if !e.readable_path { out.push(.Some(.PathEncoding)); continue }
+        let base = size_of(e.base_blob, sizes)?
+        let head = size_of(e.head_blob, sizes)?
+        if base > MAX_FILE_BYTES || head > MAX_FILE_BYTES { out.push(.Some(.TooLarge)); continue }
+        if used + base + head > MAX_TEXT_BYTES { out.push(.Some(.OverBudget)); continue }
+        used += base + head
+        out.push(.None)
+    }
+    out
+}
+
+priv fn size_of(id: Option<str>, sizes: Map<str, u64>) -> u64 fails { Fault } {
+    match id {
+        .None => 0,
+        .Some(known) => sizes.lookup(known) ?? fail Fault.Unreadable { what: "object $known" },
+    }
+}
