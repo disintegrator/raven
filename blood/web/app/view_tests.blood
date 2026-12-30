@@ -79,3 +79,27 @@ test "a second click while a change is being read does not start another request
     click_control(mut scene, mut m, reload)
     assert m.out.len() == 1
 }
+
+/// What is under the pointer up to and including the submit button.
+priv fn form(m: Model) -> str {
+    let .Over { blocks, .. } = over_sheet(m) else { assert false; return "" }
+    let text = ""
+    for b in blocks {
+        text.push(std.json.encode(b))
+        if b is .Actions { .. } { return text }
+    }
+    assert false
+    ""
+}
+
+test "the base and rule forms do not move when the list arrives" {
+    let m = opened()?
+    m.screen = .Bases
+    let base = form(m)
+    m.got.insert(raven.contract.asked_as(.Bases, m.change.snapshot_id), .Bases { bases: [] })
+    assert form(m) == base
+    m.screen = .Rules
+    let rule = form(m)
+    m.got.insert(raven.contract.asked_as(.Rules { snapshot_id: m.change.snapshot_id.clone() }, m.change.snapshot_id), .Rules { rules: [] })
+    assert form(m) == rule
+}

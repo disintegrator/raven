@@ -161,10 +161,10 @@ priv fn rules(mut t: Stage) needs { System } fails { lab.Error } {
     t.key("Escape")?
     t.press("/^Rules/")?
     t.b.wait(t.over().role("heading", "=Rules"))?
-    t.b.wait(t.over().text("There are none yet"))? // and so nothing below moves any more
     t.shot("rules")?
     t.b.click(t.over().button("As the rules say"))?
     t.b.wait(t.over().button("Show here"))?
+    t.b.wait(t.over().text("There are none yet"))?
     t.b.fill(t.over().label("Files"), "data/*.txt")?
     t.b.click(t.over().button("Add rule"))?
     t.b.wait(t.button("/^data\\/large\\.txt, modified, skipped/"))?
@@ -174,18 +174,14 @@ priv fn rules(mut t: Stage) needs { System } fails { lab.Error } {
     t.key("Escape")?
 }
 
-/// The list of bases comes a moment after its sheet, and moves what is below it: a press aimed before then
-/// can land beside the button.
-priv fn bases_are_there(mut t: Stage) needs { System } fails { lab.Error } { t.b.wait(t.over().css(".places li").has("now"))? }
-
 priv fn bases(mut t: Stage) needs { System } fails { lab.Error } {
     t.press("/^working files against/")?
     t.b.wait(t.over().role("heading", "Compare with"))?
-    bases_are_there(mut t)?
     t.shot("bases")?
     t.b.fill(t.over().label("Another"), "HEAD~1")?
     t.b.click(t.over().button("Compare with it"))?
     t.b.wait(t.button("/^working files against HEAD~1/"))?
+    t.b.wait(t.over().css(".places li").has("now"))?
     t.b.click(t.over().button("Back to the usual one"))?
     t.b.wait(t.button("/^working files against main/"))?
     t.key("Escape")?
@@ -193,7 +189,6 @@ priv fn bases(mut t: Stage) needs { System } fails { lab.Error } {
 
 priv fn refused(mut t: Stage) needs { System } fails { lab.Error } {
     t.press("/^working files against/")?
-    bases_are_there(mut t)?
     t.b.fill(t.over().label("Another"), "no-such-branch")?
     t.b.focus(t.over().button("Compare with it"))?
     t.key("Enter")?

@@ -152,6 +152,13 @@ priv fn rules_blocks(m: Model, mut out: Vec<Block>) {
     }
     out.push(.Heading { id: "h:skipped", text: "In this change", count: count(skipped.len(), "file", "files") })
     if skipped.is_empty() { note_line(mut out, "none", "No rule leaves anything out.", false) } else { out.push(.Places { id: "skipped", items: skipped }) }
+    out.push(.Heading { id: "h:add", text: "Add one", count: "" })
+    out.push(.Field { id: "rule", field: "rule", label: "Files", hint: "*.gen.go, or docs/api/**", text: field(m, "rule"), submit: .AddRule })
+    out.push(.Choice { id: "rule-show", field: "rule-show", label: "Do what", options: [Option2 { value: "skip", label: "Skip them" }, Option2 { value: "show", label: "Show them" }], chosen: if field(m, "rule-show") == "show" { "show" } else { "skip" } })
+    out.push(.Choice { id: "rule-scope", field: "rule-scope", label: "Where", options: [Option2 { value: "mine", label: "In this repository, for me" }, Option2 { value: "global", label: "In every repository, for me" }], chosen: if field(m, "rule-scope") == "global" { "global" } else { "mine" } })
+    out.push(.Actions { id: "add", actions: [Action { label: "Add rule", message: .AddRule, main: true }] })
+    note_line(mut out, "where", "Neither changes a file of the repository. To share a rule with everyone, write it in .gitattributes and commit it.", false)
+    // Results arrive after the sheet opens. Never move a field or button under the pointer.
     out.push(.Heading { id: "h:rules", text: "The rules", count: "" })
     if got(m, asked) is .Some(a) && a is .Rules { rules } {
         let items: Vec<Item> = []
@@ -161,12 +168,6 @@ priv fn rules_blocks(m: Model, mut out: Vec<Block>) {
         }
         if items.is_empty() { note_line(mut out, "no-rules", "There are none yet. Lockfiles and files that say they are generated are skipped without one.", false) } else { out.push(.Places { id: "rules", items }) }
     } else { note_line(mut out, "wait", refusal(m, asked) ?? "Reading the rules…", false) }
-    out.push(.Heading { id: "h:add", text: "Add one", count: "" })
-    out.push(.Field { id: "rule", field: "rule", label: "Files", hint: "*.gen.go, or docs/api/**", text: field(m, "rule"), submit: .AddRule })
-    out.push(.Choice { id: "rule-show", field: "rule-show", label: "Do what", options: [Option2 { value: "skip", label: "Skip them" }, Option2 { value: "show", label: "Show them" }], chosen: if field(m, "rule-show") == "show" { "show" } else { "skip" } })
-    out.push(.Choice { id: "rule-scope", field: "rule-scope", label: "Where", options: [Option2 { value: "mine", label: "In this repository, for me" }, Option2 { value: "global", label: "In every repository, for me" }], chosen: if field(m, "rule-scope") == "global" { "global" } else { "mine" } })
-    out.push(.Actions { id: "add", actions: [Action { label: "Add rule", message: .AddRule, main: true }] })
-    note_line(mut out, "where", "Neither changes a file of the repository. To share a rule with everyone, write it in .gitattributes and commit it.", false)
 }
 
 priv fn shows(r: raven.contract.Rule) -> bool { r.value == "show" || (r.attribute == "linguist-generated" && r.value != "set" && r.value != "true") }
@@ -208,6 +209,10 @@ priv fn servers_blocks(m: Model, mut out: Vec<Block>) {
 priv fn bases_blocks(m: Model, mut out: Vec<Block>) {
     out.push(.Title { id: "title", text: "Compare with", detail: "Now ${side_name(m.change.base)}${if m.change.base_why.is_empty() { "" } else { ", ${m.change.base_why}" }}. Your marks and comments stay when it changes." })
     if m.change.base_note is .Some(n) { note_line(mut out, "note", n, true) }
+    out.push(.Field { id: "base", field: "base", label: "Another", hint: "A branch, tag or commit", text: field(m, "base"), submit: .CompareWith })
+    out.push(.Actions { id: "do", actions: [Action { label: "Compare with it", message: .CompareWith, main: true }, Action { label: "Back to the usual one", message: .SetBase { base: .None } }] })
+    note_line(mut out, "how", "The comparison starts where your branch left it, so its later commits don’t show as yours undone.", false)
+    // Results arrive after the sheet opens. Never move a field or button under the pointer.
     if got(m, .Bases) is .Some(a) && a is .Bases { bases } {
         let items: Vec<Item> = []
         for b in bases {
@@ -218,9 +223,6 @@ priv fn bases_blocks(m: Model, mut out: Vec<Block>) {
         }
         out.push(.Places { id: "bases", items })
     } else { note_line(mut out, "wait", refusal(m, .Bases) ?? "Looking for others…", false) }
-    out.push(.Field { id: "base", field: "base", label: "Another", hint: "A branch, tag or commit", text: field(m, "base"), submit: .CompareWith })
-    out.push(.Actions { id: "do", actions: [Action { label: "Compare with it", message: .CompareWith, main: true }, Action { label: "Back to the usual one", message: .SetBase { base: .None } }] })
-    note_line(mut out, "how", "The comparison starts where your branch left it, so its later commits don’t show as yours undone.", false)
 }
 
 priv fn share_blocks(m: Model, mut out: Vec<Block>) {
