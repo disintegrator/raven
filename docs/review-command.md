@@ -157,14 +157,14 @@ mise, `mise use -g packslip:github.com/disintegrator/raven` puts the right one o
 checked against the release's signed packslip; or download it from the release, make it executable
 and put it on your PATH as `raven`.
 
-From a checkout of this repository, with [Bun](https://bun.com) (`mise install` in the checkout
-gets the version it is built with): `bun <checkout>/packages/cli/src/bin.ts review`. To have that
+For the [historical workspace](../reference/README.md) only, after installing its dependencies:
+`bun <checkout>/reference/packages/cli/src/bin.ts review`. To have that
 on your PATH as `raven`, put a script like this one there (for example in `~/.local/bin/raven`,
 made executable):
 
 ```sh
 #!/bin/sh
-exec bun <checkout>/packages/cli/src/bin.ts "$@"
+exec bun <checkout>/reference/packages/cli/src/bin.ts "$@"
 ```
 
 An agent drives raven better when it has been told how: when to hand you the link, what an answer

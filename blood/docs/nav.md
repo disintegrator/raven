@@ -117,9 +117,10 @@ process id to watch. Under `raven host` servers stay in the host's process group
 
 ## Tests
 
-`blood test engine/nav_tests.blood` has the framing, columns, settings, trust and time limits.
-`bun test ./nav/e2e.ts` runs the built program against a small server of our own (`nav/server.ts`), a real
-process with the ways a server can fail, and against TypeScript 7's from `node_modules`.
+From the repository root, `(cd blood && blood test engine/nav_tests.blood)` covers framing, columns,
+settings, trust and time limits. `./scripts/tool.sh navtest` exercises the built Raven against a real
+process with scripted language server responses and failures (`tools/navtest/server.blood`).
 
-`gopls`, `rust-analyzer` and `pyright` were not on the machine this was written on. Their rows follow their
-documentation and the first Raven, and have not been run here.
+For an optional check against an installed native TypeScript 7 server, run
+`./scripts/tool.sh navtest typescript /absolute/path/to/tsc`. This is not part of the default gate.
+`gopls`, `rust-analyzer` and `pyright` have not been verified here with real installations.

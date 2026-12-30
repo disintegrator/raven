@@ -47,7 +47,7 @@ order: some take long (`rpc` of `nav.precise` holds its answer for up to 25 seco
 | `hello` | `{}` | `{version:1}` |
 | `frame` | `{}` | `{html}`: the page, for a frame (below) |
 | `open` | `{scope?:'all'\|'committed'}` | The change, with its `title` and `pullRequest` |
-| `rpc` | `{method,input}` | A method of `packages/protocol/src/methods.ts`, all but `changeset.open`. A `dir` in its input is always this review's |
+| `rpc` | `{method,input}` | A method of `reference/packages/protocol/src/methods.ts`, all but `changeset.open`. A `dir` in its input is always this review's |
 | `share` | `{changeSetId}` | `{name,html}`: the review as one file (`docs/sharing.md`) |
 | `prepare` | `{decision:'commented'\|'approved'\|'asked',changeSetId,ids?}` | `{ticket,text}` (below) |
 | `ack` | `{ticket}` | `{delivered:true,closed:false,sent?}`, or for follow-ups `{delivered:true,asked}` |

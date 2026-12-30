@@ -88,10 +88,10 @@ page's own content policy allows its one script, by hash, and no request of any 
 
 ## Tests
 
-```sh
-RAVEN_BIN=out/raven bun test ./share/e2e.ts      # the commands
-RAVEN_BIN=out/raven bun test ./share/page.ts --timeout 30000   # Chrome: shared from the page, read from disk, and back
-bun web/build.ts --check                          # the host inside the file, among the page's tests
-```
+From the repository root, against a build with an embedded page:
 
-`page.ts` needs a program with its page inside (`bun cli/build.ts`), or `RAVEN_PAGE` naming one.
+```sh
+./scripts/tool.sh returnfile           # the commands
+./scripts/tool.sh returnfile browser   # Chrome: shared from the page, read from disk and sent back
+./blood/check.sh --ui                  # includes the offline host in the page's native tests
+```

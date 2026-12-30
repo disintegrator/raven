@@ -6,8 +6,8 @@ said of it, explanations, lookups, history) are ordinary elements at the places 
 wraps, can be selected and is read by a screen reader. It talks to `raven host` in the contract's own types,
 compiled in from `../contract`, and gives no answer of its own: what isn't in the contract isn't here.
 
-[`../README.md`](../README.md) says what it needs and how to build and open it. `serve.ts` is the launcher for
-working on it; `raven review` and `raven serve` are for using it. It takes `--port N` too.
+[`../README.md`](../README.md) says what it needs and how to build and open it. Development and packaged
+builds both use `raven serve` or `raven review`; there is no separate development server.
 
 ## What is where
 
@@ -27,7 +27,7 @@ Press `?` in the page for its keys.
 Before sending, the reviewer sees the text and confirms it. How it reaches the agent depends on what
 opened the page:
 
-- With `raven review`, `raven mcp` and `serve.ts`, the answer waits in the review until a command or an agent
+- With `raven review`, `raven mcp` and `raven serve`, the answer waits in the review until a command or an agent
   takes it. Until then it can be taken back, and what is in it can't be changed.
 - Inside another program that sends itself (`link.answer`), that program shows the text and asks.
 - By hand, always: copy it or save it, then say that you delivered it.
@@ -42,16 +42,20 @@ on lines they choose.
 
 ## Working on it
 
-From the repository's root, with `BLOOD_SRC` set. `./blood/check.sh --web` runs all of it, on a host it builds first.
+Run from the root with `BLOOD_SRC` set. Start with the headless UI tests. They draw the actual
+controls in a Blood scene, find their bounds and send clicks and keystrokes. No browser or Wasm
+compiler is involved in that run.
 
 ```sh
-bun blood/web/build.ts --check                              # types, the state's tests, lint, then the build
-for part in page canvas guide names; do bun test ./blood/web/test/$part.ts --timeout 15000; done
+./blood/check.sh --ui                # native page model, layout, input and lint
+./scripts/tool.sh pagebuild --check  # also compile and bundle the Wasm page
+./blood/check.sh --browser           # full build and tests including Chrome
 ```
 
-The tests drive Chrome on the real host. `RAVEN_BIN` and `RAVEN_PAGE` name another program and page,
-`RAVEN_TEST_CHROME` another Chrome than `/usr/bin/google-chrome`, `RAVEN_TEST_SHOTS` a folder for pictures, and
-`RAVEN_WEB_DIST` another folder to build in.
+To repeat a Chrome suite against an embedded build, use `./scripts/tool.sh webtest` with `page`,
+`canvas`, `guide` or `names` as an optional argument. `RAVEN_BIN` names another executable,
+`RAVEN_TEST_CHROME` a different Chrome and `RAVEN_TEST_SHOTS` a folder for pictures. Use absolute
+paths. `RAVEN_WEB_DIST` changes the output directory for an individual `pagebuild` run.
 
 | | |
 | --- | --- |
@@ -64,9 +68,9 @@ The tests drive Chrome on the real host. `RAVEN_BIN` and `RAVEN_PAGE` name anoth
 | `app/page.blood` | What the browser calls |
 | `app/offline*.blood` | The host of a shared file, in the page ([`../docs/sharing.md`](../docs/sharing.md)) |
 | `browser/page.js`, `plane`, `blocks` | Blocks to elements, scrolling, keys and clicks. No decisions, and no markup from text |
-| `browser/offline.js`, `live`, `dev`, `pi` | The ways to a host, below |
+| `browser/offline.js`, `live`, `pi` | The ways to a host, below |
 | `browser/measured.blood` | Label widths as this browser draws them |
-| `build.ts` | Stages a workspace of its own in `dist/stage`, builds, and makes one HTML file |
+| `../../tools/pagebuild/` | Stages a workspace of its own in `dist/stage`, builds, and makes one HTML file |
 
 A panel says what it is drawn from (`needs` in `update.blood`), as commands of the contract. Their answers are
 kept by what was asked, so a panel is drawn from what is there and again when more comes, and a shared file can
@@ -84,7 +88,7 @@ of the page's policy and of the frame around it, if that has one. It needs no `'
 What a server has to tell it goes in place of `<!--raven:data-->`, as
 `<script type="application/json" id="raven-data">` with every `<` written `\u003c`.
 
-Each way is a module in `browser/`, asked in the order `offline`, `live`, `dev`, `pi`:
+Each way is a module in `browser/`, asked in the order `offline`, `live`, `pi`:
 
 ```js
 export const name = 'live';
@@ -100,9 +104,8 @@ The link has `send(line)` for each request; `settings` (`base`, `head`, `title`,
 done: `queue`, `downloads`, `modals`); and `answer({ decision, snapshot_id, ids })` only where the program around
 the page shows, asks, sends and acknowledges by itself.
 
-`serve.ts` listens on 127.0.0.1 only, under a random path; refuses another `Host`, and a socket from another
-`Origin`; passes on no command of an agent's, and at most 1 MiB each; and compares only what it was started with.
-One page at a time: a new one ends the last one's host.
+`raven serve` uses the same keyed page and origin checks as `raven review`. See the
+[server guide](../docs/cli.md) for access, lifetime and the optional Tailscale mode.
 
 ## Not here
 

@@ -6,28 +6,25 @@ See [the user guide](../README.md) and [decision 0028](../docs/decisions/0028-ra
 
 ## Set up a checkout
 
-Use Git 2.44 or newer, Bun, Blood **0.0.28** and Clang with the Wasm target and `wasm-ld` (in LLVM's
+Use Git 2.44 or newer, Blood **0.0.28** and Clang with the Wasm target and `wasm-ld` (in LLVM's
 lld). For example, Clang and lld 21 on Linux. On Apple silicon use macOS 15+, the Xcode command-line
-tools and a build of LLVM that targets Wasm. For the browser tests install Chrome, or set
-`RAVEN_TEST_CHROME` to a Chromium executable. The repository's `mise.toml` supplies Bun and the
-tools for the scripts, not Blood or LLVM.
+tools and a build of LLVM that targets Wasm. Only the extra browser tests require
+Chrome. Set `RAVEN_TEST_CHROME` if the executable isn't `/usr/bin/google-chrome`.
 
-From the repository root, with [mise](https://mise.jdx.dev):
+Install the [Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.28) on PATH beside
+its `std-store`, or use `mise exec github:anomalyco/blood@0.0.28 -- bash` for a shell with that
+version. The root `mise.toml` only lists workflow audit and release-note tools. From the repository root:
 
 ```sh
-mise install
-bun install --frozen-lockfile
 git clone --depth 1 --branch v0.0.28 https://github.com/anomalyco/blood ../blood-src
 export BLOOD_SRC="$(cd ../blood-src && pwd)"
-mise exec github:anomalyco/blood@0.0.28 -- bash
 blood --version
 (cd blood && blood pkg fetch)
-bun run raven --version
-bun run raven serve --no-open --no-tailscale --no-pr --base main
+./scripts/raven.sh --version
+./scripts/raven.sh serve --no-open --no-tailscale --no-pr --base main
 ```
 
-Stop the server with Ctrl-C. You can also use a [Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
-on PATH instead of the `mise exec` shell. Keep `blood` beside its `std-store`. If your executables
+Stop the server with Ctrl-C. If your executables
 have different names or locations set `BLOOD_CC` and `BLOOD_WASM_LD` to absolute paths. After
 fetching the locked packages and the matching sources, builds work with `BLOOD_OFFLINE=1`.
 
@@ -35,35 +32,41 @@ fetching the locked packages and the matching sources, builds work with `BLOOD_O
 UI sources. The web build adapts copies of a few files in `web/dist/stage/`; it does not edit the
 upstream tree. Compiler, lockfile and UI sources must match. The language is pre-alpha.
 
-`bun run raven` builds a separate executable in `blood/out/dev/` after edits. `bun run build` makes
-a release in `dist/` with the licenses and checksum. Neither program needs Bun or the checkout once
-built. See [building and releasing](../docs/releasing.md).
+`./scripts/raven.sh` builds a separate executable in `blood/out/dev/` after edits and runs it
+from your working directory. `./scripts/build.sh` makes a release in `dist/` with the licenses and
+checksum. See [building and releasing](../docs/releasing.md).
 
 ## Work on it
 
-```sh
-cd blood
-blood test                               # during an edit
-blood check && blood lint                 # the whole native workspace
-./check.sh                               # native tests, builds, Git replay and host
-./check.sh --web                         # also Wasm, embedded binary and browser workflows
-./check.sh --web --update                # rewrite the contract example after a deliberate change
-```
-
-`bun run test` at the repository root runs `./blood/check.sh --web`. Run just one integration
-suite against a build, for example `bun test ./blood/host/e2e.ts` from the root. `RAVEN_BIN` can
-point the native suites at another build. Use absolute paths for it and for `BLOOD_SRC`.
-
-For a shorter loop, from `blood/`:
+From the root:
 
 ```sh
-mkdir -p out
-blood build raven.main -o out/raven       # no embedded assets
-out/raven snapshot --repo .. --base main --head HEAD --overview
-bun web/build.ts --check                  # writes web/dist/page.html
-bun web/serve.ts --repo .. --base main    # development bridge; Ctrl-C ends it
-bun cli/build.ts -o out/raven             # replace with the complete program
+(cd blood && blood test)             # during an edit
+./blood/check.sh --native            # tools, host, engine, Git replay and LSP; no BLOOD_SRC needed
+./blood/check.sh --ui                # UI model, headless layout and input; no Wasm build or Chrome
+./blood/check.sh                     # build the whole program and run all browser-free suites
+./blood/check.sh --browser           # also exercise the packaged page in real Chrome
+./blood/check.sh --update            # rewrite the contract example after an intentional change
 ```
+
+The default gate checks, tests and lints the two native workspaces and the staged UI, builds the
+Wasm page into `blood/out/raven`, then exercises that binary in temporary repositories and homes.
+The headless tests draw the actual controls with Blood's UI toolkit. Chrome tests cover browser
+behavior such as selection, sandbox policy and downloads. [Why the split](../docs/decisions/0029-builds-and-testing.md).
+
+For a shorter loop, build just what you need:
+
+```sh
+(cd blood && mkdir -p out && blood build raven.main -o out/raven)   # no embedded assets
+blood/out/raven snapshot --repo . --base main --head HEAD --overview
+./scripts/tool.sh pagebuild --check       # writes blood/web/dist/page.html
+./scripts/tool.sh ship embed              # replaces blood/out/raven with the complete program
+./scripts/tool.sh hostcase                # one integration suite against blood/out/raven
+./scripts/tool.sh webtest guide           # one group of Chrome cases
+```
+
+`RAVEN_BIN` can point an individual integration suite at another build. Use absolute paths for it
+and for `BLOOD_SRC`. The comprehensive gates always build their own binary.
 
 A plain `blood build` is enough to exercise Git or the direct host protocol. Set `RAVEN_PAGE` and
 `RAVEN_SKILL` to files to use those assets without embedding them. Keep one build at a time per
@@ -78,8 +81,9 @@ edit the native and Wasm copies of the contract separately.
 | `engine/` | `raven.engine`: Git, units, code, rules and history; `Source.Git` and `Code.Live` supply the real services. [Engine](docs/engine.md), [language servers](docs/nav.md) |
 | `host/` | `raven.host`: [review state and requests](docs/host.md), delivery, agent and embedding adapters |
 | `app/` | `raven.main`: [commands and page server](docs/cli.md), [MCP and agent workflows](docs/agents.md), [sharing and import](docs/sharing.md). `raven.example.main` writes the contract example |
-| `web/` | `raven.web`: [the page](web/README.md), browser adapters, Wasm build and Chrome tests. Has a build workspace of its own |
-| `cli/`, `nav/`, `agent/`, `share/`, `test/` | Packaging and integration tests, including one review through multiple processes and protocols |
+| `web/` | `raven.web`: [the page](web/README.md), browser adapters and staged Wasm build. Has a build workspace of its own |
+| `agent/` | Patches for the optional Regolith interoperability check |
+| `../tools/` | Standard-library-only Blood workspace: page assembly, packaging, test drivers and integration suites |
 
 The agent skill bundled with Raven is `../skills/raven/SKILL.md`. The skill for **working on Blood**
 is `../.agents/skills/blood/SKILL.md`. They are different things.

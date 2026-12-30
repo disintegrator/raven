@@ -1,7 +1,7 @@
 # 0028 One native program and one Wasm page, in Blood
 
-Status: on `blood-rewrite`. Replaces the implementation choices of 0010 and 0015 and the record
-compatibility promise of 0009 for this version. The TypeScript implementation stays in `packages/`
+Status: accepted. [0029](0029-builds-and-testing.md) supersedes the build tools in point 7. Replaces the implementation choices of 0010 and 0015 and the record
+compatibility promise of 0009 for this version. The TypeScript implementation is now in `reference/packages/`
 for comparison. The new program does not run it.
 
 ## Question
@@ -38,8 +38,8 @@ review in Git, in a file someone else opens and in a pane of another program?
    place. The new state lives under `raven-blood`, separate from old reviews. The human's settings
    and Git attributes are inputs, not review records. The embedding adapter speaks the supervisor's
    protocol; this does not make old pages clients of the new host.
-7. **Build on the platform that runs the binary.** Bun still runs build scripts, browser tests and
-   comparisons with Git. The release is a native program with the Wasm page and agent instructions
+7. **Build on the platform that runs the binary.** The initial rewrite used Bun for build scripts,
+   browser tests and comparisons with Git. The release is a native program with the Wasm page and agent instructions
    inside it, not a Bun executable. Each artifact has to open a real change and write a standalone
    review with no project or runtime beside it before it is collected for signing.
 

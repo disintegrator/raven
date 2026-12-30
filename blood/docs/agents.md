@@ -139,8 +139,8 @@ WebAssembly, so its pane needs [`agent/regolith-csp.patch`](../agent/regolith-cs
 From a checkout of Regolith: `git apply …/blood/agent/regolith-csp.patch`. Until then the pane shows the sentence
 that says so; the agent's tools work without it. The older page runs under the new policy too.
 
-`agent/pane.ts` runs the built page under the policy in that patch, and under the one before it, with a stand-in for the
-plugin. `agent/regolith.ts` runs the plugin itself in a Pi Roam made for the test, from a copy of a checkout you name:
+`tools/panetest/` runs the built page under the policy in that patch, and under the one before it, with a stand-in for the
+plugin. `scripts/regolith.sh` runs the plugin itself in a Pi Roam made for the test, from a copy of a checkout you name:
 an agent's script explains a change, and a comment goes from the pane to the conversation once it is confirmed.
 
 ## What is not here
@@ -157,15 +157,18 @@ an agent's script explains a change, and a comment goes from the pane to the con
 `host/serve.blood` (the loop), `host/pi*.blood` (the protocol, and the agent's calls both doors share),
 `app/agent_*.blood` (MCP), `web/browser/pi.js` (the page's side).
 
+From the repository root, against a build with an embedded page:
+
 ```sh
-export RAVEN_BIN=$PWD/out/raven          # built by cli/build.ts, with the page and the skill in it
-bun test ./agent/pi.ts                   # the protocol: lines, staging, restarts, events, what is refused
-bun test ./agent/mcp.ts                  # the tools through the official client; waits, tasks, restarts
-bun test ./agent/transport.ts            # pi.js in the frame: theme, fonts, trust, delivery (Chrome)
-bun test ./agent/pane.ts                 # the page in the pane, with the patch and without (Chrome)
-bun test ./agent/together.ts             # MCP, background process and page, one review from end to end (Chrome)
-REGOLITH=…/regolith bun test ./agent/regolith.ts   # the real plugin in Pi's test server; skipped without REGOLITH
+./scripts/tool.sh agenttest       # Pi protocol: lines, staging, restarts, events, refusals
+./scripts/tool.sh agenttest mcp   # native MCP client: tools, waits, tasks, restarts
+./scripts/tool.sh panetest        # Chrome: frame transport, both policies and an end-to-end MCP review
 ```
 
-They make their own repositories and keep everything in folders of their own. `RAVEN_TEST_CHROME` names another
-Chrome, `RAVEN_TEST_SHOTS` a folder for pictures.
+The suites use temporary repositories and homes. `RAVEN_BIN` names another binary by absolute path,
+`RAVEN_TEST_CHROME` another Chrome, `RAVEN_TEST_SHOTS` a folder for pictures.
+
+**Optional external test:** `REGOLITH=/path/to/regolith ./scripts/regolith.sh` runs Regolith's own
+Node tests, not Raven's native suite. It requires a trusted checkout with its dependencies already
+installed, its supported Node version on PATH, and Chrome. It patches a disposable copy with the
+policy change and a scripted review case. It neither installs dependencies nor edits a live plugin.

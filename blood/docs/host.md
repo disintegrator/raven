@@ -131,7 +131,10 @@ reviews/<review_id>/.review.json.lock
 
 ## Tests
 
+From the repository root, after building `blood/out/raven`:
+
 ```sh
-blood test raven.host            # carrying along, notes, folds, staging, the record
-bun test ./host/e2e.ts           # the built out/raven: real repositories, several processes, restarts
+(cd blood && blood test raven.host)   # carrying along, notes, folds, staging, the record
+./scripts/tool.sh hostcase            # real repositories, several processes, restarts
+./scripts/tool.sh hostcase workflow   # one review across processes and protocols; needs embedded assets
 ```

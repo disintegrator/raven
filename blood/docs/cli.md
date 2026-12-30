@@ -115,11 +115,11 @@ the page is no longer on the tailnet. Only when both are killed at the same mome
 ## Building it
 
 ```sh
-bun blood/web/build.ts                                        # the page
-bun blood/cli/build.ts [-o FILE] [--version X] [--target T]   # the program with page, skill and version in it
+./scripts/tool.sh pagebuild                                  # the page
+./scripts/tool.sh ship embed [-o FILE] [--version X]         # the program with page, skill and version in it
 ```
 
-`cli/build.ts` copies the workspace to `out/stage` and writes the texts there as string literals in
+`ship embed` copies the workspace to `blood/out/stage` and writes the texts there as string literals in
 `app/page_text.blood`. The checkout stays as it is. `blood build raven.main` works too: that program has no page,
 and reads the file in `RAVEN_PAGE` (and the skill in `RAVEN_SKILL`), for working on them.
 
@@ -139,8 +139,8 @@ From the repository's root, against the built program, in folders of their own w
 `tailscale`. `RAVEN_BIN` names another program than `blood/out/raven`, as a whole path.
 
 ```sh
-bun test ./blood/cli/e2e.ts      # commands, HTTP and sockets, answers, what is left when something is killed
-bun test ./blood/cli/page.ts     # the page in Chrome, with the command that waits for it
+./scripts/tool.sh clitest      # commands, HTTP and sockets, answers, what is left when something is killed
+./scripts/tool.sh clitest browser     # the page in Chrome, with the command that waits for it
 ```
 
 ## Not here

@@ -1,16 +1,16 @@
 # Building and releasing
 
 Build from the root of this repository. See [the setup](../blood/README.md) for Blood 0.0.28,
-its UI source, Clang and `wasm-ld`. Bun is a build and test tool. No release artifact contains Bun.
+its UI source, Clang and `wasm-ld`. The build and test programs live in `tools/`, not in
+the workspace shipped to users. No JavaScript toolchain is required.
 
 | Command | What it runs |
 |---|---|
-| `bun install --frozen-lockfile` | Tools, including TypeScript and the browser test driver |
-| `bun run lint` | oxlint on adapters, tests and scripts, warnings as errors |
-| `bun run typecheck` | TypeScript on the build and test tools |
-| `bun run test` | The Blood gate including browser tests. Set `RAVEN_TEST_CHROME` if Chrome isn't `/usr/bin/google-chrome` |
-| `bun run build` | A self-contained release for this machine in `dist/` |
-| `bun run raven <command>` | The checkout's command. Builds a separate dev binary under `blood/out/` on first use and after edits |
+| `./blood/check.sh --ui` | Headless Blood UI, without compiling Wasm or launching a browser |
+| `./blood/check.sh` | Type checks, lint, tests, packaging, smoke, Git replay and cross-process workflows, without Chrome |
+| `./blood/check.sh --browser` | Also run Chrome on the actual page. Set `RAVEN_TEST_CHROME` if Chrome isn't `/usr/bin/google-chrome` |
+| `./scripts/build.sh` | A self-contained release for this machine in `dist/` |
+| `./scripts/raven.sh <command>` | The checkout's command. Builds a separate dev binary under `blood/out/` on first use and after edits |
 
 ## Binaries
 
@@ -20,26 +20,25 @@ its UI source, Clang and `wasm-ld`. Bun is a build and test tool. No release art
 | `raven-linux-arm64` | Ubuntu 24.04, arm64 |
 | `raven-darwin-arm64` | macOS 15, Apple silicon |
 
-`scripts/build.ts` accepts `--version v1.2.3` (default `dev`), `--target linux-arm64` (must be the
+`scripts/build.sh` accepts `--version v1.2.3` (default `dev`), `--target linux-arm64` (must be the
 build machine) and `--out DIR` (absolute or relative to this repository; only the release files are
 replaced). The Linux release uses `BLOOD_CPU=generic` and glibc. Mac builds target macOS 15 or newer. No
 Windows or Intel Mac binaries. A binary needs Git, but neither source checkout, a JavaScript runtime
 nor a server installed beside it. A browser displays the review.
 
-1. `blood/web/build.ts` stages a copy of the Blood UI sources and the shared contract, builds the
+1. `tools/pagebuild/` stages a copy of the Blood UI sources and the shared contract, builds the
    Wasm app and puts it in one page with its scripts, styles and notices.
-2. `blood/cli/build.ts` stages a copy of the native workspace with that page, the version and
+2. `tools/ship/` stages a copy of the native workspace with that page, the version and
    `skills/raven/SKILL.md` as Blood string literals. It builds `raven.main`. No tracked files change.
 3. The build runs the binary, checks its reported version and writes `SHA256SUMS`, Raven's `LICENSE`
    and `THIRD-PARTY-NOTICES.md` (Blood and its dependencies). To test a binary away from the build:
-   `bun scripts/smoke.ts dist/raven-linux-arm64` on Linux arm64, for example. The smoke test copies
+   `RAVEN_BIN="$PWD/dist/raven-linux-arm64" ./scripts/tool.sh probe smoke` on Linux arm64, for example. The smoke test copies
    the executable to an empty home, with only Git on PATH, and checks a snapshot and an offline file.
 
 ## CI
 
 `.github/workflows/ci.yml` runs for pull requests and pushes to `main`. After the zizmor audit,
-three jobs run: lint and typecheck, the test suite with Chrome and Git history, and the native
-build matrix. `CI passed` is the single check for branch protection. `scripts/porcelain.sh` refuses
+two jobs run: the Blood checks with Chrome and Git history, and the native build matrix. `CI passed` is the single check for branch protection. `scripts/porcelain.sh` refuses
 a changed checkout or files left untracked. Generated artifacts belong under the ignored build folders.
 
 `.github/workflows/build.yml` is shared with the release. `scripts/ci-blood.sh` pins the compiler

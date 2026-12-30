@@ -95,6 +95,8 @@ anything is kept whether every diagram draws.
 ## Tests
 
 ```sh
-blood test raven.engine
-bun engine/replay.ts out/raven [checkout] [commits]   # every changed row is in one unit
+(cd blood && blood test raven.engine)
+./scripts/tool.sh probe replay 40    # compare against Git; optionally add a checkout path after the count
 ```
+
+Run from the root. Replay uses the built `blood/out/raven` or the absolute path in `RAVEN_BIN`.

@@ -20,7 +20,7 @@ repository's name and a hash of its git directory, so every worktree of a reposi
 reviews. `<review>` is `pr-<number>` when the branch has a pull request, else `branch-<name>`: every
 host names a review the same way, so a review begun in one is carried on in another.
 
-The schemas are in `packages/protocol/src/records.ts`. This page says what they are for.
+The schemas are in `reference/packages/protocol/src/records.ts`. This page says what they are for.
 
 ## Versions
 
@@ -205,7 +205,7 @@ A whole review in one document: what a shared file holds.
 | `captures` | What the review showed |
 
 `captures` is how a snapshot stands in for a repository. The review's page draws everything by
-asking its host a small set of questions (`packages/protocol/src/methods.ts`). A snapshot holds the
+asking its host a small set of questions (`reference/packages/protocol/src/methods.ts`). A snapshot holds the
 answer to each question the page would ask to draw the review as it stood, under a name made from
 the question:
 
@@ -229,7 +229,7 @@ the snapshot of a copy only when the reader saves one.
 
 ## What a page keeps in mind
 
-The review app (`packages/ui/src/app`) keeps what it knows in four places:
+The review app (`reference/packages/ui/src/app`) keeps what it knows in four places:
 
 | Part | Is | Kept |
 |---|---|---|

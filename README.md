@@ -8,7 +8,7 @@ Raven runs on your machine as **one native Blood program**. Its review page is w
 compiled to WebAssembly and bundled with the program. The browser displays selectable code. There is
 no Bun, Node, compiler, cloud account or source checkout of Raven needed to run the binary.
 
-**This branch is the rewrite.** Build it here; an older published release is not this version. It
+**This is the Blood rewrite.** Build it here; an older published release is not this version. It
 starts new reviews under `$XDG_STATE_HOME/raven-blood` (normally `~/.local/state/raven-blood`). It
 neither migrates nor overwrites the TypeScript version's reviews. Keep old shared files with the
 version that wrote them if you want to import comments from them.
@@ -16,13 +16,13 @@ version that wrote them if you want to import comments from them.
 ## Try it
 
 Follow [the build setup](blood/README.md) for Blood **0.0.28**, its matching UI source checkout,
-Clang, `wasm-ld` and Bun. Then, from this repository:
+Clang and `wasm-ld`. Then, from this repository:
 
 ```sh
-bun run raven serve --base main --no-open --no-pr --no-tailscale
+./scripts/raven.sh serve --base main --no-open --no-pr --no-tailscale
 ```
 
-Open the link it prints. Ctrl-C ends that server. `bun run build` makes a standalone program for
+Open the link it prints. Ctrl-C ends that server. `./scripts/build.sh` makes a standalone program for
 this machine in `dist/`. Put it on your PATH as `raven`, or substitute its path in the examples.
 
 | Program | Platform |
@@ -32,7 +32,7 @@ this machine in `dist/`. Put it on your PATH as `raven`, or substitute its path 
 | `dist/raven-darwin-arm64` | macOS 15 or newer, Apple silicon |
 
 Once the rewrite is [released](https://github.com/disintegrator/raven/releases), the signed
-packslip and `SHA256SUMS` will cover the three binaries. Until then, build this branch locally.
+packslip and `SHA256SUMS` will cover the three binaries. Until then, build from source.
 
 Use Git 2.44 or newer. The GitHub CLI (`gh`) is optional: it finds the pull request for a checked-out
 branch. `--no-pr` skips that for `review` and `serve`. The page listens locally by default. Treat a
@@ -109,10 +109,16 @@ comments separate and ignores duplicates. [Sharing and import](blood/docs/sharin
 
 ## Development
 
-`bun run test` exercises the Blood program, the Wasm app, Git, language servers, the command and
-Chrome. [Build and test](blood/README.md) · [Release process](docs/releasing.md) · [Why Blood](docs/decisions/0028-raven-in-blood.md).
-Blood is pre-alpha. The TypeScript implementation in `packages/` stays available for comparison via
-`bun run reference:raven`; it is not a fallback in the new program.
+```sh
+./blood/check.sh --ui       # page model and real controls, no browser or Wasm build
+./blood/check.sh            # build and test the program, including the UI, without a browser
+./blood/check.sh --browser  # also exercise the packaged page in Chrome, as CI does
+```
+
+Raven's build and test tools are written in Blood. No JavaScript runtime or package install is
+needed. The [TypeScript reference](reference/README.md) is a separate workspace, not a dependency.
+
+[Build and test](blood/README.md) · [Release process](docs/releasing.md) · [Why Blood](docs/decisions/0028-raven-in-blood.md)
 
 The old [Paseo plugin](docs/decisions/0025-no-paseo-plugin.md) remains discontinued. Use MCP instead.
 
