@@ -10,7 +10,7 @@ mode=full update=''
 for arg in "$@"; do
   case $arg in
     --update) update=1 ;;
-    --ui|--native|--browser|--web)
+    --ui|--native|--browser)
       if [[ $mode != full ]]; then echo 'check.sh: choose a single suite' >&2; exit 2; fi
       mode=${arg#--} ;;
     *) echo 'usage: ./blood/check.sh [--native|--ui|--browser] [--update]' >&2; exit 2 ;;

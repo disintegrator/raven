@@ -1,6 +1,6 @@
 --- a/plugins/raven/test/blood.test.ts
 +++ b/plugins/raven/test/blood.test.ts
-@@ -151,3 +151,83 @@
+@@ -151,3 +151,92 @@
  const inputOf = (input: unknown) =>
  	((input as { input?: Record<string, unknown> } | undefined)?.input ?? {}) as Record<string, unknown>;
  
@@ -44,10 +44,15 @@
 +		await browser.call("Input.dispatchKeyEvent", { type: "keyDown", key, modifiers, windowsVirtualKeyCode: code, ...(modifiers !== 0 ? {} : key === "Enter" ? { text: "\r" } : key.length === 1 ? { text: key } : {}) });
 +		await browser.call("Input.dispatchKeyEvent", { type: "keyUp", key, modifiers, windowsVirtualKeyCode: code });
 +	};
++	// Wait for the frame to settle before measuring it. Sending Escape or Tab to the
++	// conversation rather than to Raven can leave the pane without a focused control.
++	const focused = "document.activeElement === document.querySelector(" + JSON.stringify(FRAME) + ")";
++	await browser.settled(FRAME);
 +	const { x, y, width, height } = await browser.box(FRAME);
 +	const at = { x: x + width / 2, y: y + height - 90, button: "left", clickCount: 1 };
 +	await new Promise((resolve) => setTimeout(resolve, 1500));
 +	for (const type of ["mousePressed", "mouseReleased"]) await browser.call("Input.dispatchMouseEvent", { type, ...at });
++	await browser.wait(focused);
 +	await key("c");
 +	await new Promise((resolve) => setTimeout(resolve, 300));
 +	await browser.call("Input.insertText", { text: "Why not a word?" });
@@ -59,6 +64,7 @@
 +	await picture(browser, "blood-review");
 +	// The sheet's first button.
 +	await key("Tab");
++	await browser.wait(focused);
 +	await key("Enter");
 +	await browser.settled(CONFIRM);
 +	assert.match(await browser.text("[data-raven-preview]"), /Why not a word\?/);
@@ -67,7 +73,9 @@
 +	await browser.wait(isNot(CONFIRM));
 +	assert.equal(kept().review.comments[0].sent, false);
 +	// The page is as it was: closed and opened again, its button is the first.
++	await browser.settled(FRAME);
 +	await browser.evaluate("document.querySelector(" + JSON.stringify(FRAME) + ").focus()");
++	await browser.wait(focused);
 +	await new Promise((resolve) => setTimeout(resolve, 500));
 +	await key("Escape");
 +	await new Promise((resolve) => setTimeout(resolve, 300));
@@ -75,6 +83,7 @@
 +	await new Promise((resolve) => setTimeout(resolve, 500));
 +	await picture(browser, "blood-again");
 +	await key("Tab");
++	await browser.wait(focused);
 +	await key("Enter");
 +	await browser.settled(CONFIRM);
 +	await browser.click(GO);

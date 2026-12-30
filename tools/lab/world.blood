@@ -24,7 +24,7 @@ ps -axww -o pid=,args= | while read -r pid command; do
     case "$command" in "$2 "*|*"$1/"*|/proc/[0-9]*/exe" background "*) ;; *) continue ;; esac
     grep -qzxF "XDG_STATE_HOME=$1/state" "/proc/$pid/environ" 2>/dev/null || continue
   else
-    case "$command" in "$1/bin/raven "*) ;; *) continue ;; esac
+    case "$command" in "$1/bin/raven "*|"/private$1/bin/raven "*|"$1/raven "*|"/private$1/raven "*) ;; *) continue ;; esac
   fi
   kill -9 "$pid" 2>/dev/null || :
 done
@@ -146,7 +146,12 @@ pub fn World.processes(w: World) -> Vec<u32> needs { std.sys.Process, std.sys.Fs
             if !child && !r.args.starts_with("${w.raven} ") && !r.args.contains("${w.dir}/") { continue }
             let env = std.sys.Fs.read("/proc/${r.pid}/environ") catch { std.sys.IoError { .. } => continue }
             if std.text.from_utf8_lossy(env).split("\0").contains(mine) { out.push(r.pid) }
-        } else if r.args.starts_with("${w.dir}/bin/raven ") { out.push(r.pid) }
+        } else {
+            // macOS can resolve /tmp to /private/tmp when Raven starts another copy.
+            for file in ["bin/raven", "raven"] {
+                if r.args.starts_with("${w.dir}/$file ") || r.args.starts_with("/private${w.dir}/$file ") { out.push(r.pid); break }
+            }
+        }
     }
     out
 }
