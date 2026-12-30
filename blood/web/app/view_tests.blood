@@ -1,0 +1,81 @@
+/// Run the actual draw and event functions, without a window, browser or Wasm. A click lands at
+/// the centre of the control Blood laid out; it must be visible and receive the input there.
+namespace raven.web
+
+priv fn headless_frame(mut scene: ui.Scene<Msg>, m: Model) {
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(m, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn click_control(mut scene: ui.Scene<Msg>, mut m: Model, id: ui.Id) {
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    assert r.w > 0.0 && r.h > 0.0
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    scene.input_with(mut m, .Down { x, y }, draw, on)
+    scene.input_with(mut m, .Up { x, y }, draw, on)
+    headless_frame(mut scene, m)
+}
+
+test "the Files button gives its space back to the code and restores the outline" {
+    let m = opened()?
+    let scene = ui.Scene.open<Msg>(512, 1440.0, 800.0)
+    let body = ui.key("page").child("body")
+    let pane = body.child("main").child("pane")
+    let files = ui.key("page").child("header").child("outline")
+    headless_frame(mut scene, m)
+    let before = scene.rect_of(pane) ?? ui.Rect.zero()
+    assert before.w > 0.0 && before.x >= 300.0
+    click_control(mut scene, mut m, files)
+    assert !m.outline && scene.rect_of(body.child("outline")) is .None
+    assert (scene.rect_of(pane) ?? ui.Rect.zero()).w >= before.w + 300.0
+    click_control(mut scene, mut m, files)
+    assert m.outline && (scene.rect_of(pane) ?? ui.Rect.zero()).x == before.x
+}
+
+test "a narrow page switches between the full file list and the selected file" {
+    let m = opened()?
+    m.narrow = true
+    m.outline = false
+    let scene = ui.Scene.open<Msg>(512, 390.0, 760.0)
+    let page = ui.key("page")
+    let body = page.child("body")
+    let header = page.child("header")
+    headless_frame(mut scene, m)
+    assert scene.rect_of(header.child("rules")) is .None
+    let more = scene.rect_of(header.child("more")) ?? ui.Rect.zero()
+    assert more.w > 0.0 && more.x + more.w <= 390.0
+    click_control(mut scene, mut m, header.child("outline"))
+    assert scene.rect_of(body.child("main")) is .None
+    click_control(mut scene, mut m, body.child("outline").child("files").child("b.go").child("row"))
+    assert !m.outline && file_here(m) == "b.go"
+    assert scene.rect_of(body.child("main").child("pane")) is .Some(_)
+}
+
+test "a keyboard activation of Review and a click on Review return to the same file" {
+    let m = opened()?
+    let scene = ui.Scene.open<Msg>(512, 1440.0, 800.0)
+    let review = ui.key("page").child("header").child("review")
+    let foot = ui.key("page").child("body").child("main").child("foot")
+    headless_frame(mut scene, m)
+    scene.input_with(mut m, .Focus { id: review }, draw, on)
+    scene.input_with(mut m, .Key { key: .Space }, draw, on)
+    headless_frame(mut scene, m)
+    assert m.screen is .Review && scene.rect_of(foot) is .None
+    click_control(mut scene, mut m, review)
+    assert m.screen is .File && file_here(m) == "a.go"
+    click_control(mut scene, mut m, foot.child("comment"))
+    assert m.drafts.len() == 1 && m.drafts[0].kind is .Comment
+    assert m.drafts[0].anchor.path == "a.go"
+}
+
+test "a second click while a change is being read does not start another request" {
+    let m = Model {}
+    let scene = ui.Scene.open<Msg>(128, 900.0, 600.0)
+    let reload = ui.key("page").child("header").child("refresh")
+    headless_frame(mut scene, m)
+    click_control(mut scene, mut m, reload)
+    assert m.out.len() == 1 && opening(m)
+    click_control(mut scene, mut m, reload)
+    assert m.out.len() == 1
+}
