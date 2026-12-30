@@ -8,7 +8,7 @@ namespace raven.engine
 priv struct Lost {}
 
 @derive(Copy, std.Eq)
-priv enum Kind {
+pub enum Kind {
     Word
     Number
     /// A string, a rune, or the last piece of a template.
@@ -26,7 +26,7 @@ priv enum Kind {
 }
 
 @derive(Copy)
-priv struct Token {
+pub struct Token {
     kind: Kind
     depth: u32
     start: u32
@@ -37,16 +37,44 @@ priv struct Token {
 }
 
 @derive(Copy, std.Eq)
-priv enum Language { Go, TypeScript, Tsx }
+pub enum Language { Go, TypeScript, Tsx, Blood, Rust, Python, Sql }
+
+/// Whether a name in one may be a name in the other.
+priv fn same_family(a: Language, b: Language) -> bool {
+    let script = (a is .TypeScript || a is .Tsx) && (b is .TypeScript || b is .Tsx)
+    script || a == b
+}
 
 /// How deep elements, templates and expressions may hold each other.
 priv const MAX_NESTING: u64 = 120
 
+priv const LANGUAGES: [Language; 7] = [.Go, .TypeScript, .Tsx, .Blood, .Rust, .Python, .Sql]
+
+/// A language whose code is split and looked through. `language_name` knows many more.
 priv fn language_of(path: str) -> Option<Language> {
-    if path.ends_with(".go") { return .Some(.Go) }
-    for e in [".ts", ".mts", ".cts"] { if path.ends_with(e) { return .Some(.TypeScript) } }
-    for e in [".tsx", ".jsx", ".js", ".mjs", ".cjs"] { if path.ends_with(e) { return .Some(.Tsx) } }
+    for l in LANGUAGES {
+        for e in endings_of(l) { if path.ends_with(e) { return .Some(l) } }
+    }
     .None
+}
+
+priv fn endings_of(l: Language) -> Vec<str> {
+    match l {
+        .Go => [".go"],
+        .TypeScript => [".ts", ".mts", ".cts"],
+        .Tsx => [".tsx", ".jsx", ".js", ".mjs", ".cjs"],
+        .Blood => [".blood"],
+        .Rust => [".rs"],
+        .Python => [".py", ".pyi"],
+        .Sql => [".sql"],
+    }
+}
+
+/// Of every language whose names it shares.
+priv fn family_endings(l: Language) -> Vec<str> {
+    let out: Vec<str> = []
+    for other in LANGUAGES { if same_family(l, other) { for e in endings_of(other) { out.push(e.clone()) } } }
+    out
 }
 
 priv struct Lexer {
@@ -61,7 +89,11 @@ priv struct Lexer {
 
 priv fn tokens_of(language: Language, text: str) -> Vec<Token> fails { Lost } {
     let lx = Lexer { jsx: language is .Tsx }
-    if language is .Go { lex_go(mut lx, text)? } else { lex_script(mut lx, text, false, 0)? }
+    match language {
+        .Go => lex_go(mut lx, text)?,
+        .TypeScript | .Tsx => lex_script(mut lx, text, false, 0)?,
+        _ => lex_plain(mut lx, text, language, false, 0)?,
+    }
     std.mem.take(mut lx.tokens)
 }
 

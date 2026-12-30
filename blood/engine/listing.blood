@@ -74,10 +74,12 @@ priv fn show_path(path: [u8]) -> str {
 }
 
 /// Which files have no text to give, going by their sizes alone. Binary ones show once they are read.
-priv fn skips(entries: Vec<Entry>, sizes: Map<str, u64>) -> Vec<Option<raven.contract.Skip>> fails { Fault } {
+priv fn skips(entries: Vec<Entry>, sizes: Map<str, u64>, hidden: Vec<bool>) -> Vec<Option<raven.contract.Skip>> fails { Fault } {
     let out: Vec<Option<raven.contract.Skip>> = []
     let used: u64 = 0
-    for e in entries {
+    for i in 0..entries.len() {
+        let e: view Entry = entries[i]
+        if hidden[i] { out.push(.Some(.Rule)); continue }
         if e.base_mode == "160000" || e.head_mode == "160000" { out.push(.Some(.Submodule)); continue }
         if !e.readable_path { out.push(.Some(.PathEncoding)); continue }
         let base = size_of(e.base_blob, sizes)?

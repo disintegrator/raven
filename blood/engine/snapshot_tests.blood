@@ -55,8 +55,10 @@ test "an edit changes the snapshot and the unit's fingerprint, not the review or
     assert one.review_id == two.review_id && one.snapshot_id != two.snapshot_id
     assert one.files[0].units[0].key == two.files[0].units[0].key
     assert one.files[0].units[0].fingerprint != two.files[0].units[0].fingerprint
-    assert assemble(raw, Target { dir: ".", base: .Some("main") })?.change.review_id != one.review_id
-    assert assemble(raw, Target { dir: ".", head: .Some("worktree") })?.change.review_id != one.review_id
+    // Nor does another base. Another branch is another review.
+    assert assemble(raw, Target { dir: ".", base: .Some("main") })?.change.review_id == one.review_id
+    raw.name = "branch:x"
+    assert assemble(raw, Target { dir: "." })?.change.review_id != one.review_id
 }
 
 test "text stops at the budget, counted for every file that shows it, and large files are left out" {

@@ -1,10 +1,18 @@
 namespace raven.engine
 
-/// What to compare. Without `base`, against `HEAD`; without `head`, the working tree as it is now.
+/// What to compare: `head` with where it left `base`.
 pub struct Target {
     pub dir: str
+    /// `.None` is the default branch: origin's, else `main` or `master`, else `HEAD`.
     pub base: Option<str> = .None
+    /// `.None` or `WORKTREE` is the working files, `STAGED` the index, anything else a revision.
     pub head: Option<str> = .None
+    /// Why it is that base, to show: `the pull request's base`.
+    pub base_why: str = ""
+    /// If the base can't be used, say so and take the default branch. Otherwise that is a fault.
+    pub base_optional: bool = false
+    /// Files the reviewer chose to show or to skip, whatever the rules say.
+    pub overrides: Vec<raven.contract.Override> = []
 }
 
 /// A change as Git tells it, before anything is made of it.
@@ -17,6 +25,22 @@ pub struct Raw {
     /// `git diff-tree --patch`, of the same files in the same order.
     pub patch: Vec<u8>
     pub blobs: Blobs
+    /// The folder every worktree of the repository shares, and what is reviewed in it: `branch:x`.
+    pub repository: str = ""
+    pub name: str = ""
+    pub branch: Option<str> = .None
+    pub base_why: str = ""
+    pub base_note: Option<str> = .None
+    /// What the rules at base say of each file, in the order of the list.
+    pub rules: Vec<FileRules> = []
+    /// What those at head would. Empty when the change edits no rules.
+    pub rules_at_head: Vec<FileRules> = []
+}
+
+/// The rule that decides each attribute for one file.
+pub struct FileRules {
+    pub review: Option<raven.contract.Rule> = .None
+    pub generated: Option<raven.contract.Rule> = .None
 }
 
 /// The contents that were read, by object id, and the size of every one asked about.
@@ -29,6 +53,8 @@ pub struct Blobs {
 pub enum Fault {
     NotACheckout { dir: str }
     NotACommit { rev: str }
+    /// They have no commit in common.
+    NoSharedHistory { base: str, head: str }
     /// Git said no. `detail` is the end of what it said.
     Git { step: str, detail: str }
     TimedOut { step: str }
@@ -36,6 +62,8 @@ pub enum Fault {
     /// Git printed something this doesn't read.
     Unreadable { what: str }
     Disk { path: str }
+    /// What was asked for can't be done, and `why`, as a sentence.
+    Refused { why: str }
     /// The changed and untracked files hold `bytes`, more than is staged. `path` is the largest.
     TooMuchToStage { path: str, largest: u64, bytes: u64, limit: u64 }
 }
@@ -45,10 +73,12 @@ pub fn Fault.message(f: Fault) -> str {
     match f {
         .NotACheckout { dir } => "$dir is not inside a Git checkout.",
         .NotACommit { rev } => "\"$rev\" is not a commit in this checkout.",
+        .NoSharedHistory { base, head } => "\"$base\" and \"$head\" share no history, so there is nothing to compare from.",
         .Git { step, detail } => "Git could not $step: $detail",
         .TimedOut { step } => "Git took too long to $step.",
         .TooLarge { what, limit } => "The $what is larger than $limit bytes. Compare something smaller.",
         .Unreadable { what } => "Git's $what could not be read.",
+        .Refused { why } => why.clone(),
         .Disk { path } => "Could not use $path.",
         .TooMuchToStage { path, largest, bytes, limit } => "The changed and untracked files hold ${size(bytes)}, and at most ${size(limit)} is copied to compare them. The largest is $path (${size(largest)}). Move it out of the checkout, or ignore it if Git doesn't track it. Or commit your work and compare two commits, with --base and --head.",
     }
@@ -66,6 +96,8 @@ pub service Source {
     fn read(target: Target) -> Raw fails { Fault }
     /// The base's and the head's tree, and nothing about what is in them.
     fn trees(target: Target) -> (str, str) fails { Fault }
+    /// The repository, and what is reviewed in it, as in `Raw`.
+    fn name(target: Target) -> (str, str) fails { Fault } { (target.dir.clone(), "") }
 }
 
 /// The change `target` names, with the text of every file that has one.
@@ -77,7 +109,19 @@ pub fn snapshot(target: Target) -> raven.contract.Snapshot needs { Source } fail
 /// as long as they take to look over; no file is compared or read out.
 pub fn current_id(target: Target) -> str needs { Source } fails { Fault } {
     let (base, head) = Source.trees(target)?
-    snapshot_id(base, head)
+    snapshot_id(base, head, target.overrides)
 }
 
-priv fn snapshot_id(base: str, head: str) -> str { digest(["snapshot", base.clone(), head.clone()]) }
+/// The `review_id` that `snapshot` would give, without reading the change.
+pub fn review_id(target: Target) -> str needs { Source } fails { Fault } {
+    let (repository, name) = Source.name(target)?
+    digest(["review", repository, name])
+}
+
+priv fn snapshot_id(base: str, head: str, overrides: Vec<raven.contract.Override>) -> str {
+    let parts: Vec<str> = ["snapshot", base.clone(), head.clone()]
+    let chosen = ["${o.path}\n${o.show}" for o in overrides]
+    chosen.sort()
+    for c in chosen { parts.push(c.clone()) }
+    digest(parts)
+}

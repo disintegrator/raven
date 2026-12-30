@@ -1,0 +1,216 @@
+// Tokens of Blood, Rust, Python and SQL, whose comments and strings differ and little else.
+namespace raven.engine
+
+/// The text up to its end, or, `inside` a string's `${ … }`, up to the `}` that ends it.
+priv fn lex_plain(mut lx: Lexer, d: [u8], language: Language, inside: bool, level: u64) fails { Lost } {
+    if level > MAX_NESTING { fail Lost {} }
+    let open: Vec<u8> = []
+    loop {
+        skip_space(mut lx, d)
+        if lx.at >= d.len() {
+            if inside || !open.is_empty() { fail Lost {} }
+            return
+        }
+        let c = d[lx.at]
+        let start = lx.at
+        let line = lx.line
+        let next = byte_at(d, start + 1)
+        if conflict(d, start) { fail Lost {} }
+        if plain_comment(mut lx, d, language)? || plain_string(mut lx, d, language, level)? { continue }
+        if c == '\\' {
+            // Python joins two lines so.
+            lx.at += 1
+            continue
+        }
+        if digit(c) { plain_number(mut lx, d); continue }
+        if word_start(c) {
+            lx.at = skip_words(d, start)
+            // `r#type` is one name.
+            if lx.at == start + 1 && c == 'r' && next == '#' && word_start(byte_at(d, start + 2)) { lx.at = skip_words(d, start + 2) }
+            put(mut lx, .Word, start, line)
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' {
+            lx.at += 1
+            put(mut lx, .Open, start, line)
+            open.push(closer(c))
+            lx.depth += 1
+            continue
+        }
+        if c == ')' || c == ']' || c == '}' {
+            if inside && open.is_empty() && c == '}' { return }
+            if (try open.pop()).ok() != .Some(c) { fail Lost {} }
+            lx.depth -= 1
+            lx.at += 1
+            put(mut lx, .Close, start, line)
+            continue
+        }
+        lx.at += if (c == '-' && next == '>') || (c == '=' && next == '>') || (c == ':' && next == ':') { 2 } else { 1 }
+        put(mut lx, .Mark, start, line)
+    }
+}
+
+/// `1..n` is two marks between numbers, and no number with dots.
+priv fn plain_number(mut lx: Lexer, d: [u8]) {
+    let start = lx.at
+    while lx.at < d.len() {
+        let c = d[lx.at]
+        let fraction = c == '.' && digit(byte_at(d, lx.at + 1)) && d[lx.at - 1] != '.'
+        if !(word_byte(c) || fraction) { break }
+        lx.at += 1
+    }
+    let line = lx.line
+    put(mut lx, .Number, start, line)
+}
+
+priv fn plain_comment(mut lx: Lexer, d: [u8], language: Language) -> bool fails { Lost } {
+    let c = d[lx.at]
+    let next = byte_at(d, lx.at + 1)
+    let to_end = match language {
+        .Python => c == '#',
+        .Sql => c == '-' && next == '-',
+        _ => c == '/' && next == '/',
+    }
+    let start = lx.at
+    let line = lx.line
+    if to_end {
+        lx.at = std.bytes.find_byte(d, start, d.len(), '\n')
+        put(mut lx, .Comment, start, line)
+        return true
+    }
+    if c != '/' || next != '*' || language is .Python | .Blood { return false }
+    // These may hold each other.
+    let deep: u64 = 0
+    loop {
+        if lx.at >= d.len() { fail Lost {} }
+        let a = d[lx.at]
+        let b = byte_at(d, lx.at + 1)
+        if a == '/' && b == '*' { deep += 1; lx.at += 2; continue }
+        if a == '*' && b == '/' {
+            deep -= 1
+            lx.at += 2
+            if deep == 0 { break }
+            continue
+        }
+        if a == '\n' { lx.line += 1 }
+        lx.at += 1
+    }
+    put(mut lx, .Comment, start, line)
+    true
+}
+
+priv fn plain_string(mut lx: Lexer, d: [u8], language: Language, level: u64) -> bool fails { Lost } {
+    let start = lx.at
+    let c = d[start]
+    match language {
+        .Python => {
+            // Letters before the quote say how it is read: `rb"…"`.
+            let q = start
+            while q < start + 3 && q < d.len() && ((d[q] | 32) == 'r' || (d[q] | 32) == 'b' || (d[q] | 32) == 'f' || (d[q] | 32) == 'u' || (d[q] | 32) == 't') { q += 1 }
+            let quote = byte_at(d, q)
+            if quote != '"' && quote != '\'' { return false }
+            if byte_at(d, q + 1) == quote && byte_at(d, q + 2) == quote { until(mut lx, d, q + 3, [quote, quote, quote], true)? } else { until(mut lx, d, q + 1, [quote], true)? }
+        },
+        .Sql => {
+            if c == '\'' || c == '"' {
+                until(mut lx, d, start + 1, [c], false)?
+            } else if c == '$' {
+                // `$$ … $$`, or with a word between the two.
+                let end = start + 1
+                while word_byte(byte_at(d, end)) && byte_at(d, end) != '$' { end += 1 }
+                if byte_at(d, end) != '$' || digit(byte_at(d, start + 1)) { return false }
+                until(mut lx, d, end + 1, d[start..end + 1], false)?
+            } else {
+                return false
+            }
+        },
+        _ => {
+            let q = start
+            if (c == 'b' || c == 'c') && (byte_at(d, start + 1) == '"' || byte_at(d, start + 1) == '\'' || (byte_at(d, start + 1) == 'r' && (byte_at(d, start + 2) == '"' || byte_at(d, start + 2) == '#'))) { q += 1 }
+            if byte_at(d, q) == 'r' && (byte_at(d, q + 1) == '"' || byte_at(d, q + 1) == '#') {
+                let hashes: u64 = 0
+                while byte_at(d, q + 1 + hashes) == '#' { hashes += 1 }
+                if byte_at(d, q + 1 + hashes) != '"' { return false }
+                let end: Vec<u8> = ['"']
+                for _ in 0..hashes { end.push('#') }
+                until(mut lx, d, q + 2 + hashes, end, false)?
+            } else if byte_at(d, q) == '"' {
+                if language is .Blood && q == start { blood_string(mut lx, d, level)?; return true }
+                until(mut lx, d, q + 1, ['"'], true)?
+            } else if byte_at(d, q) == '\'' {
+                // `'a'` is a letter, `'a` a lifetime.
+                if byte_at(d, q + 1) == '\\' {
+                    until(mut lx, d, q + 1, ['\''], true)?
+                } else {
+                    let end = q + 2
+                    while end < d.len() && d[end] >= 128 && d[end] < 192 { end += 1 }
+                    if byte_at(d, end) != '\'' {
+                        lx.at = skip_words(d, q + 1)
+                        let line = lx.line
+                        put(mut lx, .Mark, start, line)
+                        return true
+                    }
+                    until(mut lx, d, end, ['\''], false)?
+                }
+            } else {
+                return false
+            }
+        },
+    }
+    true
+}
+
+/// A string from where the lexer is, whose text starts at `from` and ends with `end`.
+priv fn until(mut lx: Lexer, d: [u8], from: u64, end: [u8], escapes: bool) fails { Lost } {
+    let start = lx.at
+    let line = lx.line
+    let i = from
+    loop {
+        if i + end.len() > d.len() { fail Lost {} }
+        if escapes && d[i] == '\\' {
+            if byte_at(d, i + 1) == '\n' { lx.line += 1 }
+            i += 2
+            continue
+        }
+        if std.bytes.eq(d[i..i + end.len()], end) { break }
+        if d[i] == '\n' { lx.line += 1 }
+        i += 1
+    }
+    lx.at = i + end.len()
+    put(mut lx, .Text, start, line)
+}
+
+/// `"… ${code} …"`, or the same between three quotes.
+priv fn blood_string(mut lx: Lexer, d: [u8], level: u64) fails { Lost } {
+    let start = lx.at
+    let line = lx.line
+    let block = byte_at(d, start + 1) == '"' && byte_at(d, start + 2) == '"'
+    lx.at += if block { 3 } else { 1 }
+    loop {
+        if lx.at >= d.len() { fail Lost {} }
+        let c = d[lx.at]
+        if c == '\\' {
+            if byte_at(d, lx.at + 1) == '\n' { lx.line += 1 }
+            lx.at += 2
+        } else if c == '"' && (!block || (byte_at(d, lx.at + 1) == '"' && byte_at(d, lx.at + 2) == '"')) {
+            lx.at += if block { 3 } else { 1 }
+            put(mut lx, .Text, start, line)
+            return
+        } else if c == '$' && byte_at(d, lx.at + 1) == '$' {
+            // A dollar, unless code comes right after it: `$$${n}`.
+            lx.at += 2
+        } else if c == '$' && byte_at(d, lx.at + 1) == '{' {
+            lx.at += 2
+            put(mut lx, .Hole, start, line)
+            lx.depth += 1
+            lex_plain(mut lx, d, .Blood, true, level + 1)?
+            lx.depth -= 1
+            start = lx.at
+            line = lx.line
+            lx.at += 1
+        } else {
+            if c == '\n' { lx.line += 1 }
+            lx.at += 1
+        }
+    }
+}

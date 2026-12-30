@@ -123,6 +123,8 @@ priv fn half(path: str, text: Option<str>) -> Option<Half> {
     let repeats: Map<str, u64> = Map.new()
     for i in 0..decls.len() {
         let d: view Decl = decls[i]
+        // The rest of the file is what has no name.
+        if d.name.is_empty() { return .None }
         let n = repeats.lookup(d.name) ?? 0
         let key = d.name.clone()
         while !used.insert(key.clone()) {

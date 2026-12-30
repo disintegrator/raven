@@ -1,0 +1,391 @@
+// Declarations of Blood, Rust, Python and SQL, and the sections of Markdown.
+namespace raven.engine
+
+/// Adds the declarations of an outline that came in no order, such as methods after their class.
+priv fn in_order(move found: Vec<Decl>) -> Vec<Decl> {
+    found.sort_by { a, b => a.start.cmp(b.start) }
+    let out: Vec<Decl> = []
+    for d in found { add(mut out, d.clone()) }
+    out
+}
+
+// Blood ---------------------------------------------------------------------------------------------
+
+/// Everything at the top starts with a word of the language on a line of its own, so a declaration goes on
+/// until the next one starts.
+priv fn blood_declarations(r: Reader) -> Vec<Decl> fails { Lost } {
+    let out: Vec<Decl> = []
+    let i: u64 = 0
+    while i < r.len() {
+        let j = i
+        while r.has(j, "@") {
+            j += 2
+            while r.has(j, ".") { j += 2 }
+            if r.has(j, "(") { j += 2 }
+        }
+        while r.has(j, "pub") || r.has(j, "priv") || r.has(j, "shareable") || r.has(j, "linear") || r.has(j, "copy") || r.has(j, "extern") || (r.has(j, "inline") && r.has(j + 1, "fn")) { j += 1 }
+        let kind = r.text(j)
+        let end = blood_end(r, j)
+        match kind {
+            "namespace" => (),
+            "fn" | "struct" | "enum" | "trait" | "service" | "layer" | "bundle" | "type" | "const" => {
+                if !r.word(j + 1) { fail Lost {} }
+                let k = j + 1
+                let name = r.text(k)
+                while r.has(k + 1, ".") && r.word(k + 2) { name.push("."); name.push(r.text(k + 2)); k += 2 }
+                add(mut out, r.decl(name, k, i, end))
+            },
+            "impl" => {
+                let k = j + 1
+                if r.has(k, "<") { k = past_angles(r, k) }
+                let last = k
+                while last < end && !r.has(last + 1, "{") { last += 1 }
+                add(mut out, r.decl(r.squashed(k, last), k, i, end))
+            },
+            "test" | "prop" => {
+                if !(r.token(j + 1).kind is .Text) { fail Lost {} }
+                add(mut out, r.decl("$kind ${r.text(j + 1)}", j + 1, i, end))
+            },
+            _ => fail Lost {},
+        }
+        i = end + 1
+    }
+    out
+}
+
+priv fn blood_end(r: Reader, from: u64) -> u64 {
+    let i = from
+    while i + 1 < r.len() {
+        if r.has(i, ";") { return i }
+        if r.breaks(i) && blood_starts(r, i + 1) { return i }
+        i += 1
+    }
+    i
+}
+
+priv fn blood_starts(r: Reader, i: u64) -> bool {
+    if r.has(i, "@") { return true }
+    match r.text(i) {
+        "pub" | "priv" | "fn" | "struct" | "enum" | "trait" | "impl" | "service" | "layer" | "bundle" | "type" | "const" | "test" | "prop" | "namespace" | "shareable" | "linear" | "copy" | "extern" => r.word(i),
+        _ => false,
+    }
+}
+
+/// The token after the `>` that closes the `<` at `i`.
+priv fn past_angles(r: Reader, i: u64) -> u64 {
+    let open: u64 = 0
+    let k = i
+    while k < r.len() {
+        if r.has(k, "<") { open += 1 }
+        if r.has(k, ">") {
+            open -= 1
+            if open == 0 { return k + 1 }
+        }
+        k += 1
+    }
+    k
+}
+
+// Rust ----------------------------------------------------------------------------------------------
+
+priv fn rust_declarations(r: Reader) -> Vec<Decl> fails { Lost } {
+    let out: Vec<Decl> = []
+    rust_items(r, "", mut out, 0)?
+    in_order(move out)
+}
+
+/// What is in an `impl` or a `mod` goes by that name: `Type::new`, `tests::it_works`.
+priv fn rust_items(r: Reader, inside: str, mut out: Vec<Decl>, level: u64) fails { Lost } {
+    if level > 8 { fail Lost {} }
+    let i: u64 = 0
+    while i < r.len() {
+        let j = i
+        let inner = false
+        while r.has(j, "#") {
+            if r.has(j + 1, "!") { inner = true; j += 1 }
+            j += 3
+            // `#![…]` is about what it is in, not about what follows.
+            if inner { break }
+        }
+        if inner { i = j; continue }
+        if r.has(j, "pub") { j += 1; if r.has(j, "(") { j += 2 } }
+        loop {
+            let more = match r.text(j) {
+                "unsafe" | "async" | "default" => true,
+                "const" => r.has(j + 1, "fn") || r.has(j + 1, "unsafe") || r.has(j + 1, "async") || r.has(j + 1, "extern"),
+                "extern" => r.token(j + 1).kind is .Text && (r.has(j + 2, "fn") || r.has(j + 2, "{")) || r.has(j + 1, "fn") || r.has(j + 1, "{"),
+                _ => false,
+            }
+            if !more { break }
+            let named = r.has(j, "extern") && r.token(j + 1).kind is .Text
+            j += if named { 2 } else { 1 }
+        }
+        let kind = r.text(j)
+        let (end, body) = rust_end(r, j, kind)
+        match kind {
+            "fn" | "struct" | "enum" | "union" | "trait" | "type" | "const" | "static" => {
+                let n = if r.has(j + 1, "mut") { j + 2 } else { j + 1 }
+                if !r.word(n) { fail Lost {} }
+                add_apart(mut out, r.decl(placed_in(inside, r.text(n)), n, i, end))
+            },
+            "macro_rules" => add_apart(mut out, r.decl(placed_in(inside, "${r.text(j + 2)}!"), j + 2, i, end)),
+            "impl" | "mod" => {
+                let from = if kind == "impl" && r.has(j + 1, "<") { past_angles(r, j + 1) } else { j + 1 }
+                if body is .Some(open) {
+                    let last = open - 1
+                    for k in from..open { if r.has(k, "where") { last = k - 1; break } }
+                    let list = at_depth(r.tokens, r.list[open], r.list[open + 1], r.token(open).depth + 1)
+                    let before = out.len()
+                    rust_items(Reader { d: r.d, tokens: r.tokens, list }, placed_in(inside, r.squashed(from, last)), mut out, level + 1)?
+                    // One with nothing in it is a declaration itself: `impl Eq for T {}`.
+                    if out.len() == before { add_apart(mut out, r.decl(placed_in(inside, r.squashed(from, last)), from, i, end)) }
+                }
+            },
+            _ => (),
+        }
+        i = end + 1
+    }
+}
+
+priv fn placed_in(inside: str, name: str) -> str { if inside.is_empty() { name.clone() } else { "$inside::$name" } }
+
+/// As `add`, for a list that is put in order later.
+priv fn add_apart(mut out: Vec<Decl>, move d: Decl) { out.push(move d) }
+
+/// The last token of an item, and the `{` of its body if it has one.
+priv fn rust_end(r: Reader, from: u64, kind: str) -> (u64, Option<u64>) {
+    let i = from
+    // These end only at a `;`, whatever braces are in them.
+    let value = kind == "const" || kind == "static" || kind == "type" || kind == "use" || kind == "let"
+    while i < r.len() {
+        if r.has(i, ";") { return (i, .None) }
+        if r.has(i, "{") && !value {
+            // `macro!{…}` and the like end with it as well.
+            return (i + 1, .Some(i))
+        }
+        i += 1
+    }
+    (r.len() - 1, .None)
+}
+
+// Python --------------------------------------------------------------------------------------------
+
+/// Where a line of code starts: its first token, and how far in it is.
+@derive(Copy)
+priv struct PyLine { first: u64, column: u64, line: u64 }
+
+priv fn python_declarations(r: Reader) -> Vec<Decl> fails { Lost } {
+    let lines: Vec<PyLine> = []
+    for i in 0..r.len() {
+        // A backslash at the end of a line goes on with it.
+        if i > 0 && (!r.breaks(i - 1) || r.token(i - 1).kind is .Open || joined_lines(r, i)) { continue }
+        lines.push(PyLine { first: i, column: column_of(r, i), line: r.token(i).line.to_u64() })
+    }
+    let out: Vec<Decl> = []
+    let k: u64 = 0
+    while k < lines.len() { k = python_item(r, lines, k, "", mut out)? }
+    in_order(move out)
+}
+
+priv fn joined_lines(r: Reader, i: u64) -> bool {
+    let k = r.token(i - 1).end.to_u64()
+    while k < r.token(i).start.to_u64() {
+        if r.d[k] == '\\' { return true }
+        if r.d[k] == '\n' || r.d[k] == '#' { return false }
+        k += 1
+    }
+    false
+}
+
+priv fn column_of(r: Reader, i: u64) -> u64 {
+    let start = r.token(i).start.to_u64()
+    let k = start
+    while k > 0 && r.d[k - 1] != '\n' { k -= 1 }
+    start - k
+}
+
+/// Reads the item at line `k`, adds what it declares, and gives the line after it.
+priv fn python_item(r: Reader, lines: Vec<PyLine>, k: u64, inside: str, mut out: Vec<Decl>) -> u64 fails { Lost } {
+    let column = lines[k].column
+    let at = k
+    while at < lines.len() && r.has(lines[at].first, "@") && lines[at].column == column { at += 1 }
+    if at >= lines.len() { fail Lost {} }
+    let i = lines[at].first
+    let word = if r.has(i, "async") { i + 1 } else { i }
+    // All further in belongs to it.
+    let next = at + 1
+    while next < lines.len() && lines[next].column > column { next += 1 }
+    let last = if next < lines.len() { lines[next].first - 1 } else { r.len() - 1 }
+    if r.has(word, "def") {
+        if !r.word(word + 1) { fail Lost {} }
+        add_apart(mut out, r.decl(py_name(inside, r.text(word + 1)), word + 1, lines[k].first, last))
+    } else if r.has(word, "class") {
+        if !r.word(word + 1) { fail Lost {} }
+        let name = py_name(inside, r.text(word + 1))
+        // A class is its head and what comes before its first method. Each method is one of its own.
+        let m = at + 1
+        let method: Option<u64> = .None
+        while m < next {
+            let f = lines[m].first
+            let deep = lines[m].column
+            if deep == lines[at + 1].column && (r.has(f, "def") || r.has(f, "@") || r.has(f, "class") || (r.has(f, "async") && r.has(f + 1, "def"))) {
+                if method is .None { method = .Some(m) }
+                m = python_item(r, lines, m, name, mut out)?
+            } else {
+                m += 1
+            }
+        }
+        let head = if method is .Some(first) { lines[first].first - 1 } else { last }
+        add_apart(mut out, r.decl(name, word + 1, lines[k].first, head))
+    } else if inside.is_empty() && column == 0 && r.word(i) && (r.has(i + 1, "=") || r.has(i + 1, ":")) && !python_word(r.text(i)) && r.d[r.token(i + 1).end.to_u64() - 1..].len() > 1 && byte_at(r.d, r.token(i + 1).end.to_u64()) != '=' {
+        add_apart(mut out, r.decl(r.text(i), i, lines[k].first, last))
+    }
+    next
+}
+
+priv fn py_name(inside: str, name: str) -> str { if inside.is_empty() { name.clone() } else { "$inside.$name" } }
+
+/// A word that a colon may follow and that names nothing.
+priv fn python_word(w: str) -> bool {
+    match w { "else" | "try" | "finally" | "except" | "lambda" => true, _ => false }
+}
+
+// SQL -----------------------------------------------------------------------------------------------
+
+/// A file of `sqlc` has a query under each `-- name: Query :one`. In any other, what a statement creates.
+priv fn sql_declarations(r: Reader) -> Vec<Decl> {
+    let named: Vec<(str, u64)> = []
+    for i in 0..r.tokens.len() {
+        let t = r.tokens[i]
+        if !(t.kind is .Comment) || t.depth != 0 { continue }
+        let words = [w.clone() for w in std.text.from_utf8_lossy(r.d[t.start.to_u64()..t.end.to_u64()]).trim().split(" ") if !w.is_empty()]
+        if words.len() >= 3 && (words[0] == "--" && words[1] == "name:") && words[2].len() > 0 { named.push((words[2].clone(), i)) }
+    }
+    let out: Vec<Decl> = []
+    if !named.is_empty() {
+        for k in 0..named.len() {
+            let (name, i) = named[k].clone()
+            let t = r.tokens[i]
+            // Up to the last token that is no comment about the next.
+            let stop = if k + 1 < named.len() { named[k + 1].1 } else { r.tokens.len() }
+            let last = stop - 1
+            while last > i && r.tokens[last].kind is .Comment { last -= 1 }
+            // `-- name: ` comes before it, with whatever spaces.
+            let said = std.text.from_utf8_lossy(r.d[t.start.to_u64()..t.end.to_u64()])
+            let colon = said.find("name:") ?? 0
+            let offset = said.find_from(name, colon + 5) ?? 0
+            add(mut out, Decl { name, start: t.line.to_u64(), end: r.tokens[last].end_line.to_u64(), at: t.start.to_u64() + offset })
+        }
+        return out
+    }
+    let i: u64 = 0
+    while i < r.len() {
+        let end = i
+        while end + 1 < r.len() && !r.has(end, ";") { end += 1 }
+        if sql_word(r, i) == "create" {
+            let k = i + 1
+            while sql_noise(sql_word(r, k)) { k += 1 }
+            let kind = sql_word(r, k)
+            k += 1
+            while sql_noise(sql_word(r, k)) { k += 1 }
+            if r.word(k) || r.token(k).kind is .Text {
+                let name = r.text(k).replace("\"", "")
+                while r.has(k + 1, ".") { name.push("."); name.push(r.text(k + 2).replace("\"", "")); k += 2 }
+                add(mut out, r.decl("$kind $name", k, i, end))
+            }
+        }
+        i = end + 1
+    }
+    out
+}
+
+priv fn sql_word(r: Reader, i: u64) -> str { std.text.ascii_lower_str(r.text(i)) }
+
+priv fn sql_noise(w: str) -> bool {
+    match w {
+        "or" | "replace" | "unique" | "temp" | "temporary" | "unlogged" | "materialized" | "recursive" | "concurrently" | "if" | "not" | "exists" | "global" | "local" | "constraint" => true,
+        _ => false,
+    }
+}
+
+// Markdown ------------------------------------------------------------------------------------------
+
+/// Each heading begins a section, which goes to the next. `.None` for a text with no heading.
+priv fn sections(text: str) -> Option<Vec<Decl>> {
+    let out: Vec<Decl> = []
+    let levels: Vec<u64> = []
+    let above: Vec<str> = []
+    let fence = ""
+    let number: u64 = 0
+    let last: u64 = 0
+    let at: u64 = 0
+    for l in text.split("\n") {
+        number += 1
+        let body = l.trim()
+        let mark = if body.starts_with("```") { "```" } else if body.starts_with("~~~") { "~~~" } else { "" }
+        if !mark.is_empty() && (fence.is_empty() || fence == mark) { fence = if fence.is_empty() { mark.clone() } else { "" } }
+        let level = if fence.is_empty() && mark.is_empty() && !l.starts_with("    ") && !l.starts_with("\t") { heading_level(body) } else { 0 }
+        if level > 0 {
+            if !out.is_empty() { out[out.len() - 1].end = last }
+            let name = body[level..].clone().trim()
+            // `# Title #` is `Title`.
+            let end = name.len()
+            while end > 0 && name.byte(end - 1) == '#' { end -= 1 }
+            if end < name.len() && (end == 0 || name.byte(end - 1) == ' ') { name = name[0..end].clone().trim() }
+            if name.is_empty() { name = "(no title)" }
+            levels.push(level)
+            above.push(name.clone())
+            out.push(Decl { name, start: number, end: number, at })
+        }
+        if !body.is_empty() { last = number }
+        at += l.len() + 1
+    }
+    if out.is_empty() { return .None }
+    out[out.len() - 1].end = std.num.max(last, out[out.len() - 1].start)
+    // Every release in a changelog has the same headings. By the heading they are under, the older ones keep
+    // their keys when a new one comes.
+    let times: Map<str, u64> = Map.new()
+    for d in out { times.insert(d.name.clone(), (times.lookup(d.name) ?? 0) + 1) }
+    for i in 0..out.len() {
+        if (times.lookup(out[i].name) ?? 0) < 2 { continue }
+        let k = i
+        while k > 0 {
+            k -= 1
+            if levels[k] < levels[i] {
+                out[i].name = "${above[k]} / ${out[i].name}"
+                break
+            }
+        }
+    }
+    .Some(out)
+}
+
+// Names ---------------------------------------------------------------------------------------------
+
+/// Every token that is `name`, and how it stands there, by the word before it.
+priv fn plain_roles(language: Language, text: str, ts: Vec<Token>, name: str) -> Vec<Hit> {
+    let list: Vec<u64> = []
+    for i in 0..ts.len() { if !(ts[i].kind is .Comment) { list.push(i) } }
+    let r = Reader { d: text, tokens: ts, list }
+    let out: Vec<Hit> = []
+    for i in 0..r.len() {
+        if !r.word(i) || !std.bytes.eq(r.bytes(i), name) { continue }
+        // `fn Type.method` declares the method.
+        let k = i
+        while language is .Blood && k >= 2 && r.has(k - 1, ".") && r.word(k - 2) { k -= 2 }
+        let before = if k == 0 { "" } else { r.text(k - 1) }
+        if before == "mut" && k >= 2 { before = r.text(k - 2) }
+        let top = r.token(i).depth == 0
+        let role: Role = match before {
+            "let" | "for" => .Local,
+            "fn" | "def" => if top { .Top } else { .Member },
+            "struct" | "enum" | "trait" | "service" | "layer" | "bundle" | "class" | "mod" | "union" => .Top,
+            "type" | "const" | "static" => if top { .Top } else { .Member },
+            _ => .Use,
+        }
+        // What `Type.method` belongs to is not declared there.
+        let owner = language is .Blood && before == "fn" && r.has(i + 1, ".")
+        out.push(Hit { at: r.token(i).start.to_u64(), role: if owner { .Use } else { role } })
+    }
+    out
+}

@@ -112,7 +112,7 @@ test "what can't be followed is reviewed whole" {
         assert shown("a.ts", text) == "whole"
     }
     assert shown("a.tsx", "const a = <b>it's</c>\n") == "whole"
-    assert shown("a.py", "def f(): pass\n") == "whole"
+    assert shown("a.rb", "def f; end\n") == "whole"
     // Deep and hostile text ends too, and soon.
     assert shown("a.tsx", "x = ${std.text.repeat("<a>{", 20_000)}") == "whole"
     assert shown("a.ts", std.text.repeat(r"`${", 20_000)) == "whole"

@@ -1,0 +1,56 @@
+namespace raven.engine
+
+priv const BRANCHES: str = r#"
+    git init -q -b main .; echo 1 > a; git add .; git commit -qm one; first=$(git rev-parse HEAD)
+    git checkout -qb parent; echo p > p; git add .; git commit -qm parent
+    git checkout -qb topic; echo t > t; git add .; git commit -qm topic
+    git checkout -q main; echo 2 > b; git add .; git commit -qm two; git checkout -q topic
+    echo s > staged; git add staged; echo w > work
+    "#
+
+priv fn names(s: raven.contract.Snapshot) -> str {
+    let out = ""
+    for f in s.change.files { out.push("${f.path} ") }
+    out.trim()
+}
+
+test "a change starts where it left the default branch, whatever part of it is asked for" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), BRANCHES)?
+        let here = Target { dir: tmp.path().clone() }
+        let all = snapshot(here)?.change
+        assert names(snapshot(here)?) == "p staged t work"
+        assert all.base.rev == "main" && all.base_why == "the default branch" && all.branch == .Some("topic")
+        assert names(snapshot(Target { head: .Some(raven.contract.STAGED), ..here.clone() })?) == "p staged t"
+        assert names(snapshot(Target { head: .Some("HEAD"), ..here.clone() })?) == "p t"
+        assert names(snapshot(Target { base: .Some("parent"), ..here.clone() })?) == "staged t work"
+        // One review, however it is looked at; another branch is another.
+        for t in [Target { head: .Some(raven.contract.STAGED), ..here.clone() }, Target { head: .Some("HEAD"), ..here.clone() }, Target { head: .Some("topic"), ..here.clone() }, Target { base: .Some("parent"), ..here.clone() }] {
+            assert snapshot(t)?.change.review_id == all.review_id && review_id(t)? == all.review_id
+            assert current_id(t)? == snapshot(t)?.change.snapshot_id
+        }
+        assert review_id(Target { head: .Some("main"), ..here.clone() })? != all.review_id
+        // A base that is not here is a fault, or is said.
+        assert (try snapshot(Target { base: .Some("origin/x"), ..here.clone() })) is .Err(.NotACommit { .. })
+        let said = snapshot(Target { base: .Some("origin/x"), base_optional: true, ..here.clone() })?.change
+        assert said.base.rev == "main" && (said.base_note ?? "").contains("origin/x")
+        let _ = sh(tmp.path(), "git checkout -q --orphan alone; git rm -rfq --cached .; git add t; git commit -qm alone")?
+        assert (try snapshot(Target { base: .Some("parent"), ..here.clone() })) is .Err(.NoSharedHistory { .. })
+        assert snapshot(here)?.change.base.rev == "HEAD"
+    }
+}
+
+test "origin's default branch comes first, and bases that differ are offered with what they hold" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "$BRANCHES\n git update-ref refs/remotes/origin/trunk main; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk; git update-ref refs/remotes/origin/parent parent; git config remote.origin.url /nowhere; git update-ref refs/remotes/origin/topic topic")?
+        let here = Target { dir: tmp.path().clone() }
+        assert snapshot(here)?.change.base.rev == "origin/trunk"
+        let offered = ""
+        for o in base_options(checkout(here.dir)?, here)? { offered.push("${o.rev} ${o.files}+${o.additions} ${if o.on_default { "on" } else { "off" }}${if o.current { " *" } else { "" }}; ") }
+        assert offered == "origin/trunk 4+4 on *; origin/parent 3+3 off; HEAD 2+2 off; "
+    }
+}

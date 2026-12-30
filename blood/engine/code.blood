@@ -1,0 +1,236 @@
+// What a reviewer asks of a repository besides the change: files that did not change, where a name stands
+// in them, and how the code came to be. All of it at commits, or at what the snapshot held, so the working
+// files can change meanwhile.
+namespace raven.engine
+
+/// Text read for one answer about many files.
+priv const MAX_MANY_BYTES: u64 = 16_777_216
+/// Files that a lookup reads besides the changed ones, the nearest first.
+priv const MAX_LOOKED_FILES: u64 = 400
+
+/// Asks Git about a repository, and GitHub only in the two operations that say so. `Code.Live` is the real
+/// one. A test may bring one that answers only what it needs.
+pub service Code {
+    /// Lines `start` to `end` of any file of the checkout, as it is in the snapshot. Fewer when it ends first.
+    fn excerpt(_s: raven.contract.Snapshot, _path: str, _side: raven.contract.SideName, _start: u64, _end: u64) -> raven.contract.Excerpt fails { Fault } { fail .Refused { why: "That can't be read here." } }
+    fn file_text(_s: raven.contract.Snapshot, _path: str, _side: raven.contract.SideName) -> str fails { Fault } { fail .Refused { why: "That can't be read here." } }
+    /// Many at head. Those that are not there, are not text or are too large are left out, as are any past 16 MiB.
+    fn file_texts(_s: raven.contract.Snapshot, _paths: Vec<str>) -> Map<str, str> fails { Fault } { Map.new() }
+    /// As `lookup`, and in the files that did not change too.
+    fn look_everywhere(s: raven.contract.Snapshot, from: raven.contract.Place, name: str) -> Vec<raven.contract.FoundPlace> fails { Fault } { lookup(s, from, name) }
+    /// At base: what a changed file was before.
+    fn blame(_s: raven.contract.Snapshot, _path: str) -> raven.contract.Blame fails { Fault } { fail .Refused { why: "There is no history here." } }
+    /// Of lines at base.
+    fn line_history(_s: raven.contract.Snapshot, _path: str, _lines: raven.contract.Lines) -> raven.contract.LineHistory fails { Fault } { fail .Refused { why: "There is no history here." } }
+    fn commit(_root: str, _sha: str) -> raven.contract.Commit fails { Fault } { fail .Refused { why: "There is no history here." } }
+    /// What the commit did to one file.
+    fn commit_file(_root: str, _sha: str, _path: str) -> raven.contract.FileContent fails { Fault } { fail .Refused { why: "There is no history here." } }
+    fn bases(_target: Target) -> Vec<raven.contract.BaseOption> fails { Fault } { [] }
+    /// The name Git signs commits with.
+    fn person(_root: str) -> Option<str> fails { Fault } { .None }
+    /// Every rule with a say in this change.
+    fn rules(_s: raven.contract.Snapshot) -> Vec<raven.contract.Rule> fails { Fault } { [] }
+    fn add_rule(_root: str, _scope: raven.contract.RuleScope, _pattern: str, _show: bool) fails { Fault } { fail .Refused { why: "Rules can't be changed here." } }
+    fn remove_rule(_root: str, _scope: raven.contract.RuleScope, _line: u64, _pattern: str) fails { Fault } { fail .Refused { why: "Rules can't be changed here." } }
+    /// Asks GitHub.
+    fn pull_request(_root: str, _number: u64) -> raven.contract.PullRequest fails { Fault } { fail .Refused { why: "GitHub can't be asked here." } }
+    /// Asks GitHub for the pull request of the branch that is checked out.
+    fn branch_pull_request(_root: str) -> Option<raven.contract.PullRequest> fails { Fault } { .None }
+}
+
+pub layer Code.Live: Code needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    fn excerpt(s: raven.contract.Snapshot, path: str, side: raven.contract.SideName, start: u64, end: u64) -> raven.contract.Excerpt fails { Fault } {
+        cut_out(side_text(s, path, side)?, s, path, side, start, end)
+    }
+
+    fn file_text(s: raven.contract.Snapshot, path: str, side: raven.contract.SideName) -> str fails { Fault } { side_text(s, path, side)? }
+
+    fn file_texts(s: raven.contract.Snapshot, paths: Vec<str>) -> Map<str, str> fails { Fault } { texts_of(s, paths)? }
+
+    fn look_everywhere(s: raven.contract.Snapshot, from: raven.contract.Place, name: str) -> Vec<raven.contract.FoundPlace> fails { Fault } {
+        if !is_name(name) { return [] }
+        let search = begin_search(from)
+        look_in_change(mut search, s, name)
+        look_elsewhere(mut search, s, name)?
+        places_found(search)
+    }
+
+    fn blame(s: raven.contract.Snapshot, path: str) -> raven.contract.Blame fails { Fault } { blame_at(s, path)? }
+
+    fn line_history(s: raven.contract.Snapshot, path: str, lines: raven.contract.Lines) -> raven.contract.LineHistory fails { Fault } { history_at(s, path, lines)? }
+
+    fn commit(root: str, sha: str) -> raven.contract.Commit fails { Fault } { commit_at(root, sha)? }
+
+    fn commit_file(root: str, sha: str, path: str) -> raven.contract.FileContent fails { Fault } { commit_file_at(root, sha, path)? }
+
+    fn bases(target: Target) -> Vec<raven.contract.BaseOption> fails { Fault } { base_options(checkout(target.dir)?, target)? }
+
+    fn person(root: str) -> Option<str> fails { Fault } {
+        let name = asked(checkout(root)?, "read its settings", ["config", "--get", "user.name"])? ?? ""
+        let out = ""
+        for c in name.chars() {
+            let u: u32 = c
+            if u >= 32 && u != 127 && out.len() < 200 { out.push_char(c) }
+        }
+        if out.is_empty() { .None } else { .Some(out) }
+    }
+
+    fn rules(s: raven.contract.Snapshot) -> Vec<raven.contract.Rule> fails { Fault } {
+        all_rules(checkout(s.change.root)?, [f.path.clone() for f in s.change.files], s.change.base.tree)?
+    }
+
+    fn add_rule(root: str, scope: raven.contract.RuleScope, pattern: str, show: bool) fails { Fault } { write_rule(checkout(root)?, scope, pattern, show)? }
+
+    fn remove_rule(root: str, scope: raven.contract.RuleScope, line: u64, pattern: str) fails { Fault } { drop_rule(checkout(root)?, scope, line, pattern)? }
+
+    fn pull_request(root: str, number: u64) -> raven.contract.PullRequest fails { Fault } { pull_request_by_number(checkout(root)?, number)? }
+
+    fn branch_pull_request(root: str) -> Option<raven.contract.PullRequest> fails { Fault } { pull_request_of_branch(checkout(root)?)? }
+}
+
+priv fn cut_out(text: str, s: raven.contract.Snapshot, path: str, side: raven.contract.SideName, start: u64, end: u64) -> raven.contract.Excerpt {
+    let starts = line_starts(text)
+    let total = starts.len() - 1
+    let first = std.num.max(start, 1)
+    let last = std.num.min(std.num.min(end, total), std.u64.saturating_add(first, 9999))
+    let lines: Vec<str> = []
+    let colours: Vec<Vec<u32>> = []
+    let all = highlight(path, text)
+    let n = first
+    while n <= last {
+        let stop = starts[n]
+        if text.byte(stop - 1) == '\n' { stop -= 1 }
+        lines.push(text[starts[n - 1]..stop].clone())
+        if all is .Some(t) { colours.push(t.lines.get_cloned(n - 1) ?? []) }
+        n += 1
+    }
+    raven.contract.Excerpt {
+        path: path.clone(),
+        side,
+        start: first,
+        lines,
+        tokens: if all is .Some(_) { .Some(raven.contract.Tokens { lines: colours }) } else { .None },
+        total,
+        changed: file_in(s, path) is .Some(_),
+    }
+}
+
+priv fn file_in(s: raven.contract.Snapshot, path: str) -> Option<raven.contract.File> {
+    for f in s.change.files { if f.path == path { return .Some(f.clone()) } }
+    .None
+}
+
+/// A path that Git has in its trees: down from the root, and nowhere else.
+priv fn is_tree_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || path.contains("\0") || path.contains("\n") { return false }
+    for part in path.split("/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+
+priv fn not_there(path: str) -> Fault { .Refused { why: "$path is not in this checkout, or Git doesn't track it." } }
+
+/// One side of any file: of the snapshot when it is there, else from the base's tree, where a file that did
+/// not change is the same. So no other file of the machine can be read, and no newer version either.
+priv fn side_text(s: raven.contract.Snapshot, path: str, side: raven.contract.SideName) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    for c in s.contents {
+        if c.path == path { return (if side is .Base { c.base.clone() } else { c.head.clone() }) ?? fail not_there(path) }
+    }
+    if !is_tree_path(path) { fail not_there(path) }
+    let place = checkout(s.change.root)?
+    let found = file_in(s, path)
+    let id: str = if found is .Some(f) {
+        // It changed, and has no text in the snapshot.
+        if f.skipped is .Some(.Submodule) { fail .Refused { why: "$path is a submodule." } }
+        (if side is .Base { f.base_blob.clone() } else { f.head_blob.clone() }) ?? fail not_there(path)
+    } else {
+        let (known, _) = find_blobs(place, ["${s.change.base.tree}:$path"])?[0].clone() ?? fail not_there(path)
+        known
+    }
+    let known = find_blobs(place, [id.clone()])?[0]
+    let bytes: Vec<u8> = if known is .Some((_, size)) {
+        if size > MAX_FILE_BYTES { fail .Refused { why: "$path is too large to show." } }
+        blob_bytes(place, [id.clone()])?.lookup(id) ?? fail not_there(path)
+    } else {
+        // A working file that Git has no copy of. It is what was reviewed only if it still has the same id.
+        let read = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(s.change.root, path), MAX_FILE_BYTES) catch { std.sys.IoError { .. } => fail .Refused { why: "$path could not be read." } }
+        let now = line(feed(place, "name a file", ["hash-object", "--stdin", "--no-filters"], read.view_of(), READ_NS, 4096)?)
+        if now != id { fail .Refused { why: "$path has changed since. Open the change again to see it." } }
+        read.into_vec()
+    }
+    if has_nul(.Some(bytes.clone())) { fail .Refused { why: "$path is not text." } }
+    text(bytes)
+}
+
+priv fn texts_of(s: raven.contract.Snapshot, paths: Vec<str>) -> Map<str, str> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let out: Map<str, str> = Map.new()
+    let elsewhere: Vec<str> = []
+    let texts: Map<str, u64> = Map.new()
+    for i in 0..s.contents.len() { texts.insert(s.contents[i].path.clone(), i) }
+    for path in paths {
+        if texts.lookup(path) is .Some(i) {
+            if s.contents[i].head is .Some(t) { out.insert(path.clone(), t.clone()) }
+        } else if is_tree_path(path) {
+            if file_in(s, path) is .Some(_) {
+                if (try side_text(s, path, .Head)) is .Ok(t) { out.insert(path.clone(), t) }
+            } else {
+                elsewhere.push(path.clone())
+            }
+        }
+    }
+    for (path, t) in unchanged_texts(checkout(s.change.root)?, s.change.base.tree, elsewhere)? { out.insert(path.clone(), t.clone()) }
+    out
+}
+
+/// The text of files in `tree`, as many as fit, in order.
+priv fn unchanged_texts(place: Place, tree: str, paths: Vec<str>) -> Vec<(str, str)> needs { std.sys.Process } fails { Fault } {
+    let found = find_blobs(place, ["$tree:$p" for p in paths])?
+    let ids: Vec<str> = []
+    let used: u64 = 0
+    for f in found {
+        let .Some((id, size)) = f else { continue }
+        if size > MAX_FILE_BYTES || used + size > MAX_MANY_BYTES { continue }
+        used += size
+        ids.push(id.clone())
+    }
+    let bytes = blob_bytes(place, ids)?
+    let out: Vec<(str, str)> = []
+    for i in 0..paths.len() {
+        if found[i] is .Some((id, _)) && bytes.lookup(id) is .Some(b) && !has_nul(.Some(b.clone())) { out.push((paths[i].clone(), text(b))) }
+    }
+    out
+}
+
+/// Looks in the files of the base's tree that did not change.
+priv fn look_elsewhere(mut search: Search, s: raven.contract.Snapshot, name: str) needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let place = checkout(s.change.root)?
+    let args: Vec<str> = ["--literal-pathspecs", "grep", "--files-with-matches", "-z", "--word-regexp", "--fixed-strings", "-I", "--full-name", "--no-textconv", "--no-recurse-submodules", "--no-color", "-e", name.clone(), s.change.base.tree.clone(), "--"]
+    // A name is no word of its own next to these for Git, or for us.
+    if name.contains("$") || name.starts_with("#") { args = [a.clone() for a in args if a != "--word-regexp"] }
+    if search.family is .Some(l) {
+        args = [a.clone() for a in args if a != "--literal-pathspecs"]
+        for e in family_endings(l) { args.push("*$e") }
+        if l is .Go { args.push("*.sql") }
+    }
+    // Git says no when nothing is found, and prints as much as it found before it was stopped.
+    let said = try { git(place, "look for a name", args, READ_NS, MAX_LISTING_BYTES)? } catch {
+        Fault.Git { .. } => return,
+        _ => ?,
+    }
+    let known: Set<str> = Set.new()
+    for f in s.change.files {
+        let _ = known.insert(f.path.clone())
+        if f.old_path is .Some(p) { let _ = known.insert(p.clone()) }
+    }
+    let near: Vec<str> = []
+    let far: Vec<str> = []
+    let skip = s.change.base.tree.len() + 1
+    for entry in text(said).split("\0") {
+        if entry.len() <= skip { continue }
+        let path = entry[skip..].clone()
+        if known.contains(path) || !is_tree_path(path) { continue }
+        if folder_of(path) == search.folder { near.push(path) } else if far.len() < MAX_LOOKED_FILES { far.push(path) }
+    }
+    for p in far { near.push(p.clone()) }
+    while near.len() > MAX_LOOKED_FILES { let _ = near.pop() ?? break }
+    for (path, t) in unchanged_texts(place, s.change.base.tree, near)? { search_file(mut search, path, t, name, false) }
+}

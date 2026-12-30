@@ -1,0 +1,186 @@
+// Which commit a change starts from, and what the review of it is called.
+namespace raven.engine
+
+/// The base that is used.
+priv struct Base {
+    side: raven.contract.Side
+    why: str = ""
+    note: Option<str> = .None
+}
+
+/// The commit head builds on: itself, or `HEAD` for the working files and the index. `.None` before the first.
+priv fn tip(place: Place, head: Option<str>) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    let rev = head ?? raven.contract.WORKTREE
+    if rev == raven.contract.WORKTREE || rev == raven.contract.STAGED { return commit_of(place, "HEAD")? }
+    let found = commit_of(place, rev)?
+    if found is .None { fail .NotACommit { rev: rev.clone() } }
+    found
+}
+
+priv fn commit_of(place: Place, rev: str) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    asked(place, "find a commit", ["rev-parse", "--verify", "--quiet", "--end-of-options", "$rev^{commit}"])?
+}
+
+/// `branch:x` when a branch is reviewed, whichever part of the work on it, else the commit.
+priv fn name_of(place: Place, head: Option<str>, start: Option<str>) -> str needs { std.sys.Process } fails { Fault } {
+    let rev = head.clone() ?? raven.contract.WORKTREE
+    let branch: Option<str> = if rev == raven.contract.WORKTREE || rev == raven.contract.STAGED || rev == "HEAD" {
+        asked(place, "find the branch", ["symbolic-ref", "--quiet", "--short", "HEAD"])?
+    } else if asked(place, "find the branch", ["show-ref", "--verify", "refs/heads/$rev"])? is .Some(_) {
+        .Some(rev)
+    } else {
+        .None
+    }
+    if branch is .Some(b) { return "branch:$b" }
+    if start is .Some(commit) { "commit:$commit" } else { "commit:" }
+}
+
+priv fn base_of(place: Place, target: Target, start: Option<str>) -> Base needs { std.sys.Process } fails { Fault } {
+    let .Some(from) = start else {
+        // No commit yet: everything is new.
+        let tree = line(git(place, "name the empty tree", ["hash-object", "-t", "tree", "--stdin"], READ_NS, 4096)?)
+        return Base { side: raven.contract.Side { rev: "HEAD", commit: .None, tree }, why: "there is no commit yet" }
+    }
+    let note: Option<str> = .None
+    if target.base is .Some(rev) {
+        let tip = commit_of(place, rev)?
+        let met: Option<str> = if tip is .Some(t) { merge_base(place, t, from)? } else { .None }
+        if met is .Some(commit) { return Base { side: side_at(place, rev, commit)?, why: target.base_why.clone() } }
+        if !target.base_optional {
+            if tip is .None { fail .NotACommit { rev: rev.clone() } }
+            fail .NoSharedHistory { base: rev.clone(), head: target.head.clone() ?? "HEAD" }
+        }
+        note = .Some(if tip is .None { "$rev is not here, so this is against another base. Fetch it to compare with it." } else { "$rev shares no history with this work, so this is against another base." })
+    }
+    if default_branch(place)? is .Some(rev) && commit_of(place, rev)? is .Some(t) && merge_base(place, t, from)? is .Some(commit) {
+        return Base { side: side_at(place, rev, commit)?, why: "the default branch", note }
+    }
+    Base { side: side_at(place, "HEAD", from)?, why: "no default branch was found", note }
+}
+
+priv fn side_at(place: Place, rev: str, commit: str) -> raven.contract.Side needs { std.sys.Process } fails { Fault } {
+    let side = commit_side(place, commit)?
+    side.rev = rev.clone()
+    side
+}
+
+priv fn merge_base(place: Place, a: str, b: str) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    asked(place, "find where they parted", ["merge-base", a.clone(), b.clone()])?
+}
+
+/// Origin's default branch, else a branch by one of the usual names.
+priv fn default_branch(place: Place) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    if asked(place, "find the default branch", ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])? is .Some(rev) { return .Some(rev) }
+    for name in ["origin/main", "origin/master"] {
+        if asked(place, "find the default branch", ["show-ref", "--verify", "refs/remotes/$name"])? is .Some(_) { return .Some(name.clone()) }
+    }
+    for name in ["main", "master"] {
+        if asked(place, "find the default branch", ["show-ref", "--verify", "refs/heads/$name"])? is .Some(_) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+/// The nearest branch this work builds on: one whose tip is among the commits since it left the default
+/// branch. Its own branch, that branch's upstream, and the same name on another remote are this work.
+priv fn parent_branch(place: Place, target: Target, start: str, default: str) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    let .Some(tip) = commit_of(place, default)? else { return .None }
+    let .Some(stop) = merge_base(place, tip, start)? else { return .None }
+    let remotes = (asked(place, "list the remotes", ["remote"])? ?? "").lines()
+    let name = name_of(place, target.head, .Some(start.clone()))?
+    let own = if name.starts_with("branch:") { name[7..].clone() } else { "" }
+    let upstream = if own.is_empty() { "" } else { asked(place, "find the upstream", ["rev-parse", "--abbrev-ref", "--end-of-options", "$own@{upstream}"])? ?? "" }
+    let log = text(git(place, "list the branches", ["log", "--first-parent", "--max-count=1000", "--format=%D", "--decorate=short", "--decorate-refs=refs/heads/", "--decorate-refs=refs/remotes/", "$stop..$start"], READ_NS, 1_048_576)?)
+    let committed = !(target.head is .None) && target.head != .Some(raven.contract.WORKTREE) && target.head != .Some(raven.contract.STAGED)
+    let first = true
+    for l in log.split("\n") {
+        let at_head = first
+        first = false
+        // A branch at the head commit is this work, unless there is uncommitted work on top.
+        if l.is_empty() || (at_head && committed) { continue }
+        let found: Option<str> = .None
+        for d in l.split(", ") {
+            let rev = d.replace("HEAD -> ", "")
+            let short = rev.clone()
+            let remote = false
+            for r in remotes { if rev.starts_with("$r/") { short = rev[r.len() + 1..].clone(); remote = true } }
+            if rev == "HEAD" || short == "HEAD" || rev == default || rev == upstream || (!own.is_empty() && short == own) { continue }
+            // One on a remote is what a pull request would go to.
+            if remote { return .Some(rev) }
+            if found is .None { found = .Some(rev) }
+        }
+        if found is .Some(_) { return found }
+    }
+    .None
+}
+
+/// Bases worth offering for `target`, the one in use among them.
+priv fn base_options(place: Place, target: Target) -> Vec<raven.contract.BaseOption> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let .Some(start) = tip(place, target.head)? else { return [] }
+    let current = base_of(place, target, .Some(start.clone()))?
+    let options: Vec<(str, str)> = [(current.side.rev.clone(), if current.why.is_empty() { "the base in use" } else { current.why.clone() })]
+    let default = default_branch(place)?
+    if default is .Some(d) {
+        if parent_branch(place, target, start, d)? is .Some(p) { options.push((p, "the branch this one builds on")) }
+        options.push((d.clone(), "the default branch"))
+    }
+    options.push(("HEAD", "only what is not committed"))
+    let tmp = temporary()?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let at = place.clone()
+    let head = head_side(mut at, target.head, tmp.path())?
+    let out: Vec<raven.contract.BaseOption> = []
+    for (rev, why) in options {
+        let .Some(t) = commit_of(place, rev)? else { continue }
+        let .Some(commit) = merge_base(place, t, start)? else { continue }
+        let known = false
+        for o in out { if o.commit == commit { known = true } }
+        if known { continue }
+        let on_default = if default is .Some(d) { rev == d || is_ancestor(place, commit, d)? } else { true }
+        let (files, additions, deletions) = short_stat(at, commit, head.tree)?
+        let used = rev == current.side.rev
+        // Work that is in the base already leaves nothing to review.
+        if files == 0 && !used { continue }
+        out.push(raven.contract.BaseOption { rev: rev.clone(), why: why.clone(), commit, on_default, files, additions, deletions, current: used })
+    }
+    out
+}
+
+priv fn is_ancestor(place: Place, a: str, b: str) -> bool needs { std.sys.Process } fails { Fault } {
+    asked(place, "compare commits", ["merge-base", "--is-ancestor", a.clone(), b.clone()])? is .Some(_)
+}
+
+/// Files, additions and deletions, as `Change` counts them.
+priv fn short_stat(place: Place, from: str, to: str) -> (u64, u64, u64) needs { std.sys.Process } fails { Fault } {
+    let said = text(diff_tree(place, ["--numstat", "-z"], from, to, MAX_LISTING_BYTES)?)
+    let files: u64 = 0
+    let additions: u64 = 0
+    let deletions: u64 = 0
+    for f in numstat(said) {
+        files += 1
+        additions += f.additions
+        deletions += f.deletions
+    }
+    (files, additions, deletions)
+}
+
+/// Reads `--numstat -z`: `added TAB deleted TAB path`, or for a rename an empty path and then two.
+priv fn numstat(said: str) -> Vec<raven.contract.CommitFile> {
+    let parts = said.split("\0")
+    let out: Vec<raven.contract.CommitFile> = []
+    let i: u64 = 0
+    while i < parts.len() {
+        let words = parts[i].split("\t")
+        i += 1
+        if words.len() < 3 { continue }
+        let path = words[2].clone()
+        for k in 3..words.len() { path = "$path\t${words[k]}" }
+        let old: Option<str> = .None
+        if path.is_empty() && i + 1 < parts.len() {
+            old = .Some(parts[i].clone())
+            path = parts[i + 1].clone()
+            i += 2
+        }
+        out.push(raven.contract.CommitFile { path, old_path: old, additions: std.num.parse_u64(words[0]) ?? 0, deletions: std.num.parse_u64(words[1]) ?? 0, binary: words[0] == "-" })
+    }
+    out
+}

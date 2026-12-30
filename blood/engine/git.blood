@@ -20,57 +20,80 @@ priv struct Place {
     dir: str
     env: Vec<str>
     /// The repository's own index and objects.
-    index: str
-    objects: str
+    index: str = ""
+    objects: str = ""
+    /// The folder every worktree of the repository shares.
+    common: str = ""
+    /// `.git/info/attributes`.
+    attributes: str = ""
+    /// `sha1` or `sha256`.
+    format: str = "sha1"
 }
 
 /// Reads the checkout with the `git` on PATH. Nothing is written to the repository, and nothing the
 /// repository or its attributes name is run: see `docs/contract.md`.
 pub layer Source.Git: Source needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     fn read(target: Target) -> Raw fails { Fault } {
-        let place = checkout(target)?
-        let base = base_side(place, target.base)?
-        if target.head is .Some(rev) {
-            let head = commit_side(place, rev)?
-            return compare(place, base, move head)?
-        }
-        // The working tree becomes a tree in a folder of its own, objects and index both.
+        let place = checkout(target.dir)?
+        let start = tip(place, target.head)?
+        let base = base_of(place, target, start)?
         let tmp = temporary()?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let tree = stage(mut place, tmp.path())?
-        compare(place, base, raven.contract.Side { rev: "worktree", commit: .None, tree })?
+        let head = head_side(mut place, target.head, tmp.path())?
+        let raw = compare(place, base.side, move head, target, tmp.path())?
+        raw.repository = place.common.clone()
+        raw.name = name_of(place, target.head, start)?
+        if raw.name.starts_with("branch:") { raw.branch = .Some(raw.name[7..].clone()) }
+        raw.base_why = base.why.clone()
+        raw.base_note = base.note.clone()
+        raw
     }
 
     fn trees(target: Target) -> (str, str) fails { Fault } {
-        let place = checkout(target)?
-        let base = base_side(place, target.base)?.tree
-        if target.head is .Some(rev) { return (base, commit_side(place, rev)?.tree) }
+        let place = checkout(target.dir)?
+        let base = base_of(place, target, tip(place, target.head)?)?.side.tree
         let tmp = temporary()?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        (base, stage(mut place, tmp.path())?)
+        (base, head_side(mut place, target.head, tmp.path())?.tree)
+    }
+
+    fn name(target: Target) -> (str, str) fails { Fault } {
+        let place = checkout(target.dir)?
+        (place.common.clone(), name_of(place, target.head, tip(place, target.head)?)?)
     }
 }
 
-priv fn checkout(target: Target) -> Place needs { std.sys.Process, std.sys.Env } fails { Fault } {
-    let place = Place { dir: target.dir.clone(), env: clean_env(), index: "", objects: "" }
-    let found = try { git(place, "find the checkout", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects"], READ_NS, 65_536)? } catch {
-        Fault.Git { .. } => fail Fault.NotACheckout { dir: target.dir.clone() },
+priv fn checkout(dir: str) -> Place needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let place = Place { dir: dir.clone(), env: clean_env() }
+    let found = try { git(place, "find the checkout", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects", "--git-common-dir", "--git-path", "info/attributes", "--show-object-format"], READ_NS, 65_536)? } catch {
+        Fault.Git { .. } => fail Fault.NotACheckout { dir: dir.clone() },
         _ => ?,
     }
     let paths = text(found).lines()
-    if paths.len() != 3 { fail .Unreadable { what: "answer about the checkout" } }
+    if paths.len() != 6 { fail .Unreadable { what: "answer about the checkout" } }
     place.dir = paths[0].clone()
     place.index = paths[1].clone()
     place.objects = paths[2].clone()
+    place.common = paths[3].clone()
+    place.attributes = paths[4].clone()
+    place.format = paths[5].clone()
     place
+}
+
+/// The head's tree. The working files, or the index, become one in the temporary folder.
+priv fn head_side(mut place: Place, head: Option<str>, tmp: str) -> raven.contract.Side needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+    let rev = head ?? raven.contract.WORKTREE
+    if rev == raven.contract.WORKTREE { return raven.contract.Side { rev: "worktree", commit: .None, tree: stage(mut place, tmp, true)? } }
+    if rev == raven.contract.STAGED { return raven.contract.Side { rev: "staged", commit: .None, tree: stage(mut place, tmp, false)? } }
+    commit_side(place, rev)?
 }
 
 priv fn temporary() -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { Fault } {
     std.r#test.TempDir.with_prefix("raven") catch { std.sys.IoError { path, .. } => fail Fault.Disk { path } }
 }
 
-/// The tree of the working files: tracked ones, and untracked ones that are not ignored.
-priv fn stage(mut place: Place, tmp: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+/// The tree of the index, or of the working files: tracked ones, and untracked ones that are not ignored.
+priv fn stage(mut place: Place, tmp: str, working: bool) -> str needs { std.sys.Process, std.sys.Fs } fails { Fault } {
     let copy = std.path.join(tmp, "index")
     let store = std.path.join(tmp, "objects")
     try {
@@ -85,6 +108,7 @@ priv fn stage(mut place: Place, tmp: str) -> str needs { std.sys.Process, std.sy
     place.env.push("GIT_INDEX_FILE=$copy")
     place.env.push("GIT_OBJECT_DIRECTORY=$store")
     place.env.push("GIT_ALTERNATE_OBJECT_DIRECTORIES=${quote(place.objects)}")
+    if !working { return line(git(place, "read what is staged", ["write-tree"], READ_NS, 4096)?) }
     disarm_filters(mut place)?
     // Not `git add`: it asks each submodule for its status, which runs what that submodule's own settings name.
     let tracked = git(place, "list the working files", ["ls-files", "-z", "--modified", "--deleted"], STAGE_NS, MAX_LISTING_BYTES)?
@@ -191,19 +215,6 @@ priv fn quote(path: str) -> str {
     "\"$escaped\""
 }
 
-priv fn base_side(place: Place, base: Option<str>) -> raven.contract.Side needs { std.sys.Process } fails { Fault } {
-    if base is .Some(rev) { return commit_side(place, rev)? }
-    try { commit_side(place, "HEAD")? } catch {
-        // No commit yet: everything is new.
-        Fault.NotACommit { .. } => raven.contract.Side {
-            rev: "HEAD",
-            commit: .None,
-            tree: line(git(place, "name the empty tree", ["hash-object", "-t", "tree", "--stdin"], READ_NS, 4096)?),
-        },
-        _ => ?,
-    }
-}
-
 priv fn commit_side(place: Place, rev: str) -> raven.contract.Side needs { std.sys.Process } fails { Fault } {
     let commit = try { line(git(place, "find a commit", ["rev-parse", "--verify", "--end-of-options", "$rev^{commit}"], READ_NS, 4096)?) } catch {
         Fault.Git { .. } => fail Fault.NotACommit { rev: rev.clone() },
@@ -213,20 +224,24 @@ priv fn commit_side(place: Place, rev: str) -> raven.contract.Side needs { std.s
     raven.contract.Side { rev: rev.clone(), commit: .Some(commit), tree }
 }
 
-priv fn compare(place: Place, base: raven.contract.Side, move head: raven.contract.Side) -> Raw needs { std.sys.Process } fails { Fault } {
+priv fn compare(place: Place, base: raven.contract.Side, move head: raven.contract.Side, target: Target, tmp: str) -> Raw needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
     let listing = diff_tree(place, ["--raw", "-z", "--no-abbrev"], base.tree, head.tree, MAX_LISTING_BYTES)?
     let entries = parse_listing(listing)?
     let patch = diff_tree(place, ["--patch", "--unified=3", "--inter-hunk-context=0"], base.tree, head.tree, MAX_PATCH_BYTES)?
+    let (rules, rules_at_head) = rules_for(place, entries, base.tree, head.tree, tmp)?
+    let hidden = hidden_early(entries, rules, target.overrides)
     let ids: Vec<str> = []
     let seen: Set<str> = Set.new()
-    for e in entries {
+    for i in 0..entries.len() {
+        let e: view Entry = entries[i]
+        if hidden[i] { continue }
         if e.base_mode == "160000" || e.head_mode == "160000" { continue }
         for side in [e.base_blob.clone(), e.head_blob.clone()] {
             if side is .Some(id) && seen.insert(id.clone()) { ids.push(id.clone()) }
         }
     }
     let sizes = blob_sizes(place, ids)?
-    let skipped = skips(entries, sizes)?
+    let skipped = skips(entries, sizes, hidden)?
     let wanted: Vec<str> = []
     let asked: Set<str> = Set.new()
     for i in 0..entries.len() {
@@ -236,17 +251,23 @@ priv fn compare(place: Place, base: raven.contract.Side, move head: raven.contra
         }
     }
     let bytes = blob_bytes(place, wanted)?
-    Raw { root: place.dir.clone(), base: base.clone(), head, listing, patch, blobs: Blobs { sizes, bytes } }
+    Raw { root: place.dir.clone(), base: base.clone(), head, listing, patch, blobs: Blobs { sizes, bytes }, rules, rules_at_head }
 }
 
 /// The plumbing command, which passes over the user's own diff settings. A file too large to read is
 /// binary to it, so its lines are not printed.
 priv fn diff_tree(place: Place, shape: Vec<str>, base: str, head: str, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
-    let args: Vec<str> = ["-c", "core.bigFileThreshold=$MAX_FILE_BYTES", "diff-tree", "-r", "-M", "-l1000", "-O/dev/null", "--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=none", "--diff-algorithm=myers", "--indent-heuristic"]
+    diff_paths(place, shape, base, head, [], limit)?
+}
+
+/// Of these paths alone, taken as they are written, or of all when there are none.
+priv fn diff_paths(place: Place, shape: Vec<str>, base: str, head: str, paths: Vec<str>, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    let args: Vec<str> = ["--literal-pathspecs", "-c", "core.bigFileThreshold=$MAX_FILE_BYTES", "diff-tree", "-r", "-M", "-l1000", "-O/dev/null", "--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--ignore-submodules=none", "--diff-algorithm=myers", "--indent-heuristic"]
     for s in shape { args.push(s.clone()) }
     args.push(base.clone())
     args.push(head.clone())
     args.push("--")
+    for p in paths { args.push(p.clone()) }
     git(place, "compare", args, READ_NS, limit)?
 }
 
@@ -262,6 +283,22 @@ priv fn blob_sizes(place: Place, ids: Vec<str>) -> Map<str, u64> needs { std.sys
         }
         at = end
     }
+    out
+}
+
+/// The id and size of what each name (`tree:path`) stands for. `.None` where there is no such file.
+priv fn find_blobs(place: Place, names: Vec<str>) -> Vec<Option<(str, u64)>> needs { std.sys.Process } fails { Fault } {
+    let out: Vec<Option<(str, u64)>> = []
+    let at: u64 = 0
+    while at < names.len() {
+        let end = std.num.min(at + 2000, names.len())
+        for l in text(ask(place, "--batch-check", names[at..end], MAX_LISTING_BYTES)?).lines() {
+            let words = l.split(" ")
+            out.push(if words.len() == 3 && words[1] == "blob" { .Some((words[0].clone(), std.num.parse_u64(words[2]) ?? 0)) } else { .None })
+        }
+        at = end
+    }
+    if out.len() != names.len() { fail .Unreadable { what: "objects" } }
     out
 }
 
@@ -300,8 +337,13 @@ priv fn ask(place: Place, how: str, ids: [str], limit: u64) -> Vec<u8> needs { s
 /// Runs Git with `input` on its standard input. It stays in this program's process group, so that
 /// whoever ends the group of a host ends its Git too.
 priv fn feed(place: Place, step: str, args: Vec<str>, input: [u8], ns: u64, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
+    run(command(place, args, ns), step, input, ns, limit)?
+}
+
+/// Runs a program and gives what it printed, at most `limit` bytes and `ns` long.
+priv fn run(cmd: std.sys.Command, step: str, input: [u8], ns: u64, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
-    let child = std.sys.spawn_io(command(place, args, ns), options) catch { e => fail not_run(e, step) }
+    let child = std.sys.spawn_io(cmd, options) catch { e => fail not_run(e, step) }
     let out = std.bytes.Bytes.new()
     let said = std.bytes.Bytes.new()
     if (try exchange(mut child, step, input, mut out, mut said, ns, limit)) is .Err(fault) {
@@ -360,12 +402,27 @@ priv fn git(place: Place, step: str, args: Vec<str>, ns: u64, limit: u64) -> Vec
     feed(place, step, args, nothing, ns, limit)?
 }
 
+/// What Git printed, or `.None` when it said no: for questions where that is an answer.
+priv fn asked(place: Place, step: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    try { .Some(line(git(place, step, args, READ_NS, 1_048_576)?)) } catch {
+        Fault.Git { .. } => Option<str>.None,
+        _ => ?,
+    }
+}
+
+/// `args`, and then `more`.
+priv fn joined(args: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let out = args.clone()
+    for m in more { out.push(m.clone()) }
+    out
+}
+
 /// No shell: every argument reaches Git as it is.
 priv fn command(place: Place, args: Vec<str>, ns: u64) -> std.sys.Command {
     let cmd = std.sys.command("git")
     cmd.cwd = place.dir.clone()
     cmd.env = .Some(place.env.clone())
-    cmd.args = ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false"]
+    cmd.args = ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.splitIndex=false", "-c", "core.safecrlf=false", "-c", "log.showSignature=false"]
     for a in args { cmd.args.push(a.clone()) }
     cmd.timeout_ns = ns
     cmd

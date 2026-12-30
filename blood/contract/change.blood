@@ -7,30 +7,50 @@ pub const VERSION: u64 = 1
 @derive(std.Json)
 pub struct Change {
     pub version: u64
-    /// Names the review: the checkout and what it was asked to compare. The same after an edit, a
-    /// commit or a moved base, so what the reviewer did is kept under it.
+    /// Names the review: the repository and the branch, or the commit where there is no branch. The same
+    /// after an edit, a commit, another base, and with or without what is not committed, so what the
+    /// reviewer did is kept under it.
     pub review_id: str
-    /// Names exactly these two trees. Commands carry it, so one about an older state is refused.
+    /// Names exactly these two trees, and which files the reviewer chose to show or skip. Commands carry
+    /// it, so one about an older state is refused.
     pub snapshot_id: str
     /// The checkout's absolute path.
     pub root: str
+    /// The branch that is reviewed. `.None` on a detached head.
+    @std.Json(omit_empty) pub branch: Option<str> = .None
+    /// Why it is against this base, to show: `the default branch`. Empty when it was asked for.
+    @std.Json(omit_empty) pub base_why: str = ""
+    /// A base that was asked for and could not be used, as a sentence.
+    @std.Json(omit_empty) pub base_note: Option<str> = .None
     pub base: Side
     pub head: Side
     pub totals: Totals
     pub files: Vec<File>
+    /// Files that would be shown or skipped otherwise if this change's own edits of `.gitattributes`
+    /// applied. They don't: a change can't hide its own files.
+    @std.Json(omit_empty) pub rules_would: Vec<RuleEffect> = []
 }
+
+@derive(std.Json)
+pub struct RuleEffect { pub path: str, pub shown: bool }
+
+/// What `head` may be besides a revision. No revision starts with a colon and names a commit.
+pub const WORKTREE: str = ":worktree"
+/// What is staged in the index, and not what else is in the working files.
+pub const STAGED: str = ":staged"
 
 /// One end of the comparison.
 @derive(std.Json)
 pub struct Side {
-    /// As it was asked for: `HEAD`, `origin/main`, or `worktree`.
+    /// As it was asked for: `HEAD`, `origin/main`, `worktree` or `staged`.
     pub rev: str
-    /// `.None` for the working tree, and for the base of a repository with no commit yet.
+    /// For the base, where head left it: their merge base, not `rev` itself. `.None` for the working tree
+    /// and the index, and for the base of a repository with no commit yet.
     @std.Json(omit_empty) pub commit: Option<str>
     pub tree: str
 }
 
-/// Counted over all files. Lines of skipped files are not counted.
+/// Counted over all files. Lines of skipped files are counted apart, where Git counts them.
 @derive(std.Json, Copy)
 pub struct Totals {
     pub files: u64 = 0
@@ -38,6 +58,8 @@ pub struct Totals {
     pub units: u64 = 0
     pub additions: u64 = 0
     pub deletions: u64 = 0
+    pub skipped_additions: u64 = 0
+    pub skipped_deletions: u64 = 0
 }
 
 @derive(std.Json)
@@ -52,8 +74,16 @@ pub struct File {
     /// Git's object ids. `.None` where the file is not there.
     @std.Json(omit_empty) pub base_blob: Option<str>
     @std.Json(omit_empty) pub head_blob: Option<str>
+    /// As Git counts them, also for a skipped file. 0 for a binary one.
     pub additions: u64
     pub deletions: u64
+    /// Such as `go` or `typescript`. `.None` for one it doesn't know.
+    @std.Json(omit_empty) pub language: Option<str> = .None
+    pub class: FileClass = .Source
+    /// Written by a program, as a rule, its first lines or its name says. It may be shown all the same.
+    pub generated: bool = false
+    /// What decided whether it is shown.
+    pub decided: Decided = .Default
     /// Why there is no text to read. A skipped file still has its unit, so it can be marked viewed.
     @std.Json(omit_empty) pub skipped: Option<Skip>
     pub units: Vec<Unit>
@@ -66,6 +96,8 @@ pub enum Status { Added, Modified, Deleted, Renamed, TypeChanged }
 @derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "snake_case")
 pub enum Skip {
+    /// `File.decided` says it is not to be reviewed. The reviewer may show it.
+    Rule
     Binary
     /// One side is larger than the engine reads.
     TooLarge
@@ -75,6 +107,53 @@ pub enum Skip {
     /// Its path is not UTF-8. `path` shows the other bytes as `\xNN`.
     PathEncoding
 }
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum FileClass { Source, Test, Docs, Config, Sql, Manifest, Lockfile, Snapshot, Binary }
+
+@derive(std.Json, std.Eq)
+@std.Json(tag: "by", rename_all: "snake_case")
+pub enum Decided {
+    /// Nothing speaks against showing it.
+    Default
+    Rule { rule: Rule }
+    /// Its first lines say it is generated.
+    Marker { text: str }
+    /// A lockfile, by its name.
+    Lockfile
+    /// The reviewer, for this review only.
+    Reviewer { show: bool }
+}
+
+/// A line of a Git attributes file that sets `review` or `linguist-generated`.
+@derive(std.Json, std.Eq)
+pub struct Rule {
+    pub scope: RuleScope
+    /// The file to show: from the root, or from the home folder with `~/`.
+    pub file: str
+    pub line: u64
+    pub pattern: str
+    pub attribute: str
+    /// `set`, `unset`, `unspecified`, or what follows the `=`: `show` and `skip` for `review`.
+    pub value: str
+}
+
+/// Whose rule it is. `Mine` beats `Shared` beats `Global`.
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum RuleScope {
+    /// `.git/info/attributes`: this repository's, on this machine.
+    Mine
+    /// `.gitattributes`, as it is at base.
+    Shared
+    /// This person's, in every repository.
+    Global
+}
+
+/// The reviewer's choice about one file, for one review.
+@derive(std.Json, std.Eq)
+pub struct Override { pub path: str, pub show: bool }
 
 /// What a reviewer marks as viewed and comments on: a changed declaration, or the rest of a file.
 @derive(std.Json)
@@ -93,7 +172,7 @@ pub struct Unit {
     pub deletions: u64
 }
 
-/// `Rest` is what no declaration holds. Until declarations are read, that is the whole file.
+/// `Rest` is what no declaration holds: the whole file where declarations are not read.
 @derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "snake_case")
 pub enum UnitKind { Rest, Declaration }
@@ -109,6 +188,9 @@ pub struct FileContent {
     /// The whole text of each side. `.None` where the file is not there.
     @std.Json(omit_empty) pub base: Option<str>
     @std.Json(omit_empty) pub head: Option<str>
+    /// The colours of each side. Only `read_file` gives them, where the language has any.
+    @std.Json(omit_empty) pub base_tokens: Option<Tokens> = .None
+    @std.Json(omit_empty) pub head_tokens: Option<Tokens> = .None
     /// Some bytes were not UTF-8, and show as U+FFFD.
     pub lossy: bool
     /// Empty when only the path or mode changed.

@@ -1,0 +1,79 @@
+namespace raven.engine
+
+/// The pieces on one line: `<p>`, `</>`, and what else as itself.
+priv fn told_pieces(source: str) -> str {
+    let out = ""
+    let open: i64 = 0
+    for p in markdown(source).pieces {
+        match p {
+            .Start { tag } => { open += 1; out.push("<${std.json.encode(tag).replace("\"", "")}>") },
+            .Numbered { from } => { open += 1; out.push("<numbers $from>") },
+            .Link { url } => { open += 1; out.push("<a $url>") },
+            .End => { open -= 1; out.push("</>") },
+            .Text { text } => out.push(text),
+            .Code { text } => out.push("`$text`"),
+            .Block { language, text, .. } => out.push("[$language:$text]"),
+            .Diagram { source: drawn } => out.push("[diagram:$drawn]"),
+            .Task { done } => out.push(if done { "[x]" } else { "[ ]" }),
+            .Rule => out.push("---"),
+            .Break => out.push("|"),
+        }
+        if open < 0 { return "an end too many" }
+    }
+    if open != 0 { "not closed" } else { out }
+}
+
+test "Markdown becomes pieces, each element closed" {
+    assert told_pieces("# A *b*\n\nx **y** ~~z~~ `c`  \nnew\nline") == "<h1>A <em>b</></><p>x <strong>y</> <del>z</> `c`|new line</>"
+    assert told_pieces("- a\n- b\n  1. c\n  2. d\n\n> q\n> > r") == "<bullets><item>a</><item>b<numbers><item>c</><item>d</></></></><quote><p>q</><quote><p>r</></></>"
+    assert told_pieces("3. a\n\n4. b") == "<numbers 3><item><p>a</></><item><p>b</></></>"
+    assert told_pieces("- [x] a\n- [ ] b") == "<bullets><item>[x]a</><item>[ ]b</></>"
+    assert told_pieces("|a|b|\n|-|-|\n|`x\\|y`|\n|1|2|3|") == "<table><row><head_cell>a</><head_cell>b</></><row><cell>`x|y`</><cell></></><row><cell>1</><cell>2</></></>"
+    assert told_pieces("```go title\nfunc\n```\n\n---\n\n```mermaid\ngraph TD\n```") == "[go:func\n]---[diagram:graph TD\n]"
+}
+
+test "nothing in Markdown is markup, and links go only where they may" {
+    assert told_pieces("<script>alert(1)</script>") == "<p><script>alert(1)</script></>"
+    assert told_pieces("a <b onclick=x>c</b>") == "<p>a <b onclick=x>c</b></>"
+    assert told_pieces("[a](https://x.y) <https://z> me@x.y www.x.y") == "<p><a https://x.y>a</> <a https://z>https://z</> <a mailto:me@x.y>me@x.y</> <a http://www.x.y>www.x.y</></>"
+    assert told_pieces("[a](docs/b.md) [c](#d) [e](x:1) [f](./g:h)") == "<p><a docs/b.md>a</> <a #d>c</> e <a ./g:h>f</></>"
+    for bad in ["javascript:alert(1)", "JaVaScRiPt:x", "&#106;avascript:x", "data:text/html,x", "vbscript:x", "file:///etc/passwd", "//evil.example", "/\\\\evil.example", "blob:x", "java\tscript:x"] {
+        assert !told_pieces("[a](<$bad>)").contains("<a ")
+    }
+    assert told_pieces("![alt](https://x/i.png)") == "<p><a https://x/i.png>🖼 alt</></>"
+    assert told_pieces("[![badge](https://b)](https://c)") == "<p><a https://c>🖼 badge</></>"
+    // Deep, long and odd text ends too.
+    assert markdown(std.text.repeat("> ", 20_000)).pieces.len() < 40_100
+    assert told_pieces(std.text.repeat("[", 50_000)) != "not closed"
+    assert told_pieces("|${std.text.repeat("a|", 1000)}\n|${std.text.repeat("-|", 1000)}\n${std.text.repeat("|x\n", 2000)}").starts_with("[:|a|")
+    assert markdown(std.text.repeat("a\n\n", 200_000)).pieces.len() == 1
+}
+
+test "each kind of diagram is drawn in the page's own colours; others say why, and where" {
+    for (source, kind) in [("graph LR\n A[Start] --> B{ok?}\n B -->|yes| C", "flowchart"), ("sequenceDiagram\n A->>B: hi", "sequence"), ("stateDiagram-v2\n [*] --> S", "state"), ("pie title P\n \"a\" : 3\n \"b\" : 1", "pie"), ("classDiagram\n A <|-- B", "class")] {
+        let d = diagram(source)?
+        assert d.kind == kind && d.width > 20.0 && d.height > 20.0 && d.shapes.len() > 2
+        let text = std.json.encode(d)
+        assert text.contains("\"ink\":\"text\"") && !text.contains("NaN") && !text.contains("inf")
+    }
+    let d = std.json.encode(diagram("graph LR\n A[\"<img src=x>\"]\n style A fill:#ff0000\n click A \"javascript:x\"")?)
+    assert d.contains("#ff0000ff") && !d.contains("javascript")
+    let odd = try diagram("gantt\n title x")
+    assert odd is .Err(f) && f.message().contains("Line 1") && f.message().contains("gantt")
+    assert (try diagram("graph LR\n A -->")) is .Err(_)
+    assert (try diagram("")) is .Err(_)
+    assert (try diagram(std.text.repeat("x", 60_000))) is .Err(_)
+    assert check_markdown("a\n\n```mermaid\ngraph LR\n A-->B\n```") is .None
+    assert (check_markdown("```mermaid\ngraph LR\n A-->B\n```\n\n```mermaid\nnope\n```") ?? "").starts_with("Diagram 2 can't be drawn. Line 1")
+}
+
+test "entities are drawn as boxes with their fields, and how many belong together" {
+    let d = diagram("erDiagram\n    CUSTOMER ||--o{ LINE-ITEM : \"places many\"\n    CUSTOMER {\n        string name PK \"the name\"\n        varchar(20) code\n    }\n    p[Person] }|..|| CUSTOMER : is\n    p {\n        int age\n    }\n    ALONE\n")?
+    assert d.kind == "er"
+    let words = ""
+    for s in d.shapes { if s is .Text { text, .. } { words.push("$text; ") } }
+    for w in ["CUSTOMER; ", "LINE-ITEM; ", "Person; ", "ALONE; ", "string name PK; ", "int age; ", "places many; ", "0..*; ", "1..*; ", "varchar(20) code; "] { assert words.contains(w) }
+    assert std.text.count(words, "Person; ") == 1 && !words.contains("e0")
+    let odd = try diagram("erDiagram\n A ||--o{ B : x\n A ||-o{ B : y")
+    assert odd is .Err(f) && f.message().contains("Line 3")
+}

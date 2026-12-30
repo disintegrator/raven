@@ -1,0 +1,401 @@
+// Markdown that an agent, a reviewer or GitHub wrote, and the diagrams in it, as pieces and shapes that the
+// page makes its own elements from. No text of theirs is ever markup, and nothing is fetched.
+namespace raven.engine
+
+/// A longer text is shown as it is written.
+priv const MAX_MARKDOWN_BYTES: u64 = 262_144
+/// So is one that comes to more pieces, as a table with many empty cells can.
+priv const MAX_PIECES: u64 = 40_000
+priv const MAX_DIAGRAM_BYTES: u64 = 50_000
+
+/// Pieces so far, and where in the text they are.
+priv struct Pieces {
+    list: Vec<raven.contract.Piece> = []
+    /// For each link or image that is open, whether it opened an element.
+    links: Vec<bool> = []
+    /// Open elements for links: one may not stand in another.
+    linked: u64 = 0
+    open: u64 = 0
+}
+
+/// GitHub's Markdown, read into pieces. Every `Start`, `Numbered` and `Link` has its `End`.
+pub fn markdown(text: str) -> raven.contract.Markdown {
+    if text.len() <= MAX_MARKDOWN_BYTES {
+        let p = Pieces {}
+        md.parse_events(text, .Gfm, { batch, inlines => take_blocks(mut p, batch, mut inlines) })
+        while p.open > 0 { close(mut p) }
+        if p.list.len() <= MAX_PIECES { return raven.contract.Markdown { pieces: std.mem.take(mut p.list) } }
+    }
+    raven.contract.Markdown { pieces: [.Block { language: "", text: text.clone(), tokens: .None }] }
+}
+
+priv fn take_blocks(mut p: Pieces, batch: md.Batch, mut inlines: md.Inlines) {
+    for i in 0..batch.events.len() {
+        if p.list.len() > MAX_PIECES { return }
+        match batch.events[i] {
+            .Quote { count } => { for _ in 0..count { start(mut p, .Quote) } },
+            .EndQuote { count } => { for _ in 0..count { close(mut p) } },
+            .Item { kind, position, task } => {
+                if position is .First { .. } {
+                    match kind {
+                        .Ordered { start: from } if from != 1 => { p.list.push(.Numbered { from }); p.open += 1 },
+                        .Ordered { .. } => start(mut p, .Numbers),
+                        .Bullet => start(mut p, .Bullets),
+                    }
+                }
+                start(mut p, .Item)
+                if !(task is .None) { p.list.push(.Task { done: task is .Checked }) }
+            },
+            .EndItem => close(mut p),
+            // The last item goes with its list.
+            .EndList { count, .. } => { for _ in 0..count { close(mut p); close(mut p) } },
+            .Heading { level, text } => {
+                start(mut p, match level { 1 => .H1, 2 => .H2, 3 => .H3, 4 => .H4, 5 => .H5, _ => .H6 })
+                inlines.parse(text.slice(batch.text)) { ev => take_inline(mut p, ev) }
+                close(mut p)
+            },
+            .Para { text, .. } => {
+                let tight = md.is_tight_para(batch.events, i)
+                if !tight { start(mut p, .P) }
+                inlines.parse(text.slice(batch.text)) { ev => take_inline(mut p, ev) }
+                if !tight { close(mut p) }
+            },
+            .Rule => p.list.push(.Rule),
+            .Code { info, text } => {
+                let words = std.text.from_utf8_lossy(info.slice(batch.text)).trim().split(" ")
+                let language = std.text.ascii_lower_str(words[0].clone())
+                let source = std.text.from_utf8_lossy(text.slice(batch.text))
+                p.list.push(if language == "mermaid" { .Diagram { source } } else { .Block { tokens: colours(language, source), language, text: source } })
+            },
+            .Raw { text } => {
+                start(mut p, .P)
+                say(mut p, std.text.from_utf8_lossy(text.slice(batch.text)).trim())
+                close(mut p)
+            },
+            .Table { text, layout } => take_table(mut p, text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, mut inlines),
+        }
+    }
+}
+
+priv fn take_table(mut p: Pieces, text: [u8], columns: [md.TableColumn], body: u64, mut inlines: md.Inlines) {
+    start(mut p, .Table)
+    start(mut p, .Row)
+    for c in columns {
+        start(mut p, .HeadCell)
+        inlines.parse_cell(c.cell.slice(text)) { ev => take_inline(mut p, ev) }
+        close(mut p)
+    }
+    close(mut p)
+    let cells: Vec<md.Span> = []
+    let at = body
+    while at < text.len() && p.list.len() <= MAX_PIECES {
+        let eol = std.bytes.find_byte(text, at, text.len(), '\n')
+        let row = text[at..eol]
+        at = eol + 1
+        if row.is_empty() { continue }
+        md.split_table_row(row, mut cells)
+        start(mut p, .Row)
+        for i in 0..columns.len() {
+            start(mut p, .Cell)
+            if i < cells.len() { inlines.parse_cell(cells[i].slice(row)) { ev => take_inline(mut p, ev) } }
+            close(mut p)
+        }
+        close(mut p)
+    }
+    close(mut p)
+}
+
+priv fn take_inline(mut p: Pieces, ev: md.Inline) {
+    if p.list.len() > MAX_PIECES { return }
+    match ev {
+        .Text { text } | .Html { text } => say(mut p, std.text.from_utf8_lossy(text)),
+        .Code { text } => p.list.push(.Code { text: std.text.from_utf8_lossy(text) }),
+        .Open { tag } => start(mut p, match tag { .Em => .Em, .Strong => .Strong, .Del => .Del }),
+        .Close { .. } => close(mut p),
+        .Break { kind } => { if kind is .Hard { p.list.push(.Break) } else { say(mut p, " ") } },
+        .Link { dest, safe, .. } => open_link(mut p, std.text.from_utf8_lossy(dest), safe),
+        .Image { dest, safe, .. } => {
+            open_link(mut p, std.text.from_utf8_lossy(dest), safe)
+            say(mut p, "🖼 ")
+        },
+        .EndLink | .EndImage => {
+            if (try p.links.pop()).ok() ?? false {
+                p.linked -= 1
+                close(mut p)
+            }
+        },
+        .Autolink { kind, text, safe } => {
+            let shown = std.text.from_utf8_lossy(text)
+            open_link(mut p, match kind { .Email => "mailto:$shown", .Www => "http://$shown", _ => shown.clone() }, safe)
+            say(mut p, shown)
+            if (try p.links.pop()).ok() ?? false {
+                p.linked -= 1
+                close(mut p)
+            }
+        },
+    }
+}
+
+/// Opens a link, unless it leads nowhere it may or stands in another. Its text is shown either way.
+priv fn open_link(mut p: Pieces, url: str, safe: bool) {
+    let yes = safe && p.linked == 0 && may_link(url)
+    p.links.push(yes)
+    if yes {
+        p.list.push(.Link { url: url.clone() })
+        p.linked += 1
+        p.open += 1
+    }
+}
+
+/// `http:`, `https:`, `mailto:`, a fragment, or a path in the checkout. Not `//host`, nor what a browser would
+/// read as that.
+priv fn may_link(url: str) -> bool {
+    if url.is_empty() || url.len() > 4096 { return false }
+    for i in 0..url.len() { if url.byte(i) <= 32 || url.byte(i) == 127 || url.byte(i) == '\\' { return false } }
+    let lower = std.text.ascii_lower_str(url[0..url.floor_char_boundary(std.num.min(url.len(), 16))].clone())
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") { return true }
+    if url.starts_with("//") { return false }
+    // A colon before any slash would make it a scheme.
+    let colon = url.find(":") ?? url.len()
+    let slash = url.find("/") ?? url.len()
+    url.starts_with("#") || colon == url.len() || slash < colon
+}
+
+priv fn start(mut p: Pieces, tag: raven.contract.Tag) {
+    p.list.push(.Start { tag })
+    p.open += 1
+}
+
+priv fn close(mut p: Pieces) {
+    if p.open == 0 { return }
+    p.open -= 1
+    p.list.push(.End)
+}
+
+priv fn say(mut p: Pieces, text: str) {
+    if text.is_empty() { return }
+    let n = p.list.len()
+    if n > 0 && p.list[n - 1] is .Text { text: had } {
+        p.list[n - 1] = .Text { text: "$had$text" }
+    } else {
+        p.list.push(.Text { text: text.clone() })
+    }
+}
+
+/// The source of every diagram in a text, in order.
+pub fn diagrams_in(text: str) -> Vec<str> {
+    [source.clone() for piece in markdown(text).pieces if piece is .Diagram { source }]
+}
+
+/// Why a diagram in the text can't be drawn, naming each that can't. `.None` when all can.
+pub fn check_markdown(text: str) -> Option<str> {
+    let out: Vec<str> = []
+    let sources = diagrams_in(text)
+    for i in 0..sources.len() {
+        if (try diagram(sources[i])) is .Err(f) { out.push("Diagram ${i + 1} can't be drawn. ${f.message()}") }
+    }
+    if out.is_empty() { .None } else { .Some(std.text.join(out, "\n")) }
+}
+
+// Diagrams ------------------------------------------------------------------------------------------
+
+/// Draws Mermaid source. Which kinds it knows is in `docs/engine.md`.
+pub fn diagram(source: str) -> raven.contract.Diagram fails { Fault } {
+    if source.len() > MAX_DIAGRAM_BYTES { fail .Refused { why: "A diagram may be $MAX_DIAGRAM_BYTES bytes long." } }
+    // The colours stand for what they are used for: `ink_of` gives the names back.
+    let style = mermaid.Style.dark()
+    let entities = as_classes(source)
+    let drawn = try { mermaid.layout(mermaid.parse(entities ?? source)?, style)? } catch { e => fail Fault.Refused { why: diagram_trouble(e) } }
+    let shapes: Vec<raven.contract.Shape> = []
+    for layer in 0..4 {
+        for f in drawn.fills {
+            match f {
+                .Rect { x, y, w, h, radius, corners, color, layer: at } if at.to_u64() == layer && w > 0.0 && h > 0.0 => {
+                    let most = std.f32.min(w, h) * 0.5
+                    let r: f32 = match corners { .Sharp => 0.0, .Rounded => std.f32.min(std.f32.max(radius, 0.0), most), _ => most }
+                    shapes.push(.Rect { x: tidy(x), y: tidy(y), w: tidy(w), h: tidy(h), radius: tidy(r), ink: ink_of(style, (color.r, color.g, color.b, color.a)) })
+                },
+                .Tris { from, len, color, layer: at } if at.to_u64() == layer => {
+                    let d = ""
+                    for k in from.to_u64()..std.num.min(from.to_u64() + len.to_u64(), drawn.tris.len()) {
+                        let t = drawn.tris[k]
+                        d.push("M${spot(t.a)}L${spot(t.b)}L${spot(t.c)}Z")
+                    }
+                    if !d.is_empty() { shapes.push(.Path { d, ink: ink_of(style, (color.r, color.g, color.b, color.a)), width: 0.0, dash: 0.0 }) }
+                },
+                _ => (),
+            }
+        }
+        for s in drawn.strokes {
+            if s.layer.to_u64() != layer || !(s.width > 0.0) { continue }
+            let d = match s.kind {
+                .Line => "M${spot(s.p0)}L${spot(s.p1)}",
+                .QuadBezier => "M${spot(s.p0)}Q${spot(s.ctrl)} ${spot(s.p1)}",
+                .Arc => arc(s),
+            }
+            shapes.push(.Path { d, ink: ink_of(style, (s.color.r, s.color.g, s.color.b, s.color.a)), width: tidy(s.width), dash: tidy(std.f32.max(s.dash_period, 0.0)) })
+        }
+    }
+    for l in drawn.labels {
+        if l.text.is_empty() { continue }
+        let (anchor, x): (str, f32) = match l.align { .Left => ("start", l.x), .Center => ("middle", l.x + l.w * 0.5), .Right => ("end", l.x + l.w) }
+        shapes.push(.Text {
+            x: tidy(x),
+            // Half a capital letter below the middle.
+            y: tidy(l.y + l.h * 0.5 + l.font.size_pt * 0.35),
+            anchor,
+            size: tidy(l.font.size_pt),
+            bold: l.font.weight >= 600,
+            italic: l.font.italic,
+            text: l.text.clone(),
+            ink: ink_of(style, (l.color.r, l.color.g, l.color.b, l.color.a)),
+        })
+    }
+    raven.contract.Diagram {
+        kind: if entities is .Some(_) { "er" } else { match drawn.kind { .Flowchart => "flowchart", .Sequence => "sequence", .State => "state", .Pie => "pie", .Class => "class" } },
+        width: tidy(drawn.width),
+        height: tidy(drawn.height),
+        title: drawn.title.clone(),
+        shapes,
+    }
+}
+
+/// An `erDiagram` as the class diagram that shows the same: entities with their fields, and how many of each
+/// belong together. Line by line, so that what is wrong is still on the line it says. `.None` for others.
+priv fn as_classes(source: str) -> Option<str> {
+    let out: Vec<str> = []
+    let names: Vec<str> = []
+    let started = false
+    let inside = false
+    for l in source.split("\n") {
+        let t = l.trim()
+        if !started {
+            if t == "erDiagram" { started = true; out.push("classDiagram"); continue }
+            // Settings and remarks may come first.
+            if !(t.is_empty() || t.starts_with("%%") || t == "---" || t.contains(":")) { return .None }
+            out.push(l.clone())
+        } else if inside {
+            if t == "}" { inside = false }
+            // A field is a type, a name, and maybe keys and a remark in quotes.
+            let quote = t.find("\"") ?? t.len()
+            out.push(t[0..quote].clone().trim())
+        } else if relation(t, mut names) is .Some(line) {
+            out.push(line)
+        } else if t.ends_with("{") && !t.contains("--") {
+            inside = true
+            out.push("class ${entity(t[0..t.len() - 1].clone().trim(), mut names)} {")
+        } else if t.ends_with("}") && t.contains("{") {
+            // One with no fields, or all on one line, which no field may be.
+            out.push("class ${entity((t.split("{"))[0].trim(), mut names)}")
+        } else if t.is_empty() || t.starts_with("%%") || t.starts_with("direction ") || t.starts_with("title") || t.starts_with("acc") || t.contains(" ") {
+            out.push(l.clone())
+        } else {
+            out.push("class ${entity(t, mut names)}")
+        }
+    }
+    if !started { return .None }
+    for i in 0..names.len() { out.push("class e$i[\"${names[i]}\"]") }
+    .Some(std.text.join(out, "\n"))
+}
+
+/// `A ||--o{ B : has` as `e0 "1" -- "0..*" e1 : has`.
+priv fn relation(t: str, mut names: Vec<str>) -> Option<str> {
+    for line in ["--", ".."] {
+        let at = t.find(line) ?? continue
+        if at < 3 || at + 5 > t.len() || !t.is_char_boundary(at - 2) || !t.is_char_boundary(at + 4) { continue }
+        let left = match t[at - 2..at] { "||" => "1", "|o" => "0..1", "}o" => "0..*", "}|" => "1..*", _ => continue }
+        let right = match t[at + 2..at + 4] { "||" => "1", "o|" => "0..1", "o{" => "0..*", "|{" => "1..*", _ => continue }
+        let from = t[0..at - 2].clone().trim()
+        let rest = t[at + 4..].clone()
+        let colon = rest.find(":") ?? rest.len()
+        let to = rest[0..colon].clone().trim()
+        if from.is_empty() || to.is_empty() { return .None }
+        let label = if colon < rest.len() { rest[colon + 1..].clone().trim().replace("\"", "") } else { "" }
+        let a = entity(from, mut names)
+        let b = entity(to, mut names)
+        return .Some("$a \"$left\" $line \"$right\" $b${if label.is_empty() { "" } else { " : $label" }}")
+    }
+    .None
+}
+
+/// A name that a class diagram takes, for one that it may not: `LINE-ITEM`, `"Line item"`, `p[Person]`.
+priv fn entity(name: str, mut names: Vec<str>) -> str {
+    let shown = name.replace("\"", "")
+    let id = shown.clone()
+    if (try shown.find("[")) is .Ok(open) && shown.ends_with("]") {
+        id = shown[0..open].clone().trim()
+        shown = shown[open + 1..shown.len() - 1].clone()
+    }
+    for i in 0..names.len() {
+        if names[i] == shown || names[i] == id {
+            if shown != id { names[i] = shown }
+            return "e$i"
+        }
+    }
+    names.push(shown)
+    "e${names.len() - 1}"
+}
+
+priv fn diagram_trouble(e: mermaid.Error) -> str {
+    match e {
+        .Empty => "The diagram is empty.",
+        .UnsupportedDiagram { header, line, .. } => "Line $line: \"${header[0..header.floor_char_boundary(std.num.min(header.len(), 60))]}\" is no kind of diagram that is drawn here. These are: flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram and pie.",
+        .Syntax { line, message, .. } => "Line $line: $message.",
+        .LimitExceeded { line, limit, .. } => "Line $line: the diagram is too large: one of its parts is over $limit.",
+    }
+}
+
+/// To hundredths, and never what is no number.
+priv fn tidy(v: f32) -> f32 {
+    if !std.f32.is_finite(v) { return 0.0 }
+    std.f32.round(v * 100.0) / 100.0
+}
+
+priv fn spot(p: mermaid.Pt) -> str { "${tidy(p.x)} ${tidy(p.y)}" }
+
+/// The point of the circle at an angle.
+priv fn rim(s: mermaid.Stroke, angle: f32) -> mermaid.Pt {
+    mermaid.Pt { x: s.p0.x + s.p1.x * std.f32.cos(angle), y: s.p0.y + s.p1.x * std.f32.sin(angle) }
+}
+
+/// Round `p0`, with the radius in `p1.x`, between the angles in `ctrl`.
+priv fn arc(s: mermaid.Stroke) -> str {
+    let r = s.p1.x
+    let sweep = s.ctrl.y - s.ctrl.x
+    let way = if sweep >= 0.0 { "1" } else { "0" }
+    let size = "${tidy(r)} ${tidy(r)}"
+    if std.f32.abs(sweep) >= std.f32.TAU - 0.001 {
+        // A whole circle has no two ends to draw between.
+        return "M${spot(rim(s, 0.0))}A$size 0 1 1 ${spot(rim(s, std.f32.PI))}A$size 0 1 1 ${spot(rim(s, 0.0))}"
+    }
+    let large = if std.f32.abs(sweep) > std.f32.PI { "1" } else { "0" }
+    "M${spot(rim(s, s.ctrl.x))}A$size 0 $large $way ${spot(rim(s, s.ctrl.y))}"
+}
+
+/// What a colour of the style is for, or the colour itself where the diagram names one.
+priv fn ink_of(s: mermaid.Style, c: (f32, f32, f32, f32)) -> str {
+    let names = [
+        ((s.text.r, s.text.g, s.text.b, s.text.a), "text"),
+        ((s.muted.r, s.muted.g, s.muted.b, s.muted.a), "muted"),
+        ((s.surface.r, s.surface.g, s.surface.b, s.surface.a), "surface"),
+        ((s.surface_border.r, s.surface_border.g, s.surface_border.b, s.surface_border.a), "surface-border"),
+        ((s.node_fill.r, s.node_fill.g, s.node_fill.b, s.node_fill.a), "node"),
+        ((s.node_border.r, s.node_border.g, s.node_border.b, s.node_border.a), "node-border"),
+        ((s.line.r, s.line.g, s.line.b, s.line.a), "line"),
+        ((s.cluster_fill.r, s.cluster_fill.g, s.cluster_fill.b, s.cluster_fill.a), "cluster"),
+        ((s.cluster_border.r, s.cluster_border.g, s.cluster_border.b, s.cluster_border.a), "cluster-border"),
+        ((s.label_bg.r, s.label_bg.g, s.label_bg.b, s.label_bg.a), "label"),
+    ]
+    for (known, name) in names {
+        if known.0 == c.0 && known.1 == c.1 && known.2 == c.2 && known.3 == c.3 { return name.clone() }
+    }
+    let solid = std.f32.round(std.f32.clamp(c.3, 0.0, 1.0) * 255.0).to_u8()
+    "#${std.enc.hex_str([screen(c.0), screen(c.1), screen(c.2), solid])}"
+}
+
+/// A linear channel as screens take it.
+priv fn screen(v: f32) -> u8 {
+    let x = std.f32.clamp(v, 0.0, 1.0)
+    let y: f32 = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+    std.f32.round(y * 255.0).to_u8()
+}

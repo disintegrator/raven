@@ -1,0 +1,369 @@
+// Which files are shown. Git attributes decide first (`review=show`, `review=skip`, `linguist-generated`),
+// then a header that says a program wrote the file, then a lockfile's name. Git itself matches the patterns,
+// in an empty repository in the temporary folder, so that nothing but the rules read here has a say.
+namespace raven.engine
+
+/// Rules past this many are not read. The files they are about are shown, or fall to another rule.
+priv const MAX_RULES: u64 = 2000
+priv const MAX_RULES_BYTES: u64 = 1_048_576
+
+priv struct RuleLine {
+    rule: raven.contract.Rule
+    /// The pattern as it would be written at the root.
+    pattern: str
+}
+
+/// What the rules say of each file, by those at base, and by those at head when the change edits any.
+priv fn rules_for(place: Place, entries: Vec<Entry>, base: str, head: str, tmp: str) -> (Vec<FileRules>, Vec<FileRules>) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let paths: Vec<str> = []
+    let edited = false
+    for e in entries {
+        paths.push(e.path.clone())
+        if base_name(e.path) == ".gitattributes" || base_name(e.old_path.clone() ?? "") == ".gitattributes" { edited = true }
+    }
+    // Strongest first: a later line of one file beats an earlier one, so each file is turned round.
+    let mine = file_rules(.Mine, place.attributes, ".git/info/attributes")
+    let global = global_rules(place)?
+    let now = match_rules(place, [mine.clone(), shared_rules(place, paths, base)?, global.clone()], paths, tmp, "at-base")?
+    let then: Vec<FileRules> = if edited { match_rules(place, [mine, shared_rules(place, paths, head)?, global], paths, tmp, "at-head")? } else { [] }
+    (now, then)
+}
+
+/// The rules of `.gitattributes` files over `paths`, as they are in `tree`.
+priv fn shared_rules(place: Place, paths: Vec<str>, tree: str) -> Vec<RuleLine> needs { std.sys.Process } fails { Fault } {
+    let folders: Vec<str> = [""]
+    let seen: Set<str> = Set.new()
+    for p in paths {
+        let i: u64 = 0
+        while (try p.find_from("/", i)) is .Ok(slash) {
+            let folder = p[0..slash + 1]
+            if !folder.contains("\n") && seen.insert(folder.clone()) { folders.push(folder.clone()) }
+            i = slash + 1
+        }
+    }
+    // The deepest first: it is the strongest.
+    folders.sort_by { a, b => std.text.count(b, "/").cmp(std.text.count(a, "/")) }
+    let found = find_blobs(place, ["$tree:${f}.gitattributes" for f in folders])?
+    let ids: Vec<str> = []
+    for f in found { if f is .Some((id, size)) && size <= MAX_RULES_BYTES && !ids.contains(id) { ids.push(id.clone()) } }
+    let bytes = blob_bytes(place, ids)?
+    let out: Vec<RuleLine> = []
+    for i in 0..folders.len() {
+        if found[i] is .Some((id, _)) && bytes.lookup(id) is .Some(b) {
+            for r in parse_rules(.Shared, "${folders[i]}.gitattributes", folders[i], std.text.from_utf8_lossy(b)) { out.push(r.clone()) }
+        }
+    }
+    out
+}
+
+priv fn global_rules(place: Place) -> Vec<RuleLine> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let .Some(path) = global_file(place)? else { return [] }
+    file_rules(.Global, path, shown_file(path))
+}
+
+/// Where this person's own rules for every repository are.
+priv fn global_file(place: Place) -> Option<str> needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    // Only from their own settings: a checkout's could name any file.
+    let named = asked(place, "read its settings", ["config", "--global", "--path", "--get", "core.attributesFile"])?
+    if named is .Some(path) && path.starts_with("/") { return .Some(path) }
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) && x.starts_with("/") { return .Some("$x/git/attributes") }
+    if std.sys.Env.var("HOME") is .Some(h) && h.starts_with("/") { return .Some("$h/.config/git/attributes") }
+    .None
+}
+
+/// A path to show and to share: under the home folder, or no more than its name.
+priv fn shown_file(path: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(h) && path.starts_with("$h/") { return "~/${path[h.len() + 1..]}" }
+    base_name(path)
+}
+
+priv fn file_rules(scope: raven.contract.RuleScope, path: str, shown: str) -> Vec<RuleLine> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_RULES_BYTES) ?? return []
+    parse_rules(scope, shown, "", std.text.from_utf8_lossy(bytes.view_of()))
+}
+
+/// The lines that set one of the two attributes, the strongest first.
+priv fn parse_rules(scope: raven.contract.RuleScope, file: str, folder: str, text: str) -> Vec<RuleLine> {
+    let out: Vec<RuleLine> = []
+    let lines = text.split("\n")
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let .Some((pattern, attributes)) = parse_rule(lines[i]) else { continue }
+        for (attribute, value) in attributes {
+            out.push(RuleLine {
+                rule: raven.contract.Rule { scope, file: file.clone(), line: i + 1, pattern: pattern.clone(), attribute: attribute.clone(), value: value.clone() },
+                pattern: at_root(folder, pattern),
+            })
+        }
+    }
+    out
+}
+
+/// The pattern of a line and what it sets of the two attributes. `.None` for any other line.
+priv fn parse_rule(source: str) -> Option<(str, Vec<(str, str)>)> {
+    let l = source.trim()
+    if l.is_empty() || l.starts_with("#") || l.starts_with("[attr]") { return .None }
+    let pattern = ""
+    let at: u64 = 0
+    if l.byte(0) == '"' {
+        let bytes: Vec<u8> = []
+        at = 1
+        while at < l.len() && l.byte(at) != '"' {
+            if l.byte(at) == '\\' && at + 1 < l.len() {
+                at += 1
+                let c = l.byte(at)
+                bytes.push(if c == 'n' { '\n' } else if c == 't' { '\t' } else { c })
+            } else {
+                bytes.push(l.byte(at))
+            }
+            at += 1
+        }
+        if at >= l.len() { return .None }
+        at += 1
+        pattern = std.text.from_utf8_lossy(bytes)
+    } else {
+        while at < l.len() && l.byte(at) != ' ' && l.byte(at) != '\t' { at += 1 }
+        pattern = l[0..at].clone()
+    }
+    let found: Vec<(str, str)> = []
+    for word in l[at..].clone().replace("\t", " ").split(" ") {
+        let (name, value): (str, str) = if word.starts_with("-") {
+            (word[1..].clone(), "unset")
+        } else if word.starts_with("!") {
+            (word[1..].clone(), "unspecified")
+        } else if (try word.find("=")) is .Ok(eq) {
+            (word[0..eq].clone(), word[eq + 1..].clone())
+        } else {
+            (word.clone(), "set")
+        }
+        if name == "review" || name == "linguist-generated" { found.push((name, value)) }
+    }
+    // Git takes no pattern that says which files are not meant.
+    if found.is_empty() || pattern.is_empty() || pattern.starts_with("!") { .None } else { .Some((pattern, found)) }
+}
+
+/// The pattern of a rule in `folder` (empty, or with its slash), so that it means the same from the root.
+priv fn at_root(folder: str, pattern: str) -> str {
+    if folder.is_empty() { return pattern.clone() }
+    // The folder's own name is no pattern.
+    let plain = folder.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?").replace("[", "\\[")
+    let ending = if pattern.ends_with("/") { pattern[0..pattern.len() - 1].clone() } else { pattern.clone() }
+    if ending.contains("/") { "/$plain${if pattern.starts_with("/") { pattern[1..].clone() } else { pattern.clone() }}" } else { "/${plain}**/$pattern" }
+}
+
+/// For each path the rule that decides each attribute: of all that match, the first.
+priv fn match_rules(place: Place, scopes: Vec<Vec<RuleLine>>, paths: Vec<str>, tmp: str, name: str) -> Vec<FileRules> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let rules: Vec<RuleLine> = []
+    for s in scopes { for r in s { if rules.len() < MAX_RULES { rules.push(r.clone()) } } }
+    let out: Vec<FileRules> = []
+    for _ in paths { out.push(FileRules {}) }
+    if rules.is_empty() || paths.is_empty() { return out }
+    let folder = std.path.join(tmp, name)
+    let empty = Place { dir: tmp.clone(), env: clean_env() }
+    let _ = git(empty, "match the rules", ["init", "--quiet", "--bare", "--template=", "--object-format=${place.format}", folder.clone()], READ_NS, 65_536)?
+    let lines = ""
+    for i in 0..rules.len() { lines.push("${quote(rules[i].pattern).replace("\n", "\\n")} rule$i\n") }
+    try {
+        std.sys.Fs.make_dir_all("$folder/info")?
+        std.sys.write_text("$folder/info/attributes", lines)?
+    } catch { std.sys.IoError { path, .. } => fail Fault.Disk { path } }
+    empty.env.push("GIT_DIR=$folder")
+    empty.env.push("GIT_ATTR_NOSYSTEM=1")
+    let input = std.bytes.Bytes.new()
+    let index: Map<str, u64> = Map.new()
+    for i in 0..paths.len() {
+        input.push_str(paths[i])
+        input.push_byte(0)
+        index.insert(paths[i].clone(), i)
+    }
+    let said = text(feed(empty, "match the rules", ["-c", "core.attributesFile=/dev/null", "check-attr", "-z", "--stdin", "--all"], input, READ_NS, MAX_PATCH_BYTES)?).split("\0")
+    // For each path, the first rule for each attribute.
+    let first: Vec<(u64, u64)> = Vec.filled(paths.len(), (MAX_RULES, MAX_RULES))
+    let k: u64 = 0
+    while k + 2 < said.len() {
+        let at = index.lookup(said[k])
+        let number = if said[k + 1].starts_with("rule") { std.num.parse_u64(said[k + 1][4..]) ?? MAX_RULES } else { MAX_RULES }
+        k += 3
+        let .Some(p) = at else { continue }
+        if number >= rules.len() { continue }
+        if rules[number].rule.attribute == "review" { first[p].0 = std.num.min(first[p].0, number) } else { first[p].1 = std.num.min(first[p].1, number) }
+    }
+    for i in 0..paths.len() {
+        let (review, generated) = first[i]
+        if review < rules.len() { out[i].review = .Some(rules[review].rule.clone()) }
+        if generated < rules.len() { out[i].generated = .Some(rules[generated].rule.clone()) }
+    }
+    out
+}
+
+/// Whether a file is shown, whether it is generated, and what decided. `start` is how its text begins.
+priv struct Verdict { shown: bool, generated: bool, decided: raven.contract.Decided }
+
+priv fn verdict(path: str, rules: FileRules, overrides: Vec<raven.contract.Override>, start: str) -> Verdict {
+    let marker = generated_marker(start)
+    let lockfile = is_lockfile(path)
+    let said = if rules.generated is .Some(r) { r.value.clone() } else { "" }
+    let on = said == "set" || said == "true"
+    let off = said == "unset" || said == "false"
+    let generated = on || (!off && (marker is .Some(_) || lockfile))
+    for o in overrides { if o.path == path { return Verdict { shown: o.show, generated, decided: .Reviewer { show: o.show } } } }
+    if rules.review is .Some(r) && (r.value == "show" || r.value == "skip") { return Verdict { shown: r.value == "show", generated, decided: .Rule { rule: r.clone() } } }
+    if rules.generated is .Some(r) && (on || off) { return Verdict { shown: off, generated, decided: .Rule { rule: r.clone() } } }
+    if marker is .Some(text) { return Verdict { shown: false, generated, decided: .Marker { text } } }
+    if lockfile { return Verdict { shown: false, generated, decided: .Lockfile } }
+    Verdict { shown: true, generated, decided: .Default }
+}
+
+/// The files that are skipped whatever is in them, so that they need not be read.
+priv fn hidden_early(entries: Vec<Entry>, rules: Vec<FileRules>, overrides: Vec<raven.contract.Override>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0..entries.len() { out.push(!verdict(entries[i].path, rules_at(rules, i), overrides, "").shown) }
+    out
+}
+
+priv fn rules_at(rules: Vec<FileRules>, i: u64) -> FileRules { rules.get_cloned(i) ?? FileRules {} }
+
+/// The line near the start of a file that says a program wrote it.
+priv fn generated_marker(start: str) -> Option<str> {
+    let n: u64 = 0
+    for l in start.split("\n") {
+        n += 1
+        if n > 40 { break }
+        let source = l.trim()
+        let text = comment_text(source)
+        if text.is_empty() || text.len() > 400 { continue }
+        // Go's own convention, anywhere before the code.
+        if source.starts_with("// Code generated ") && source.ends_with(" DO NOT EDIT.") { return .Some(text) }
+        if n > 12 { continue }
+        let lower = std.text.ascii_lower_str(text)
+        if lower.contains("do not edit") && lower.contains("generat") { return .Some(text) }
+        if text.starts_with("@generated") && (text.len() == 10 || !word_byte(text.byte(10))) { return .Some(text) }
+        for by in ["autogenerated ", "auto-generated ", "auto generated "] {
+            for how in ["by ", "from ", "with "] { if lower.starts_with("$by$how") { return .Some(text) } }
+        }
+    }
+    .None
+}
+
+/// What a line of comment says, without its marks. Empty for a line of code.
+priv fn comment_text(line: str) -> str {
+    let i: u64 = 0
+    let out: view str = line
+    for mark in ["//", "#", "--", "/*", "*", "<!--", ";", "%", "\"\"\""] {
+        if line.starts_with(mark) {
+            i = mark.len()
+            while i < line.len() && (line.byte(i) == line.byte(0) || line.byte(i) == '*' || line.byte(i) == '!') { i += 1 }
+            break
+        }
+    }
+    if i == 0 { return "" }
+    out[i..].trim().replace("*/", "").replace("-->", "").trim()
+}
+
+/// Every rule that could have a say in this change.
+priv fn all_rules(place: Place, paths: Vec<str>, tree: str) -> Vec<raven.contract.Rule> needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let out: Vec<raven.contract.Rule> = []
+    for scope in [file_rules(.Mine, place.attributes, ".git/info/attributes"), shared_rules(place, paths, tree)?, global_rules(place)?] {
+        for r in scope { if out.len() < MAX_RULES { out.push(r.rule.clone()) } }
+    }
+    out
+}
+
+/// The file a person's own rules of that scope are in.
+priv fn own_file(place: Place, scope: raven.contract.RuleScope) -> str needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    match scope {
+        .Mine => place.attributes.clone(),
+        .Global => global_file(place)? ?? fail Fault.Disk { path: "the global attributes file" },
+        .Shared => fail Fault.Refused { why: "Rules in .gitattributes belong to the repository: change the file itself." },
+    }
+}
+
+priv fn write_rule(place: Place, scope: raven.contract.RuleScope, pattern: str, show: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    if pattern.trim().is_empty() || pattern.contains("\n") || pattern.contains("\0") || pattern.starts_with("!") || pattern.len() > 4096 {
+        fail .Refused { why: "That is no pattern of files. Write one as in .gitignore, such as docs/*.md." }
+    }
+    let path = own_file(place, scope)?
+    stay_inside(place, scope, path)?
+    let had = own_text(path)?
+    let gap = if had.is_empty() || had.ends_with("\n") { "" } else { "\n" }
+    let plain = !pattern.contains(" ") && !pattern.contains("\t") && !pattern.contains("\"") && !pattern.contains("\\") && !pattern.starts_with("#") && !pattern.starts_with("[attr]")
+    keep_text(path, "$had$gap${if plain { pattern.clone() } else { quote(pattern) }} review=${if show { "show" } else { "skip" }}\n")?
+}
+
+/// The repository's own file must be in it: one that came with a link to somewhere else is not written
+/// through. A person's own file for every repository may well be a link, which they made.
+priv fn stay_inside(place: Place, scope: raven.contract.RuleScope, path: str) needs { std.sys.Fs } fails { Fault } {
+    if !(scope is .Mine) { return }
+    try {
+        let folder = std.path.parent(path) ?? "/"
+        std.sys.Fs.make_dir_all(folder)?
+        let home = "${std.sys.Fs.resolve(place.common)?}/"
+        let real = if std.sys.Fs.exists(path)? { std.sys.Fs.resolve(path)? } else { "${std.sys.Fs.resolve(folder)?}/attributes" }
+        if !real.starts_with(home) { fail Fault.Refused { why: "This repository's .git/info/attributes leads out of the repository, so it is not changed. Edit the file yourself." } }
+    } catch {
+        std.sys.IoError { .. } => fail Fault.Disk { path: path.clone() },
+        _ => ?,
+    }
+}
+
+/// The line without what it says about a review. `.None` when it says nothing else.
+priv fn without_rule(source: str) -> Option<str> {
+    let at: u64 = 0
+    while at < source.len() && (source.byte(at) == ' ' || source.byte(at) == '\t') { at += 1 }
+    // Past the pattern, which may have spaces in quotes.
+    let quoted = at < source.len() && source.byte(at) == '"'
+    if quoted { at += 1 }
+    while at < source.len() {
+        let c = source.byte(at)
+        if quoted && c == '\\' { at += 2; continue }
+        if (quoted && c == '"') || (!quoted && (c == ' ' || c == '\t')) { break }
+        at += 1
+    }
+    if quoted { at += 1 }
+    let out = source[0..std.num.min(at, source.len())].clone()
+    let left = false
+    while at < source.len() {
+        let from = at
+        while at < source.len() && (source.byte(at) == ' ' || source.byte(at) == '\t') { at += 1 }
+        let word_at = at
+        while at < source.len() && source.byte(at) != ' ' && source.byte(at) != '\t' { at += 1 }
+        let word = source[word_at..at].clone()
+        let name = if word.starts_with("-") || word.starts_with("!") { word[1..].clone() } else { word.split("=")[0].clone() }
+        if name.trim() == "review" || name.trim() == "linguist-generated" { continue }
+        if !word.trim().is_empty() { left = true }
+        out.push(source[from..at])
+    }
+    if left { .Some(out) } else { .None }
+}
+
+/// Takes what a line says about a review out, if it still is a rule with that pattern. What else it says to
+/// Git stays.
+priv fn drop_rule(place: Place, scope: raven.contract.RuleScope, line: u64, pattern: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let path = own_file(place, scope)?
+    stay_inside(place, scope, path)?
+    let lines = own_text(path)?.split("\n")
+    let same = line > 0 && line <= lines.len() && parse_rule(lines[line - 1]) is .Some((p, _)) && p == pattern
+    if !same { fail .Refused { why: "That rule is not there any more. Look at the rules again." } }
+    let kept: Vec<str> = []
+    for i in 0..lines.len() {
+        if i + 1 != line { kept.push(lines[i].clone()) } else if without_rule(lines[i]) is .Some(rest) { kept.push(rest) }
+    }
+    keep_text(path, std.text.join(kept, "\n"))?
+}
+
+priv fn own_text(path: str) -> str needs { std.sys.Fs } fails { Fault } {
+    try {
+        if !std.sys.Fs.exists(path)? { return "" }
+        std.sys.Fs.read_regular_bounded(std.sys.Fs.resolve(path)?, MAX_RULES_BYTES)?.to_str()?
+    } catch { _ => fail Fault.Disk { path: path.clone() } }
+}
+
+/// Writes through a link, which is how many people keep such files.
+priv fn keep_text(path: str, text: str) needs { std.sys.Fs } fails { Fault } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        let real = if std.sys.Fs.exists(path)? { std.sys.Fs.resolve(path)? } else { path.clone() }
+        std.sys.Fs.write_atomic(real, text)?
+    } catch { std.sys.IoError { .. } => fail Fault.Disk { path: path.clone() } }
+}

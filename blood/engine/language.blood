@@ -1,0 +1,134 @@
+// What a file is, by its path alone.
+namespace raven.engine
+
+/// The language of a file, such as `go`. `.None` for one that is not known.
+pub fn language_name(path: str) -> Option<str> {
+    let base = base_name(path)
+    if by_name(base) is .Some(l) { return .Some(l) }
+    if base.starts_with("Dockerfile.") { return .Some("dockerfile") }
+    let dot = base.rfind(".") ?? return .None
+    by_ending(std.text.ascii_lower_str(base[dot + 1..].clone()))
+}
+
+priv fn base_name(path: str) -> str {
+    let slash = path.rfind("/") ?? return path.clone()
+    path[slash + 1..].clone()
+}
+
+priv fn by_name(base: str) -> Option<str> {
+    let l = match base {
+        "go.mod" | "go.work" => "gomod",
+        "Dockerfile" | "Containerfile" => "dockerfile",
+        "CMakeLists.txt" => "cmake",
+        "Makefile" | "makefile" | "GNUmakefile" | "justfile" | "Justfile" => "make",
+        "Gemfile" | "Rakefile" | "Podfile" | "Brewfile" => "ruby",
+        "Jenkinsfile" => "groovy",
+        ".bashrc" | ".bash_profile" | ".zshrc" | ".profile" | ".envrc" => "shell",
+        ".editorconfig" | ".gitconfig" | ".npmrc" => "properties",
+        "nginx.conf" => "nginx",
+        "bun.lock" | ".prettierrc" | ".babelrc" => "json",
+        "Cargo.lock" | "uv.lock" | "poetry.lock" => "toml",
+        _ => return .None,
+    }
+    .Some(l)
+}
+
+priv fn by_ending(e: str) -> Option<str> {
+    let l = match e {
+        "go" => "go",
+        "blood" => "blood",
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" => "javascript",
+        "jsx" => "jsx",
+        "py" | "pyi" | "pyw" => "python",
+        "rs" => "rust",
+        "java" => "java",
+        "kt" | "kts" => "kotlin",
+        "rb" | "rake" | "gemspec" => "ruby",
+        "php" => "php",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
+        "m" | "mm" => "objectivec",
+        "cs" => "csharp",
+        "swift" => "swift",
+        "sql" => "sql",
+        "md" | "mdx" | "markdown" => "markdown",
+        "yaml" | "yml" => "yaml",
+        "json" | "jsonc" | "json5" => "json",
+        "toml" => "toml",
+        "sh" | "bash" | "zsh" | "ksh" | "fish" => "shell",
+        "proto" => "protobuf",
+        "css" => "css",
+        "scss" => "scss",
+        "sass" => "sass",
+        "less" => "less",
+        "html" | "htm" | "vue" | "svelte" | "astro" => "html",
+        "xml" | "svg" | "xsd" | "xsl" | "plist" | "csproj" => "xml",
+        "scala" | "sc" => "scala",
+        "dart" => "dart",
+        "lua" => "lua",
+        "pl" | "pm" => "perl",
+        "r" => "r",
+        "hs" => "haskell",
+        "groovy" | "gradle" => "groovy",
+        "ps1" | "psm1" => "powershell",
+        "erl" | "hrl" => "erlang",
+        "ex" | "exs" => "elixir",
+        "clj" | "cljs" | "cljc" | "edn" => "clojure",
+        "jl" => "julia",
+        "elm" => "elm",
+        "ml" | "mli" => "ocaml",
+        "fs" | "fsi" | "fsx" => "fsharp",
+        "zig" | "zon" => "zig",
+        "nix" => "nix",
+        "tf" | "tfvars" | "hcl" => "hcl",
+        "graphql" | "gql" => "graphql",
+        "wgsl" | "glsl" | "vert" | "frag" | "hlsl" | "metal" => "shader",
+        "cmake" => "cmake",
+        "mk" | "mak" => "make",
+        "diff" | "patch" => "diff",
+        "dockerfile" => "dockerfile",
+        "ini" | "cfg" | "conf" | "properties" | "env" => "properties",
+        "lisp" | "cl" | "scm" | "ss" | "el" => "lisp",
+        "tcl" => "tcl",
+        "vb" => "vb",
+        "sv" | "svh" | "v" => "verilog",
+        _ => return .None,
+    }
+    .Some(l)
+}
+
+/// Always generated.
+priv fn is_lockfile(path: str) -> bool {
+    match base_name(path) {
+        "go.sum" | "go.work.sum" | "package-lock.json" | "npm-shrinkwrap.json" | "pnpm-lock.yaml" | "yarn.lock" | "bun.lock" | "bun.lockb" | "deno.lock" | "Cargo.lock" | "Gemfile.lock" | "composer.lock" | "poetry.lock" | "uv.lock" | "Pipfile.lock" | "pdm.lock" | "mix.lock" | "flake.lock" | "Package.resolved" | "pubspec.lock" | "packages.lock.json" | "gradle.lockfile" => true,
+        // Blood's. npm's is `package-lock.json`.
+        "package.lock" => true,
+        _ => false,
+    }
+}
+
+priv fn class_of(path: str) -> raven.contract.FileClass {
+    if is_lockfile(path) { return .Lockfile }
+    let base = base_name(path)
+    let lower = std.text.ascii_lower_str(base)
+    match base {
+        "go.mod" | "go.work" | "package.json" | "Cargo.toml" | "pyproject.toml" | "Gemfile" | "composer.json" | "mix.exs" | "pom.xml" | "build.gradle" | "build.gradle.kts" | "settings.gradle" | "Package.swift" | "pubspec.yaml" | "package.blood" | "workspace.blood" => return .Manifest,
+        _ => (),
+    }
+    if (base.starts_with("requirements") && base.ends_with(".txt")) || base.ends_with(".gemspec") { return .Manifest }
+    let folder = "/$path"
+    for e in ["_test.go", "_test.py", "_spec.rb", "_test.rb", "Test.java", "Tests.java", "Test.kt", "Tests.kt", "_tests.blood", "_spec.blood", "_test.rs", "_tests.rs"] { if base.ends_with(e) { return .Test } }
+    for e in [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"] {
+        if base.ends_with(".test$e") || base.ends_with(".spec$e") { return .Test }
+    }
+    if (base.starts_with("test_") && base.ends_with(".py")) || folder.contains("/__tests__/") || folder.contains("/__mocks__/") { return .Test }
+    if base.ends_with(".snap") || base.ends_with(".golden") || folder.contains("/__snapshots__/") || folder.contains("/testdata/") { return .Snapshot }
+    for e in [".md", ".mdx", ".rst", ".adoc"] { if lower.ends_with(e) { return .Docs } }
+    for e in ["LICENSE", "CHANGELOG", "AUTHORS", "CODEOWNERS"] { if base.starts_with(e) { return .Docs } }
+    if lower.ends_with(".sql") { return .Sql }
+    for e in [".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".env"] { if lower.ends_with(e) { return .Config } }
+    if base.starts_with(".") || base.starts_with("Dockerfile") || base == "Makefile" || folder.contains("/.github/") { return .Config }
+    .Source
+}

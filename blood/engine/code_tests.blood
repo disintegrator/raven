@@ -1,0 +1,112 @@
+namespace raven.engine
+
+priv const PAST: str = r##"
+    git init -q -b main .; mkdir -p lib marks
+    printf 'package a\n\nfunc Used() {}\n\nfunc Old() {\n\tUsed()\n}\n' > lib/kept.go; printf 'secret\n' > .env; printf '.env\n' > .gitignore
+    printf 'one\ntwo\nthree\n' > was.txt; printf 'a\0b' > bin; ln -s /etc/passwd link; printf 'x := 1\n' > other.go; printf '\xff\n' > latin
+    printf 'package z\n\nfunc Used() int { return 1 }\n' > z.go
+    git add .; git commit -qm 'feat: begin (#7)'; first=$(git rev-parse HEAD)
+    printf 'one\n2\nthree\n' > was.txt; git commit -qam 'Merge pull request #12 from a/b'
+    printf 'one\n2\n  three\n' > was.txt; git commit -qam reindent; printf "# reindent\n$(git rev-parse HEAD) # why\n" > .git-blame-ignore-revs
+    git add .; git commit -qm 'ignore it'
+    git remote add origin https://user:secret@github.com/some/thing.git
+    git checkout -qb topic; git mv was.txt now.txt; printf 'one\n2\n  three\nfour\n' > now.txt; printf 'package a\n\nfunc New() { Used() }\n' > lib/new.go; printf 'g\n' > go.sum
+    "##
+
+priv fn why(r: Result<str, Fault>) -> str { match r { .Ok(t) => "read: $t", .Err(f) => f.message() } }
+
+test "any tracked file can be read as it was compared, and nothing else" {
+    provide { std.sys.Host, Source.Git, Code.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), PAST)?
+        let s = snapshot(Target { dir: tmp.path().clone() })?
+        assert Code.file_text(s, "z.go", .Head)?.starts_with("package z")
+        // A newer version of a file that did not change is not what was compared.
+        let _ = sh(tmp.path(), "echo newer > z.go; echo more >> go.sum")?
+        assert Code.file_text(s, "z.go", .Head)?.starts_with("package z")
+        assert why(try Code.file_text(s, "go.sum", .Head)).contains("changed since")
+        for path in [".env", "../x", "/etc/passwd", "lib/../.env", ".git/config", "lib", "", ".", "no", "lib//kept.go", "z.go\nlib/kept.go", ":z.go"] {
+            assert why(try Code.file_text(s, path, .Head)).contains("not in this checkout")
+        }
+        // A link is where it leads, as text.
+        assert Code.file_text(s, "link", .Head)? == "/etc/passwd"
+        assert why(try Code.file_text(s, "bin", .Head)).contains("not text")
+        let e = Code.excerpt(s, "lib/kept.go", .Head, 6, 99)?
+        assert e.total == 7 && e.lines == ["\tUsed()", "}"] && !e.changed && e.start == 6
+        assert Code.excerpt(s, "lib/kept.go", .Head, 50, 60)?.lines.is_empty()
+        let many = Code.file_texts(s, ["z.go", "now.txt", "bin", ".env", "../x", "lib/kept.go", "gone"])?
+        assert many.len() == 3 && many.contains("now.txt") && many.contains("lib/kept.go")
+        let _ = sh(tmp.path(), "git checkout -q z.go; printf 'g\\n' > go.sum")?
+        // What the rules skip can still be read, by whoever asks for it.
+        assert Code.file_text(s, "go.sum", .Head)? == "g\n"
+    }
+}
+
+test "a name is found in files that did not change, by the same rules" {
+    provide { std.sys.Host, Source.Git, Code.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), PAST)?
+        // A name that has a newline in it stops nobody.
+        let _ = sh(tmp.path(), "git stash -qu; printf 'package n; func Used() {}\\n' > 'n\nl.go'; git add .; git commit -qm odd; git branch -f main; git stash pop -q")?
+        let s = snapshot(Target { dir: tmp.path().clone() })?
+        let out = ""
+        for p in Code.look_everywhere(s, raven.contract.Place { path: "lib/new.go", side: .Head, line: 3, column: 13 }, "Used")? {
+            out.push("${if p.definition { "=" } else { "" }}${p.place.path}:${p.place.line} ")
+        }
+        assert out == "=lib/kept.go:3 =z.go:3 lib/new.go:3 lib/kept.go:6 "
+        assert Code.look_everywhere(s, raven.contract.Place { path: "lib/new.go", side: .Head, line: 3 }, "nothing")?.is_empty()
+        assert Code.look_everywhere(s, raven.contract.Place { path: "lib/new.go", side: .Head, line: 3 }, "--open-files-in-pager=x")?.is_empty()
+    }
+}
+
+test "blame and line history follow a file from before it was renamed, and run nothing" {
+    provide { std.sys.Host, Source.Git, Code.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), PAST)?
+        let _ = sh(tmp.path(), r##"
+            printf '* diff=x\n' > .git/info/attributes
+            for k in textconv command; do git config diff.x.$k "touch $PWD/marks/$k; cat"; done
+            git config log.showSignature true; git config gpg.program "$PWD/gpg"; printf '#!/bin/sh\ntouch %s/marks/gpg\n' "$PWD" > gpg; chmod +x gpg
+            "##)?
+        let s = snapshot(Target { dir: tmp.path().clone() })?
+        let b = Code.blame(s, "now.txt")?
+        let out = ""
+        for r in b.runs { out.push("${r.start}-${r.end} ${b.commits[r.commit].subject} ${b.commits[r.commit].pull_request ?? 0}; ") }
+        assert out == "1-1 feat: begin 7; 2-2 Merge pull request #12 from a/b 12; 3-3 feat: begin 7; "
+        let h = Code.line_history(s, "now.txt", raven.contract.Lines { start: 2, end: 2 })?
+        assert h.entries.len() == 2 && !h.more && h.entries[0].commit.pull_request == .Some(12) && h.entries[1].files == 8
+        assert h.entries[0].hunks[0].rows[0].text == "two" && h.entries[0].hunks[0].rows[1].text == "2"
+        assert Code.line_history(s, "now.txt", raven.contract.Lines { start: 3, end: 3 })?.entries[0].ignored
+        assert (try Code.blame(s, "lib/new.go")) is .Err(.Refused { .. })
+        assert (try Code.blame(s, "../x")) is .Err(.Refused { .. })
+        let c = Code.commit(s.change.root, b.commits[1].sha)?
+        assert c.files.len() == 1 && c.files[0].path == "was.txt" && c.url == .Some("https://github.com/some/thing/commit/${c.commit.sha}") && c.pull_request_url == .Some("https://github.com/some/thing/pull/12")
+        let root = Code.commit(s.change.root, b.commits[0].sha)?
+        assert root.parents.is_empty() && root.files_total == 8
+        let f = Code.commit_file(s.change.root, c.commit.sha, "was.txt")?
+        assert f.base == .Some("one\ntwo\nthree\n") && f.hunks[0].rows.len() == 4
+        assert (try Code.commit(s.change.root, "--output=x")) is .Err(.Refused { .. })
+        assert (try Code.commit(s.change.root, "aaaaaaaaaaaa")) is .Err(.Refused { .. })
+        assert sh(tmp.path(), "ls marks")? == ""
+    }
+}
+
+test "GitHub's address is read from every form of a remote, without what signs in" {
+    for url in ["https://github.com/a/b", "https://github.com/a/b.git", "https://x:y@github.com/a/b.git/", "git@github.com:a/b.git", "ssh://git@github.com/a/b", "org-123@github.com:a/b"] { assert github_name(url) == .Some("a/b") }
+    for url in ["", "/a/b", "https://gitlab.com/a/b", "https://github.com.evil/a/b", "https://evil/github.com/a/b", "git@github.com:a", "https://github.com/a/b/c", "https://github.com/../b", "https://github.com/a/b?x=1", "file:///github.com/a/b", "https://github.com/-x/b"] { assert github_name(url) is .None }
+}
+
+test "two texts are compared as Git does" {
+    let h = diff_texts("a\nb\nc\n", "a\nB\nc\n")
+    assert h.len() == 1 && h[0].rows.len() == 4 && h[0].rows[1].text == "b" && h[0].rows[2].text == "B" && h[0].rows[2].head == .Some(2)
+    assert diff_texts("a\n", "a\n").is_empty()
+    assert diff_texts("", "a\n")[0].rows[0].kind is .Add
+}
+
+test "a pull request without a description, or by nobody, is one, and leads only to https" {
+    let p = shown_pull(std.json.decode<GhPull>("{\"number\":3,\"title\":\"T\",\"url\":\"javascript:x\",\"state\":\"OPEN\",\"baseRefName\":\"dev\",\"body\":null,\"author\":null,\"more\":1}")?)
+    assert p.number == 3 && p.body == "" && p.author == "" && p.url == "" && p.base == "dev"
+}

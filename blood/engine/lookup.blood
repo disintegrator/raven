@@ -1,57 +1,94 @@
 namespace raven.engine
 
 priv const MAX_PLACES: u64 = 500
-/// Local, then declared at the top, as a member, and used, those three each in this file, folder or elsewhere.
-priv const ORDERS: u64 = 10
+/// Local, then declared at the top, as a member, and used, those three each in this file, in this folder,
+/// elsewhere in the change, and elsewhere.
+priv const ORDERS: u64 = 13
 /// A line longer than this is cut in the list.
 priv const MAX_LINE_BYTES: u64 = 300
 
 /// Where `name` stands in the changed files, on the side `from` is on: definitions first, those near
 /// `from` before others, then uses; at most 500. It goes by the text, not by types: another thing with
-/// the same name is found too, and what is defined in a file that did not change is not.
+/// the same name is found too. `Code.look_everywhere` looks in the files that did not change as well.
 pub fn lookup(snapshot: raven.contract.Snapshot, from: raven.contract.Place, name: str) -> Vec<raven.contract.FoundPlace> {
     if !is_name(name) { return [] }
-    let family = language_of(from.path)
-    let folder = folder_of(from.path)
-    // By how much they matter, each kept no longer than the answer may be, so that a name that stands
-    // everywhere takes no more room than one that doesn't.
-    let found: Vec<Vec<raven.contract.FoundPlace>> = [[] for _ in 0..ORDERS]
+    let search = begin_search(from)
+    look_in_change(mut search, snapshot, name)
+    places_found(search)
+}
+
+priv fn look_in_change(mut search: Search, snapshot: raven.contract.Snapshot, name: str) {
     for c in snapshot.contents {
-        let side = if from.side is .Base { c.base.clone() } else { c.head.clone() }
-        let .Some(text) = side else { continue }
-        let language = language_of(c.path)
-        if family is .Some(f) && !(language is .Some(l) && (l is .Go) == (f is .Go)) { continue }
-        if !text.contains(name) { continue }
-        let here = c.path == from.path
-        let near: u64 = if here { 0 } else if folder_of(c.path) == folder { 1 } else { 2 }
-        let starts = line_starts(text)
-        let (hits, decls) = hits_in(language, text, name)
-        // A local name means something only in the declaration it is in.
-        let scope: (u64, u64) = if here { scope_of(decls, from.line, starts.len()) } else { (0, 0) }
-        let selected = here && after_dot(text, starts, from)
-        let line: u64 = 1
-        for h in hits {
-            while line + 1 < starts.len() && starts[line] <= h.at { line += 1 }
-            let local = h.role is .Local && line >= scope.0 && line <= scope.1 && !selected
-            let order = match h.role {
-                .Local if local => 0,
-                .Top => 1 + near,
-                .Member => 4 + near,
-                _ => 7 + near,
-            }
-            if found[order].len() >= MAX_PLACES { continue }
-            found[order].push(raven.contract.FoundPlace {
-                place: raven.contract.Place { path: c.path.clone(), side: from.side, line, column: h.at - starts[line - 1] },
-                definition: order < 7,
-                text: line_text(text, starts, line),
-            })
-        }
+        let side = if search.from.side is .Base { c.base.clone() } else { c.head.clone() }
+        if side is .Some(text) { search_file(mut search, c.path, text, name, true) }
     }
+}
+
+/// What was found so far.
+priv struct Search {
+    from: raven.contract.Place
+    folder: str
+    family: Option<Language>
+    /// By how much they matter, each kept no longer than the answer may be, so that a name that stands
+    /// everywhere takes no more room than one that doesn't.
+    found: Vec<Vec<raven.contract.FoundPlace>>
+}
+
+priv fn begin_search(from: raven.contract.Place) -> Search {
+    Search { from: from.clone(), folder: folder_of(from.path), family: language_of(from.path), found: [[] for _ in 0..ORDERS] }
+}
+
+priv fn places_found(s: Search) -> Vec<raven.contract.FoundPlace> {
     let out: Vec<raven.contract.FoundPlace> = []
-    for places in found {
+    for places in s.found {
         for p in places { if out.len() < MAX_PLACES { out.push(p.clone()) } }
     }
     out
+}
+
+priv fn search_file(mut s: Search, path: str, text: str, name: str, changed: bool) {
+    let language = language_of(path)
+    if s.family is .Some(.Go) && language is .Some(.Sql) { search_queries(mut s, path, text, name); return }
+    if s.family is .Some(f) && !(language is .Some(l) && same_family(l, f)) { return }
+    if !text.contains(name) { return }
+    let here = path == s.from.path
+    let near: u64 = if here { 0 } else if folder_of(path) == s.folder { 1 } else if changed { 2 } else { 3 }
+    let starts = line_starts(text)
+    let (hits, decls) = hits_in(language, text, name)
+    // A local name means something only in the declaration it is in.
+    let scope: (u64, u64) = if here { scope_of(decls, s.from.line, starts.len()) } else { (0, 0) }
+    let selected = here && after_dot(text, starts, s.from)
+    let line: u64 = 1
+    for h in hits {
+        while line + 1 < starts.len() && starts[line] <= h.at { line += 1 }
+        let local = h.role is .Local && line >= scope.0 && line <= scope.1 && !selected
+        let order = match h.role {
+            .Local if local => 0,
+            .Top => 1 + near,
+            .Member => 5 + near,
+            _ => 9 + near,
+        }
+        if s.found[order].len() >= MAX_PLACES { continue }
+        s.found[order].push(raven.contract.FoundPlace {
+            place: raven.contract.Place { path: path.clone(), side: s.from.side, line, column: h.at - starts[line - 1] },
+            definition: order < 9,
+            text: line_text(text, starts, line),
+        })
+    }
+}
+
+/// The query of that name, which is the source of the Go method that `sqlc` makes: what to review, and so first.
+priv fn search_queries(mut s: Search, path: str, text: str, name: str) {
+    if !text.contains("name: $name") { return }
+    let starts = line_starts(text)
+    for d in outline(path, text) ?? [] {
+        if d.name != name || !text[starts[d.start - 1]..].starts_with("-- name:") || s.found[0].len() >= MAX_PLACES { continue }
+        s.found[0].push(raven.contract.FoundPlace {
+            place: raven.contract.Place { path: path.clone(), side: s.from.side, line: d.start, column: d.at - starts[d.start - 1] },
+            definition: true,
+            text: line_text(text, starts, d.start),
+        })
+    }
 }
 
 priv fn is_name(name: str) -> bool {
@@ -83,7 +120,7 @@ priv fn after_dot(text: str, starts: Vec<u64>, from: raven.contract.Place) -> bo
 
 priv fn hits_in(language: Option<Language>, text: str, name: str) -> (Vec<Hit>, Vec<Decl>) {
     if language is .Some(l) && (try tokens_of(l, text)).ok() is .Some(ts) {
-        return (roles(l, text, ts, name), declarations(l, text, ts) ?? [])
+        return (if l is .Go | .TypeScript | .Tsx { roles(l, text, ts, name) } else { plain_roles(l, text, ts, name) }, declarations(l, text, ts) ?? [])
     }
     // Not code this reads: every whole word is a use.
     let out: Vec<Hit> = []

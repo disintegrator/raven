@@ -13,10 +13,11 @@ priv struct Patch {
 pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fault } {
     let entries = parse_listing(raw.listing)?
     let patches = parse_patch(raw.patch, entries)?
-    let skipped = skips(entries, raw.blobs.sizes)?
+    let skipped = skips(entries, raw.blobs.sizes, hidden_early(entries, raw.rules, target.overrides))?
     let files: Vec<raven.contract.File> = []
     let contents: Vec<raven.contract.FileContent> = []
     let totals = raven.contract.Totals { files: entries.len() }
+    let would: Vec<raven.contract.RuleEffect> = []
     for i in 0..entries.len() {
         let e: view Entry = entries[i]
         let p = std.mem.take(mut patches[i])
@@ -24,10 +25,23 @@ pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fau
         let head = side_bytes(e.head_blob, raw.blobs)
         let skip = skipped[i]
         if skip is .None && (p.binary || (p.hunks.is_empty() && (has_nul(base) || has_nul(head)))) { skip = .Some(.Binary) }
+        let start = beginning(if head is .Some(_) { head } else { base })
+        let rules = rules_at(raw.rules, i)
+        let v = verdict(e.path, rules, target.overrides, start)
+        if skip is .None && !v.shown { skip = .Some(.Rule) }
+        if !raw.rules_at_head.is_empty() {
+            let then = verdict(e.path, rules_at(raw.rules_at_head, i), target.overrides, start)
+            if then.shown != v.shown { would.push(raven.contract.RuleEffect { path: e.path.clone(), shown: then.shown }) }
+        }
         let has_text = skip is .None
-        let (additions, deletions): (u64, u64) = if has_text { (p.additions, p.deletions) } else { (0, 0) }
-        totals.additions += additions
-        totals.deletions += deletions
+        let (additions, deletions) = (p.additions, p.deletions)
+        if has_text {
+            totals.additions += additions
+            totals.deletions += deletions
+        } else {
+            totals.skipped_additions += additions
+            totals.skipped_deletions += deletions
+        }
         let units: Vec<raven.contract.Unit> = []
         if has_text {
             let content = raven.contract.FileContent {
@@ -41,7 +55,7 @@ pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fau
             contents.push(move content)
         } else {
             totals.skipped += 1
-            units.push(whole_file(e, 0, 0, .None, .None))
+            units.push(whole_file(e, additions, deletions, .None, .None))
         }
         totals.units += units.len()
         files.push(raven.contract.File {
@@ -54,23 +68,29 @@ pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fau
             head_blob: e.head_blob.clone(),
             additions,
             deletions,
+            language: language_name(e.path),
+            class: if skip is .Some(.Binary) { .Binary } else { class_of(e.path) },
+            generated: v.generated,
+            decided: v.decided.clone(),
             skipped: skip,
             units,
         })
     }
-    // No revision starts with a space, so none reads as the working tree.
-    let base_choice = target.base.clone() ?? "HEAD"
-    let head_choice = target.head.clone() ?? " worktree"
+    let repository = if raw.repository.is_empty() { raw.root.clone() } else { raw.repository.clone() }
     raven.contract.Snapshot {
         change: raven.contract.Change {
             version: raven.contract.VERSION,
-            review_id: digest(["review", raw.root.clone(), base_choice, head_choice]),
-            snapshot_id: snapshot_id(raw.base.tree, raw.head.tree),
+            review_id: digest(["review", repository, raw.name.clone()]),
+            snapshot_id: snapshot_id(raw.base.tree, raw.head.tree, target.overrides),
             root: raw.root.clone(),
+            branch: raw.branch.clone(),
+            base_why: raw.base_why.clone(),
+            base_note: raw.base_note.clone(),
             base: raw.base.clone(),
             head: raw.head.clone(),
             totals,
             files,
+            rules_would: would,
         },
         contents,
     }
@@ -111,29 +131,34 @@ priv fn parse_patch(patch: [u8], entries: Vec<Entry>) -> Vec<Patch> fails { Faul
         }
         if out.is_empty() { fail .Unreadable { what: "diff" } }
         let f = out.len() - 1
-        match row {
-            .HunkHeader { header, section, .. } => out[f].hunks.push(raven.contract.Hunk {
-                section: std.text.from_utf8_lossy(patch[section.start..section.end]),
-                base_start: header.a_start,
-                base_count: header.a_count,
-                head_start: header.b_start,
-                head_count: header.b_count,
-                rows: [],
-            }),
-            .Context { old_line, new_line, raw, .. } => push_row(mut out[f], .Context, .Some(old_line), .Some(new_line), patch[raw.start..raw.end])?,
-            .Add { new_line, raw, .. } => {
-                out[f].additions += 1
-                push_row(mut out[f], .Add, .None, .Some(new_line), patch[raw.start..raw.end])?
-            },
-            .Delete { old_line, raw, .. } => {
-                out[f].deletions += 1
-                push_row(mut out[f], .Delete, .Some(old_line), .None, patch[raw.start..raw.end])?
-            },
-            _ => (),
-        }
+        take_row(mut out[f], row, patch)?
     }
     if out.len() != entries.len() { fail .Unreadable { what: "diff" } }
     out
+}
+
+/// Adds what one row of a patch says.
+priv fn take_row(mut p: Patch, row: diff.PatchRow, patch: [u8]) fails { Fault } {
+    match row {
+        .HunkHeader { header, section, .. } => p.hunks.push(raven.contract.Hunk {
+            section: std.text.from_utf8_lossy(patch[section.start..section.end]),
+            base_start: header.a_start,
+            base_count: header.a_count,
+            head_start: header.b_start,
+            head_count: header.b_count,
+            rows: [],
+        }),
+        .Context { old_line, new_line, raw, .. } => push_row(mut p, .Context, .Some(old_line), .Some(new_line), patch[raw.start..raw.end])?,
+        .Add { new_line, raw, .. } => {
+            p.additions += 1
+            push_row(mut p, .Add, .None, .Some(new_line), patch[raw.start..raw.end])?
+        },
+        .Delete { old_line, raw, .. } => {
+            p.deletions += 1
+            push_row(mut p, .Delete, .Some(old_line), .None, patch[raw.start..raw.end])?
+        },
+        _ => (),
+    }
 }
 
 /// `line` with its mark and its newline. The parser's own text also drops a `\r`, and then a change
@@ -181,4 +206,9 @@ priv fn digest(parts: Vec<str>) -> str {
         all.push_str(p)
     }
     std.enc.hex_32(std.crypto.sha256(all))
+}
+
+/// The first few KB, where a file says that it is generated.
+priv fn beginning(side: Option<Vec<u8>>) -> str {
+    if side is .Some(b) { std.text.from_utf8_lossy(b[0..std.num.min(b.len(), 8192)]) } else { "" }
 }

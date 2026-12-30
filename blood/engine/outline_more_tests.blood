@@ -1,0 +1,102 @@
+namespace raven.engine
+
+test "Blood: attributes, companions, layers, impls, tests, and code inside strings" {
+    assert shown("a.blood", r##"/// File.
+namespace a.b
+
+/// Doc.
+@derive(std.Json, Copy)
+@std.Json(tag: "type")
+pub enum E { A }
+
+priv fn E.show(e: E) -> str fails { X }
+{
+    "x ${if e is .A { "}" } else { '{' }} $$ \" {"
+}
+pub shareable service Code default Code.Live {
+    fn run() -> str { r#"fn no() {"# }
+}
+pub layer Code.Live: Code needs { P } {}
+impl<T: Eq> std.Eq for Box<T> { fn eq() -> bool { true } }
+const N: [u8; 2] = [
+    1,
+]
+test "it works" { assert true }
+prop "holds" { """
+    fn no() {
+    """ }
+type T = u64 where self <= 1..2
+"##) == "E 4-7, E.show 9-12, Code 13-15, Code.Live 16-16, std.Eq for Box < T > 17-17, N 18-20, test \"it works\" 21-21, prop \"holds\" 22-24, T 25-25".replace(" < T > ", "<T> ")
+    assert shown("package.blood", "Package {\n    name: \"a\"\n}\n") == "whole"
+}
+
+test "Rust: what an impl or a module holds, lifetimes, raw strings and nested comments" {
+    assert shown("a.rs", r##"#![allow(x)]
+use std::fmt;
+/// Doc.
+#[derive(Debug)]
+pub(crate) struct S<'a> { a: &'a str, b: char }
+pub struct Unit;
+impl<'a> S<'a> where S<'a>: Sized {
+    pub const X: u8 = b'}';
+    /// New.
+    pub async fn new() -> Self { /* } /* } */ */ let q = '\''; r#"}"# }
+}
+impl fmt::Display for S<'_> {}
+const fn f<const N: usize>() -> [u8; N] { [0; N] }
+static V: &[u8] = { &[1] };
+macro_rules! m { () => {} }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn works() {}
+}
+extern "C" { fn c(); }
+unsafe extern "C" fn d() {}
+"##) == "S 3-5, Unit 6-6, S<'a>::X 8-8, S<'a>::new 9-10, fmt::Display for S<'_> 12-12, f 13-13, V 14-14, m! 15-15, tests::works 19-20, d 23-23"
+}
+
+test "Python: methods of classes, decorators, strings over lines, and joined lines" {
+    assert shown("a.py", r##"import os
+# About it.
+LIMIT: int = 3
+if os.name == "nt":
+    def no(): pass
+@a.b(
+    1)
+class C(Base):
+    """def no(): pass
+    """
+    x = 1
+
+    @property
+    async def y(self) -> str:
+        return f"{'}'}" \
+            "z"  # it's
+
+    class D: pass
+def f(a,
+      b): return (1,
+  2)
+f(1)
+x == 1
+"##) == "LIMIT 2-3, C 6-11, C.y 13-16, C.D 18-18, f 19-21"
+}
+
+test "SQL: named queries, else what is created" {
+    assert shown("q.sql", "-- About all.\n\n-- name: Get :one\nSELECT ';', $$$$ ; $$$$;\n\n-- Lists.\n-- name: List :many\nSELECT 1; -- x\n") == "Get 3-4, List 7-8"
+    assert shown("m.sql", "-- The table.\nCREATE TABLE IF NOT EXISTS a.\"b\" (\n  x int\n);\nINSERT INTO a VALUES (1);\ncreate unique index concurrently i on a (x);\nCREATE OR REPLACE FUNCTION f() RETURNS int AS $$f$$ BEGIN; END; $$f$$ LANGUAGE sql;\n") == "table a.b 1-4, index i 6-6, function f 7-7"
+}
+
+test "Markdown: sections by their headings, with fences passed over and repeats told apart by what they are under" {
+    assert shown("a.md", "---\nx: 1\n---\n# Log #\n\n## 2.0\n### Fixed\na\n\n## 1.0\n### Fixed\n```sh\n# no\n```\n#no\n") == "Log 4-4, 2.0 6-6, 2.0 / Fixed 7-8, 1.0 10-10, 1.0 / Fixed 11-15"
+    assert shown("a.md", "no heading\n") == "whole"
+}
+
+test "names are found in these languages, but not in their strings and comments" {
+    let s = changed([("a.blood", "namespace a\npriv fn run(x: u64) -> str { \"run $${run(x)}\" } // run\n"), ("a.rs", "fn run() { run(); \"run\"; }\n"), ("a.py", "def run(): run() # run\n")])
+    assert shown_at(s, "a.blood", 2, 8, "run") == "=a.blood:2:8 a.blood:2:36"
+    assert shown_at(s, "a.rs", 1, 3, "run") == "=a.rs:1:3 a.rs:1:11"
+    assert shown_at(s, "a.py", 1, 4, "run") == "=a.py:1:4 a.py:1:11"
+}

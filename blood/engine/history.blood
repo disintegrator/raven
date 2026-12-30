@@ -1,0 +1,341 @@
+// How the code came to be: who last changed a line, the commits that shaped some lines, and what one did.
+namespace raven.engine
+
+/// A commit that changed this many files is a sweeping one: a rename, a formatter, a migration.
+priv const SWEEPING_FILES: u64 = 400
+priv const MAX_ENTRIES: u64 = 50
+priv const MAX_COMMIT_FILES: u64 = 200
+priv const HISTORY_NS: u64 = 60_000_000_000
+priv const MAX_HISTORY_BYTES: u64 = 16_777_216
+
+/// Who wrote a commit, and when, in seconds as Git prints them.
+priv struct Written { author: str = "", seconds: str = "" }
+
+/// `feat: add x (#12)` is of pull request 12, and so is `Merge pull request #12 from a/b`.
+priv fn brief(sha: str, subject: str, by: Written) -> raven.contract.CommitBrief {
+    let shown = subject.trim()
+    let number: Option<u64> = .None
+    if shown.ends_with(")") && (try shown.rfind("(#")) is .Ok(open) {
+        if digits(shown[open + 2..shown.len() - 1]) is .Some(n) {
+            number = .Some(n)
+            shown = shown[0..open].clone().trim()
+        }
+    } else if shown.starts_with("Merge pull request #") {
+        let end = skip_digits(shown, 20)
+        number = digits(shown[20..end])
+    }
+    raven.contract.CommitBrief { sha: sha.clone(), subject: shown, pull_request: number, author: by.author.clone(), at_ms: (std.num.parse_u64(by.seconds.trim()) ?? 0) * 1000 }
+}
+
+priv fn skip_digits(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && digit(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn digits(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 12 || skip_digits(s, 0) != s.len() { return .None }
+    .Some(std.num.parse_u64(s) ?? return .None)
+}
+
+/// The base's commit, and the path the file had there.
+priv fn at_base(s: raven.contract.Snapshot, path: str) -> (str, str) fails { Fault } {
+    let commit = s.change.base.commit.clone() ?? fail Fault.Refused { why: "There is no history before the first commit." }
+    let was = path.clone()
+    if file_in(s, path) is .Some(f) {
+        if f.base_blob is .None { fail .Refused { why: "$path is new, so it has no history yet." } }
+        if f.old_path is .Some(old) { was = old.clone() }
+    }
+    if !is_tree_path(was) { fail not_there(path) }
+    (commit, was)
+}
+
+/// The commits the repository asks blame to pass over, by `.git-blame-ignore-revs` at base.
+priv fn ignored_commits(place: Place, tree: str) -> Vec<str> needs { std.sys.Process } fails { Fault } {
+    let out: Vec<str> = []
+    for (_, t) in unchanged_texts(place, tree, [".git-blame-ignore-revs"])? {
+        for l in t.split("\n") {
+            let word = l.split("#")[0].trim()
+            if (word.len() == 40 || word.len() == 64) && std.enc.is_lower_hex(word) && out.len() < 10_000 { out.push(word) }
+        }
+    }
+    out
+}
+
+priv fn blame_at(s: raven.contract.Snapshot, path: str) -> raven.contract.Blame needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Fault } {
+    let place = checkout(s.change.root)?
+    let (commit, was) = at_base(s, path)?
+    let size = (find_blobs(place, ["$commit:$was"])?[0] ?? fail not_there(path)).1
+    if size > MAX_FILE_BYTES { fail .Refused { why: "$path is too large to show." } }
+    let ignored = ignored_commits(place, s.change.base.tree)?
+    let args: Vec<str> = ["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "-w", "--root", "--no-textconv"]
+    let said: Option<Vec<u8>> = .None
+    if !ignored.is_empty() {
+        let tmp = temporary()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file = std.path.join(tmp.path(), "ignored")
+        std.sys.write_text(file, "${std.text.join(ignored, "\n")}\n") catch { std.sys.IoError { .. } => fail Fault.Disk { path: file } }
+        // One that is not in this clone makes Git refuse them all.
+        said = try { .Some(git(place, "find who changed it", joined(args, ["--ignore-revs-file", file, commit.clone(), "--", was.clone()]), HISTORY_NS, MAX_PATCH_BYTES)?) } catch {
+            Fault.Git { .. } => .None,
+            _ => ?,
+        }
+    }
+    let answer = if said is .Some(b) { b.clone() } else { git(place, "find who changed it", joined(args, [commit.clone(), "--", was.clone()]), HISTORY_NS, MAX_PATCH_BYTES)? }
+    parse_blame(text(answer), path, commit)
+}
+
+/// Reads `git blame --porcelain`: for each line `id was now [count]`, the first time also what the commit is,
+/// and then the line after a tab.
+priv fn parse_blame(said: str, path: str, at: str) -> raven.contract.Blame {
+    let commits: Vec<raven.contract.CommitBrief> = []
+    let index: Map<str, u64> = Map.new()
+    let runs: Vec<raven.contract.BlameRun> = []
+    let current: u64 = 0
+    let author = ""
+    let time = ""
+    let number: u64 = 0
+    for l in said.split("\n") {
+        if l.starts_with("\t") {
+            let n = runs.len()
+            if n > 0 && runs[n - 1].commit == current && runs[n - 1].end + 1 == number { runs[n - 1].end = number } else { runs.push(raven.contract.BlameRun { start: number, end: number, commit: current }) }
+        } else if l.starts_with("author ") {
+            author = l[7..].clone()
+        } else if l.starts_with("author-time ") {
+            time = l[12..].clone()
+        } else if l.starts_with("summary ") {
+            let sha = commits[current].sha.clone()
+            commits[current] = brief(sha, l[8..].clone(), Written { author: author.clone(), seconds: time.clone() })
+        } else {
+            let words = l.split(" ")
+            if words.len() < 3 || words[0].len() < 40 || !std.enc.is_lower_hex(words[0]) { continue }
+            number = std.num.parse_u64(words[2]) ?? continue
+            current = if index.lookup(words[0]) is .Some(i) { i } else {
+                index.insert(words[0].clone(), commits.len())
+                commits.push(brief(words[0], "", Written {}))
+                commits.len() - 1
+            }
+        }
+    }
+    raven.contract.Blame { path: path.clone(), at: at.clone(), runs, commits }
+}
+
+priv fn history_at(s: raven.contract.Snapshot, path: str, lines: raven.contract.Lines) -> raven.contract.LineHistory needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let place = checkout(s.change.root)?
+    let (commit, was) = at_base(s, path)?
+    let (_, size) = find_blobs(place, ["$commit:$was"])?[0] ?? fail not_there(path)
+    if size > MAX_FILE_BYTES { fail .Refused { why: "$path is too large to show." } }
+    if lines.start == 0 || lines.end < lines.start { fail .Refused { why: "Those are no lines of $path." } }
+    // Git counts from the last line when there are fewer, and refuses when it starts past it.
+    let said = text(git(place, "follow the lines", ["log", "--no-color", "--no-ext-diff", "--no-textconv", "--no-decorate", "--no-notes", "--date-order", "-n${MAX_ENTRIES + 1}", "--format=%x1e%H%x1f%at%x1f%an%x1f%s", "-L", "${lines.start},${lines.end}:$was", commit], HISTORY_NS, MAX_HISTORY_BYTES)?)
+    let ignored = ignored_commits(place, s.change.base.tree)?
+    let entries: Vec<raven.contract.HistoryEntry> = []
+    // A line of a patch never starts with the mark, whatever the code has in it.
+    let chunks = "\n$said".split("\n\u{1e}")
+    for i in 1..chunks.len() {
+        if entries.len() == MAX_ENTRIES { break }
+        let eol = chunks[i].find("\n") ?? chunks[i].len()
+        let words = chunks[i][0..eol].clone().split("\u{1f}")
+        if words.len() < 4 { continue }
+        let subject = std.text.join([words[k].clone() for k in 3..words.len()], "\u{1f}")
+        entries.push(raven.contract.HistoryEntry { commit: brief(words[0], subject, Written { author: words[2].clone(), seconds: words[1].clone() }), hunks: loose_hunks(chunks[i][eol..])?, files: 0, sweeping: false, ignored: ignored.contains(words[0]) })
+    }
+    let counts = files_changed(place, [e.commit.sha.clone() for e in entries])?
+    for i in 0..entries.len() {
+        let n = counts.lookup(entries[i].commit.sha) ?? 0
+        entries[i].files = n
+        entries[i].sweeping = n >= SWEEPING_FILES
+    }
+    raven.contract.LineHistory { path: path.clone(), lines, entries, more: chunks.len() > MAX_ENTRIES + 1 }
+}
+
+/// How many files each commit changed. By name only: nothing is compared.
+priv fn files_changed(place: Place, shas: Vec<str>) -> Map<str, u64> needs { std.sys.Process } fails { Fault } {
+    let out: Map<str, u64> = Map.new()
+    for sha in shas {
+        let said = try { git(place, "count its files", ["diff-tree", "--root", "-r", "--no-commit-id", "--name-only", "-z", "--no-renames", "-m", "--first-parent", sha.clone()], READ_NS, MAX_LISTING_BYTES)? } catch {
+            // More names than that is sweeping, whatever the number.
+            Fault.TooLarge { .. } => { out.insert(sha.clone(), 100_000); continue },
+            _ => ?,
+        }
+        out.insert(sha.clone(), std.bytes.count_byte(said, 0))
+    }
+    out
+}
+
+/// The hunks of a patch of one file, or of the same lines of one.
+priv fn loose_hunks(patch: str) -> Vec<raven.contract.Hunk> fails { Fault } {
+    let p = Patch {}
+    let bytes: [u8] = patch
+    let rows = diff.patch_rows(bytes)
+    while rows.next() is .Some(row) {
+        if !p.hunks.is_empty() || row is .HunkHeader { .. } { take_row(mut p, row, bytes)? }
+    }
+    std.mem.take(mut p.hunks)
+}
+
+/// From one text to another, with three lines around each change.
+pub fn diff_texts(was: str, now: str) -> Vec<raven.contract.Hunk> {
+    let patch = diff.format_unified(was, now, "a", "b", 3)
+    loose_hunks(std.text.from_utf8_lossy(patch.view_of())) ?? []
+}
+
+priv fn full_id(place: Place, sha: str) -> str needs { std.sys.Process } fails { Fault } {
+    if sha.len() < 7 || sha.len() > 64 || !std.enc.is_lower_hex(sha) { fail .Refused { why: "That is no commit's id." } }
+    commit_of(place, sha)? ?? fail Fault.Refused { why: "Commit $sha is not in this clone." }
+}
+
+priv fn first_parent_tree(place: Place, id: str) -> (Vec<str>, str) needs { std.sys.Process } fails { Fault } {
+    let parents = line(git(place, "read a commit", ["log", "-1", "--no-decorate", "--no-notes", "--format=%P", id.clone()], READ_NS, 65_536)?).split(" ")
+    let known = [p.clone() for p in parents if !p.is_empty()]
+    if known.is_empty() || commit_of(place, known[0])? is .None {
+        return (known, line(git(place, "name the empty tree", ["hash-object", "-t", "tree", "--stdin"], READ_NS, 4096)?))
+    }
+    let first = known[0].clone()
+    (known, first)
+}
+
+priv fn commit_at(root: str, sha: str) -> raven.contract.Commit needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let place = checkout(root)?
+    let id = full_id(place, sha)?
+    let (parents, from) = first_parent_tree(place, id)?
+    let said = text(git(place, "read a commit", ["log", "-1", "--no-decorate", "--no-notes", "--no-color", "--format=%an%x1f%ae%x1f%at%x1f%s%x1f%b", id.clone()], READ_NS, 1_048_576)?).split("\u{1f}")
+    if said.len() < 5 { fail .Unreadable { what: "answer about a commit" } }
+    let body = std.text.join([said[k].clone() for k in 4..said.len()], "\u{1f}").trim()
+    let files = numstat(text(diff_tree(place, ["--numstat", "-z"], from, id, MAX_LISTING_BYTES)?))
+    let total = files.len()
+    while files.len() > MAX_COMMIT_FILES { let _ = files.pop() ?? break }
+    let b = brief(id, said[3], Written { author: said[0].clone(), seconds: said[2].clone() })
+    let home = github_home(place)?
+    raven.contract.Commit {
+        url: if home is .Some(h) { .Some("https://github.com/$h/commit/$id") } else { .None },
+        pull_request_url: if home is .Some(h) && b.pull_request is .Some(n) { .Some("https://github.com/$h/pull/$n") } else { .None },
+        commit: b,
+        body,
+        author_email: said[1].clone(),
+        parents,
+        files,
+        files_total: total,
+    }
+}
+
+priv fn commit_file_at(root: str, sha: str, path: str) -> raven.contract.FileContent needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let place = checkout(root)?
+    let id = full_id(place, sha)?
+    let (_, from) = first_parent_tree(place, id)?
+    let entry: Vec<Entry> = [e.clone() for e in parse_listing(diff_tree(place, ["--raw", "-z", "--no-abbrev"], from, id, MAX_LISTING_BYTES)?)? if e.path == path]
+    if entry.is_empty() || !is_tree_path(path) { fail .Refused { why: "That commit didn't change $path." } }
+    let e = entry[0].clone()
+    if e.base_mode == "160000" || e.head_mode == "160000" { fail .Refused { why: "$path is a submodule." } }
+    let args: Vec<str> = ["--patch", "--unified=3", "--inter-hunk-context=0"]
+    // Both names, so that a rename still is one.
+    let only: Vec<str> = if e.old_path is .Some(old) { [old.clone(), path.clone()] } else { [path.clone()] }
+    let patches = parse_patch(diff_paths(place, args, from, id, only, MAX_PATCH_BYTES)?, entry)?
+    let ids = [b.clone() for b in [e.base_blob.clone() ?? "", e.head_blob.clone() ?? ""] if !b.is_empty()]
+    for f in find_blobs(place, ids)? { if f is .Some((_, size)) && size > MAX_FILE_BYTES { fail .Refused { why: "$path is too large to show." } } }
+    let blobs = Blobs { sizes: Map.new(), bytes: blob_bytes(place, ids)? }
+    let base = side_bytes(e.base_blob, blobs)
+    let head = side_bytes(e.head_blob, blobs)
+    if patches[0].binary || has_nul(base) || has_nul(head) { fail .Refused { why: "$path is not text." } }
+    colored(raven.contract.FileContent { path: path.clone(), lossy: !(valid(base) && valid(head)), base: decode(base), head: decode(head), hunks: std.mem.take(mut patches[0].hunks) })
+}
+
+// GitHub --------------------------------------------------------------------------------------------
+
+/// `owner/name` when origin is on GitHub.
+priv fn github_home(place: Place) -> Option<str> needs { std.sys.Process } fails { Fault } {
+    github_name(asked(place, "read its remotes", ["remote", "get-url", "origin"])? ?? "")
+}
+
+priv fn github_name(url: str) -> Option<str> {
+    let rest = url.trim()
+    if (try rest.find("://")) is .Ok(i) {
+        let scheme = rest[0..i].clone()
+        if !(scheme == "https" || scheme == "http" || scheme == "ssh" || scheme == "git") { return .None }
+        rest = rest[i + 3..].clone()
+    } else if !rest.contains("@") || !rest.contains(":") {
+        return .None
+    }
+    // Whatever signs in is dropped, never shown.
+    let slash = rest.find("/") ?? return .None
+    if (try rest[0..slash].clone().rfind("@")) is .Ok(at) { rest = rest[at + 1..].clone() }
+    for host in ["github.com/", "github.com:", "ssh.github.com:443/"] {
+        if !rest.starts_with(host) { continue }
+        let path = rest[host.len()..].clone()
+        while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+        if path.ends_with(".git") { path = path[0..path.len() - 4].clone() }
+        let parts = path.split("/")
+        if parts.len() != 2 { return .None }
+        for p in parts {
+            if p.is_empty() || p == "." || p == ".." || p.starts_with("-") { return .None }
+            for i in 0..p.len() { if !(word_byte(p.byte(i)) || p.byte(i) == '-' || p.byte(i) == '.') || p.byte(i) >= 128 || p.byte(i) == '$' { return .None } }
+        }
+        return .Some(path)
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct GhPull {
+    number: u64
+    title: str
+    body: Option<str> = .None
+    url: str
+    author: Option<GhAuthor> = .None
+    state: str
+    @std.Json(rename: "baseRefName") base: str
+}
+
+@derive(std.Json)
+priv struct GhAuthor { login: str = "" }
+
+priv const PULL_FIELDS: str = "number,title,body,url,author,state,baseRefName"
+
+priv fn pull_request_by_number(place: Place, number: u64) -> raven.contract.PullRequest needs { std.sys.Process } fails { Fault } {
+    let home = github_home(place)? ?? fail Fault.Refused { why: "This repository's origin is not on GitHub." }
+    let said = gh(place, ["pr", "view", "$number", "--repo", home, "--json", PULL_FIELDS.clone()])?
+    shown_pull(std.json.decode<GhPull>(said) ?? fail Fault.Refused { why: "GitHub's answer could not be read." })
+}
+
+priv fn pull_request_of_branch(place: Place) -> Option<raven.contract.PullRequest> needs { std.sys.Process } fails { Fault } {
+    let .Some(home) = github_home(place)? else { return .None }
+    let .Some(branch) = asked(place, "find the branch", ["symbolic-ref", "--quiet", "--short", "HEAD"])? else { return .None }
+    let said = gh(place, ["pr", "list", "--repo", home, "--head=$branch", "--state", "all", "--limit", "10", "--json", PULL_FIELDS.clone()])?
+    let found = std.json.decode<Vec<GhPull>>(said) ?? fail Fault.Refused { why: "GitHub's answer could not be read." }
+    for p in found { if p.state == "OPEN" { return .Some(shown_pull(p.clone())) } }
+    if found.is_empty() { .None } else { .Some(shown_pull(found[0].clone())) }
+}
+
+priv fn shown_pull(move p: GhPull) -> raven.contract.PullRequest {
+    raven.contract.PullRequest {
+        number: p.number,
+        title: p.title.clone(),
+        body: p.body.clone() ?? "",
+        url: if p.url.starts_with("https://") { p.url.clone() } else { "" },
+        author: if p.author is .Some(a) { a.login.clone() } else { "" },
+        state: p.state.clone(),
+        base: p.base.clone(),
+    }
+}
+
+/// Runs GitHub's own command, signed in as whoever uses it.
+priv fn gh(place: Place, args: Vec<str>) -> str needs { std.sys.Process } fails { Fault } {
+    let cmd = std.sys.command("gh")
+    // Not in the checkout: its settings are nothing to this.
+    cmd.cwd = "/"
+    cmd.env = .Some(joined(place.env, ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1"]))
+    cmd.args = args.clone()
+    cmd.timeout_ns = 15_000_000_000
+    let nothing = std.bytes.Bytes.new()
+    text(run(cmd, "ask GitHub", nothing, 15_000_000_000, 8_388_608) catch {
+        Fault.Git { detail, .. } => fail Fault.Refused { why: if detail == "it could not be run" {
+            "The GitHub command (gh) is not installed here."
+        } else if detail.contains("auth login") {
+            "The GitHub command is not signed in. Run gh auth login."
+        } else {
+            "GitHub said no: $detail"
+        } },
+        Fault.TimedOut { .. } => fail Fault.Refused { why: "GitHub did not answer within 15 seconds." },
+        _ => ?,
+    })
+}
