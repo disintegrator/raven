@@ -50,6 +50,11 @@ test('the bar under the header says what asking does, and what became of it', ()
   assert.deepEqual(askInWords(3, 1, idle), { text: 'You have 3 follow-ups to ask. No agent is waiting for this review now: they go to the next that asks.', label: 'Ask 3 follow-ups' });
   assert.deepEqual([askInWords(0, 1, idle), askInWords(0, 2, idle)], [{ text: 'A follow-up you asked waits for an agent to ask for this review.' }, { text: '2 follow-ups you asked wait for an agent to ask for this review.' }]);
   assert.equal(askInWords(0, 0, waiting), undefined);
+  // Beside a conversation they go there at once, those asked elsewhere that no agent took with them.
+  const beside = { waiting: false, who: 'This conversation', direct: true, followups: true };
+  assert.deepEqual(askInWords(1, 1, beside), { text: 'You have 2 follow-ups to ask. They go to this conversation, once you have seen what is sent.', label: 'Ask 2 follow-ups' });
+  assert.equal(askInWords(0, 0, beside), undefined);
+  assert.equal(askedInWords(1, true, beside), 'Asked 1 follow-up: this conversation has it.');
   assert.deepEqual([askedInWords(1, true, waiting), askedInWords(2, false, idle), askedInWords(0, false, idle)], [
     'Asked 1 follow-up: an agent has it.',
     'Asked 2 follow-ups. They go to an agent when one next asks for this review.',

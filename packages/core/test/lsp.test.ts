@@ -2,7 +2,8 @@
 // to the next command, staying up when a server does not, the memory budget, and what a repository
 // can and cannot decide about what runs.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -485,4 +486,44 @@ test('a place outside the repository is named by what it is part of', () => {
   assert.deepEqual(outsidePlace('bundled:///libs/lib.es2015.promise.d.ts', 'Promise', home), { module: "TypeScript's built-in library", kind: 'std', label: 'lib.es2015.promise.d.ts' });
   assert.deepEqual(at('/home/ada/.cargo/registry/src/index.crates.io-6f17d22bba15001f/serde-1.0.219/src/de/mod.rs'), { module: 'serde', kind: 'dependency', label: 'serde/src/de/mod.rs', docs: 'https://docs.rs/serde/1.0.219' });
   assert.deepEqual(at('/home/ada/other/project/lib.zig'), { module: '~/other/project', kind: 'dependency', label: '~/other/project/lib.zig' });
+});
+
+test("a server has a group of its own, or its host's; there only the process started here is signalled, and the rest hears its input end", async () => {
+  const { place } = project();
+  const dir = scratch();
+  const launcher = join(dir, 'launch.sh');
+  // The server is the launcher's child, and holds the input the launcher was given.
+  writeFileSync(launcher, `#!/bin/sh\nexec 3<&0\n"${process.execPath}" "${FAKE}" <&3 &\necho $! > "${dir}/child"\nwait\n`);
+  chmodSync(launcher, 0o755);
+  const row = (what: string, pid: number) => {
+    try {
+      return execFileSync('ps', ['-o', `${what}=`, '-p', String(pid)], { encoding: 'utf8' }).trim();
+    } catch {
+      return '';
+    }
+  };
+  for (const inheritGroup of [false, true]) {
+    const b = broker(settings([{ name: 'go', commands: [[launcher]] }]), inheritGroup ? { inheritGroup } : {});
+    const { session } = await b.acquire(place, 'square.go');
+    const child = Number(readFileSync(join(dir, 'child'), 'utf8'));
+    const group = inheritGroup ? row('pgid', process.pid) : String(session.pid);
+    assert.deepEqual([row('pgid', session.pid!), row('pgid', child)], [group, group]);
+    await b.dispose();
+    const gone = () => ['', 'Z'].includes(row('stat', child).slice(0, 1));
+    for (const end = Date.now() + 2000; !gone() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(gone(), 'what the launcher started has gone too');
+  }
+});
+
+test('shutting down stops a server that is still starting, without waiting for it to answer', async () => {
+  const { place } = project();
+  const log = join(scratch(), 'log');
+  const b = broker(settings([{ name: 'go', env: { FAKE_LSP_MODE: 'never-ready', FAKE_LSP_LOG: log } }]));
+  const refused = assert.rejects(b.acquire(place, 'square.go'), Unavailable);
+  for (const end = Date.now() + 5000; !existsSync(log) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+  const from = Date.now();
+  await b.dispose();
+  assert.ok(Date.now() - from < 4000, 'not the 30 seconds it had to answer');
+  await refused;
+  assert.deepEqual(b.status().filter((s) => s.state === 'starting'), []);
 });

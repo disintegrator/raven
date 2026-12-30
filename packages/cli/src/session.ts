@@ -108,6 +108,34 @@ export class ReviewSession {
     }, () => undefined);
   }
 
+  /** The change as the page opens it: everything since the base, or committed work only, with the review's title. */
+  async openPage(scope: unknown): Promise<ChangeSetSummary & { title: string; pullRequest?: number }> {
+    const summary = await this.open(scope);
+    const t = this.target;
+    return {
+      ...summary,
+      title: t.title ?? `${summary.worktree ? 'Working tree' : summary.head} against ${summary.baseRef}`,
+      ...(t.pullRequest ? { pullRequest: t.pullRequest } : {}),
+    };
+  }
+
+  /** One method of the protocol, as the page calls it. */
+  async rpc(name: string, input: Record<string, unknown>): Promise<unknown> {
+    if (!Object.hasOwn(methods, name)) throw new HttpError(404, `Unknown method ${name}.`);
+    const method = name as MethodName;
+    // Calls that name a folder are about this review's repository, whatever they say.
+    const parsed = methods[method].input.safeParse('dir' in input ? { ...input, dir: this.target.dir } : input);
+    if (!parsed.success) throw new HttpError(400, parsed.error.message);
+    return (this.table[method] as (i: unknown) => Promise<unknown>)(parsed.data);
+  }
+
+  /** The review as one file, for the page to save on the reader's machine. */
+  async share(changeSetId: string): Promise<{ name: string; html: string }> {
+    const t = this.target;
+    const { name, html } = await shareFile(this.engine, changeSetId, { ...(t.title ? { title: t.title } : {}), ...(t.pullRequest ? { pullRequest: t.pullRequest } : {}) });
+    return { name, html };
+  }
+
   private async open(scope: unknown): Promise<ChangeSetSummary> {
     const t = this.target;
     const summary = await this.engine.open({
@@ -228,6 +256,20 @@ export class ReviewSession {
     return (await this.open(undefined)).id;
   }
 
+  /**
+   * A change set of the review these follow-ups are in. That is any of this one's, but on a detached
+   * head: there all of the work and committed work only are kept as two reviews, so both are looked in.
+   */
+  async changeSetWith(followups: readonly string[]): Promise<string> {
+    if (!this.target.reviewId) {
+      for (const scope of ['all', 'committed']) {
+        const { id } = await this.open(scope);
+        if ((await this.engine.threads(id)).some((t) => t.followups.some((f) => followups.includes(f.id)))) return id;
+      }
+    }
+    return this.anyChangeSet();
+  }
+
   /** Runs one handing over after the one before it. */
   private inTurn<T>(work: () => Promise<T>): Promise<T> {
     const next = this.handing.then(work);
@@ -313,7 +355,7 @@ export class ReviewSession {
     const ids = takenBy ? askedIn(asked) : [];
     if (takenBy) await this.engine.takeFollowups(await this.anyChangeSet(), ids, takenBy);
     if (!taken || !answer) return { answer: false, followups: ids.length };
-    if (answer.decision === 'commented') await this.engine.markSent(this.changeSet!, answer.comments.map((c) => c.id), 'command');
+    if (answer.decision === 'commented') await this.engine.kept(this.changeSet!).markSentAs(answer.comments, 'command');
     this.ready = undefined;
     if (this.options.answers === 'once') this.closed = true;
     return { answer: true, followups: ids.length };
@@ -357,15 +399,7 @@ export class ReviewSession {
     if (this.closed) throw new HttpError(410, 'This review has been answered and is closed.');
     const input = await body(req);
 
-    if (path === '/api/open') {
-      const summary = await this.open(input.scope);
-      const t = this.target;
-      return send(res, 200, {
-        ...summary,
-        title: t.title ?? `${summary.worktree ? 'Working tree' : summary.head} against ${summary.baseRef}`,
-        ...(t.pullRequest ? { pullRequest: t.pullRequest } : {}),
-      });
-    }
+    if (path === '/api/open') return send(res, 200, await this.openPage(input.scope));
     if (path === '/api/answers') {
       if (!this.options.answers) throw new HttpError(404, 'This review is not answered to anybody.');
       return send(res, 200, {
@@ -385,22 +419,11 @@ export class ReviewSession {
       const { followups } = asked.length ? await this.deliver() : { followups: 0 };
       return send(res, 200, { asked: asked.length, delivered: followups > 0 });
     }
-    if (path === '/api/share') {
-      // The review as one file, for the page to save on the reader's machine.
-      const t = this.target;
-      const { name, html } = await shareFile(this.engine, String(input.changeSetId ?? ''), { ...(t.title ? { title: t.title } : {}), ...(t.pullRequest ? { pullRequest: t.pullRequest } : {}) });
-      return send(res, 200, { name, html });
-    }
+    if (path === '/api/share') return send(res, 200, await this.share(String(input.changeSetId ?? '')));
     if (path === '/api/take-back') {
       this.ready = undefined;
       return send(res, 200, {});
     }
-    const name = path.replace(/^\/api\/rpc\//, '') as MethodName;
-    if (!(name in methods)) throw new HttpError(404, `Unknown method ${name}.`);
-    // Calls that name a folder are about this review's repository, whatever they say.
-    const parsed = methods[name].input.safeParse('dir' in input ? { ...input, dir: this.target.dir } : input);
-    if (!parsed.success) throw new HttpError(400, parsed.error.message);
-    const call = this.table[name] as (i: unknown) => Promise<unknown>;
-    return send(res, 200, await call(parsed.data));
+    return send(res, 200, await this.rpc(path.replace(/^\/api\/rpc\//, ''), input));
   }
 }

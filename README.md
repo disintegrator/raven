@@ -136,6 +136,12 @@ Skills extension, so a harness that supports it needs nothing else.
 [`docs/mcp.md`](docs/mcp.md) has the rest: how a review goes, how long a call waits, and what
 Claude Code does with a wait that runs as a task.
 
+## Inside another program
+
+`raven host` serves the review of a checkout to a program that shows it in a window of its own, over
+standard input and output, with nothing left running when that program ends it. Pi Roam's Raven pane
+is one. [`docs/host.md`](docs/host.md) is the protocol, for whoever writes another.
+
 ## Configuration
 
 Settings are one TOML file that belongs to you: `~/.config/raven/config.toml`, on macOS too (or

@@ -1,8 +1,10 @@
 // Browser entry for `raven review` and `raven serve`: a ReviewClient over fetch, and the review app
 // mounted with it. The app keeps its place in the page's address, where the page's key and its
-// theme are, and stay.
+// theme are, and stay. In a frame of another program's page (raven host) the client is hosted.ts's, and
+// the app keeps its place in memory: the frame has no address of its own.
 import { mountReview } from '@raven/ui/app';
 import { DARK_THEME, LIGHT_THEME, type Answered, type AnswerState, type ReviewClient } from '@raven/ui';
+import { hostedClient } from './hosted.ts';
 
 export interface PageConfig {
   dir: string;
@@ -13,7 +15,10 @@ export interface PageConfig {
   /** Set when a command can ask for this review's answer: who that is, to start a sentence. */
   answers: { who: string } | null;
 }
-const config = (window as unknown as { __REVIEW__: PageConfig }).__REVIEW__;
+const given = (window as unknown as { __REVIEW__: PageConfig | { hosted: true } }).__REVIEW__;
+const hosted = 'hosted' in given;
+/** Only a page of raven's own server calls it. */
+const config = given as PageConfig;
 
 /** Set once the review is answered: the server then goes away, and that is not a fault to report. */
 let answered = false;
@@ -61,7 +66,7 @@ const closing = <T extends Answered>(result: T): T => {
   return result;
 };
 
-const client: ReviewClient = {
+const served = (): ReviewClient => ({
   dir: config.dir,
   call: (method, input) => post(`/api/rpc/${method}`, input),
   openChange: (scope) => post('/api/open', { scope }),
@@ -82,7 +87,7 @@ const client: ReviewClient = {
         },
       }
     : {}),
-};
+});
 
 // The theme follows the system, live, unless the link names one (?theme=light or dark).
 const named = new URLSearchParams(location.search).get('theme');
@@ -92,10 +97,13 @@ const paint = () => {
   document.documentElement.style.background = document.body.style.background = theme().surface0;
 };
 paint();
-const app = mountReview(document.getElementById('app')!, client, theme(), { place: 'address', base: config.base, keep: ['t', 'theme'] });
-if (!named) {
+const mount = (client: ReviewClient) => {
+  const app = mountReview(document.getElementById('app')!, client, theme(), hosted ? { place: 'memory' } : { place: 'address', base: config.base, keep: ['t', 'theme'] });
+  if (named) return;
   prefersLight.addEventListener('change', () => {
     paint();
     app.setTheme(theme());
   });
-}
+};
+if (hosted) void hostedClient().then(mount);
+else mount(served());

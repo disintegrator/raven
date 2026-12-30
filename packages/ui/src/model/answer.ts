@@ -20,6 +20,11 @@ export function waitingInWords(a: AnswerState | undefined, unsent: number): { re
 /** What giving the answer does, and the button that gives it: n comments, or approval when there are none. */
 export function answerInWords(a: AnswerState | undefined, n: number): { explain: string; label: string } {
   const them = inSentence(a?.who ?? 'A command');
+  if (a?.direct) {
+    return n
+      ? { explain: `${n === 1 ? 'This comment goes' : `These ${n} comments go`} to ${them}, once you have seen what is sent. The review stays open.`, label: `Send ${comments(n)}` }
+      : { explain: `With no comments to send, your answer is approval. It goes to ${them}, once you have seen what is sent.`, label: 'Approve with no comments' };
+  }
   const waiting = !!a?.waiting;
   const explain = waiting
     ? n

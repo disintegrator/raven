@@ -55,10 +55,13 @@ export function pageScript(): Promise<string> {
   return (bundled ??= browserScript('main').then((text) => text.replace(/<\/script/gi, '<\\/script')));
 }
 
-/** A review's page: the app, and what it needs to know to call back. Its scripts run only with the nonce of the response. */
-export function pageHtml(script: string, config: unknown, title: string, nonce: string): string {
+/**
+ * A review's page: the app, and what it needs to know to call back. Its scripts run only with the nonce
+ * of the response. A page that is served by somebody else carries its content policy itself.
+ */
+export function pageHtml(script: string, config: unknown, title: string, nonce: string, policy?: string): string {
   const json = JSON.stringify(config).replace(/</g, '\\u003c');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/[<&]/g, '')}</title>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${policy ? `<meta http-equiv="Content-Security-Policy" content="${policy}">` : ''}<title>${title.replace(/[<&]/g, '')}</title>
 <style nonce="${nonce}">html,body{margin:0;height:100%;background:#181B1A}#app{position:fixed;inset:0}</style></head>
 <body><div id="app"></div><script nonce="${nonce}">window.__REVIEW__=${json}</script><script nonce="${nonce}">${script}</script></body></html>`;
 }
