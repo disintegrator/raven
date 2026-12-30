@@ -1,0 +1,10 @@
+/// One review, over standard input and output. See `docs/host.md`.
+Package {
+    name: "raven.host"
+    version: "0.1.0"
+    caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Random]
+    deps: [
+        Dep { name: "raven.contract" }
+        Dep { name: "raven.engine", caps: [.Process, .Fs, .Env], allow_ffi: true }
+    ]
+}

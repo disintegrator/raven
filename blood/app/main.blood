@@ -2,35 +2,69 @@ namespace raven
 
 @derive(cli.Command)
 priv struct Args {
-    @cli.Command(positional: true, help: "snapshot: print the change as JSON") verb: str
+    @cli.Command(positional: true, help: "snapshot: print the change as JSON. host: one review over standard input and output") verb: str
     @cli.Command(value_name: "DIR", default: ".", help: "a folder in the checkout") repo: str
     @cli.Command(value_name: "REV", help: "the commit to compare against (default: HEAD)") base: Option<str>
     @cli.Command(value_name: "REV", help: "the commit to compare (default: the working tree)") head: Option<str>
-    @cli.Command(help: "leave out the text of the files") overview: bool
+    @cli.Command(help: "snapshot: leave out the text of the files") overview: bool
+    @cli.Command(value_name: "DIR", help: "host: keep reviews here (default: raven-blood in XDG_STATE_HOME or ~/.local/state)") state: Option<str>
+    @cli.Command(help: "host: speak for an agent, which can look, show and reply, and nothing else") agent: bool
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, raven.engine.Source.Git } {
         try {
             let args = cli.parse<Args>(std.os.args())?
-            if args.verb != "snapshot" {
-                std.sys.Stdio.eprintln("raven: no such command: ${args.verb}")
-                return 2
-            }
-            let target = raven.engine.Target { dir: args.repo.clone(), base: args.base.clone(), head: args.head.clone() }
-            let found = match try raven.engine.snapshot(target) {
-                .Ok(s) => s,
-                .Err(fault) => {
-                    std.sys.Stdio.eprintln("raven: ${fault.message()}")
-                    return 1
+            match args.verb {
+                "snapshot" => snapshot(args)?,
+                "host" => host(args)?,
+                _ => {
+                    std.sys.Stdio.eprintln("raven: no such command: ${args.verb}")
+                    2
                 },
             }
-            std.sys.Stdio.write_out(if args.overview { std.json.encode(found.change) } else { std.json.encode(found) })?
-            std.sys.Stdio.write_out("\n")?
-            0
         } catch {
-            std.sys.IoError { .. } => 1,
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("raven: could not use $path")
+                1
+            },
             u => cli.report(u),
         }
     }
+}
+
+priv fn snapshot(args: Args) -> u8 needs { raven.engine.Source, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.state is .Some(_) || args.agent { return misused("--state and --agent are for host") }
+    let target = raven.engine.Target { dir: args.repo.clone(), base: args.base.clone(), head: args.head.clone() }
+    let found = match try raven.engine.snapshot(target) {
+        .Ok(s) => s,
+        .Err(fault) => {
+            std.sys.Stdio.eprintln("raven: ${fault.message()}")
+            return 1
+        },
+    }
+    std.sys.Stdio.write_out(if args.overview { std.json.encode(found.change) } else { std.json.encode(found) })?
+    std.sys.Stdio.write_out("\n")?
+    0
+}
+
+priv fn host(args: Args) -> u8
+    needs { raven.engine.Source, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    if args.overview { return misused("--overview is for snapshot") }
+    let shelf = if args.state is .Some(dir) {
+        if dir.is_empty() { return misused("--state needs a folder") }
+        raven.host.Shelf { dir: std.sys.Fs.resolve(dir)? }
+    } else {
+        raven.host.Shelf.at_home() catch { raven.host.Refused { message, .. } => {
+            std.sys.Stdio.eprintln("raven: $message")
+            return 1
+        } }
+    }
+    raven.host.serve(raven.host.Options { repo: args.repo.clone(), base: args.base.clone(), head: args.head.clone(), shelf, agent: args.agent })?
+    0
+}
+
+priv fn misused(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("raven: $what")
+    2
 }

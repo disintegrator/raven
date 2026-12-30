@@ -1,0 +1,137 @@
+namespace raven.host
+
+/// Why a command was not carried out, for the one who sent it.
+@derive(std.Eq, std.Show)
+pub struct Refused {
+    pub code: raven.contract.FailureCode
+    pub message: str
+}
+
+/// The snapshot on screen, with where to find things in it.
+pub struct Open {
+    pub snapshot: raven.contract.Snapshot
+    /// By unit key.
+    priv units: Map<str, Spot>
+    /// By fingerprint. `.None` when more than one unit has it, so a move there would be a guess.
+    priv alone: Map<str, Option<str>>
+    /// Index in `snapshot.contents`, by path.
+    priv texts: Map<str, u64>
+}
+
+@derive(Copy)
+priv struct Spot { file: u64, unit: u64 }
+
+pub fn Open.of(move snapshot: raven.contract.Snapshot) -> Open {
+    let units: Map<str, Spot> = Map.new()
+    let alone: Map<str, Option<str>> = Map.new()
+    let texts: Map<str, u64> = Map.new()
+    for f in 0..snapshot.change.files.len() {
+        for u in 0..snapshot.change.files[f].units.len() {
+            let unit = snapshot.change.files[f].units[u]
+            units.insert(unit.key.clone(), Spot { file: f, unit: u })
+            let only: Option<str> = if alone.contains(unit.fingerprint) { .None } else { .Some(unit.key.clone()) }
+            alone.insert(unit.fingerprint.clone(), only)
+        }
+    }
+    for i in 0..snapshot.contents.len() { texts.insert(snapshot.contents[i].path.clone(), i) }
+    Open { snapshot, units, alone, texts }
+}
+
+pub fn Open.id(open: Open) -> str { open.snapshot.change.snapshot_id.clone() }
+
+pub fn Open.has_unit(open: Open, key: str) -> bool { open.units.contains(key) }
+
+pub fn Open.unit(open: Open, key: str) -> Option<raven.contract.Unit> {
+    let .Some(at) = open.units.lookup(key) else { return .None }
+    .Some(open.snapshot.change.files[at.file].units[at.unit].clone())
+}
+
+/// The path of the file that has the unit.
+pub fn Open.path_of(open: Open, key: str) -> Option<str> {
+    let .Some(at) = open.units.lookup(key) else { return .None }
+    .Some(open.snapshot.change.files[at.file].path.clone())
+}
+
+/// The unit that holds what `fingerprint` names, if exactly one does.
+pub fn Open.moved_to(open: Open, fingerprint: str) -> Option<str> {
+    let .Some(only) = open.alone.lookup(fingerprint) else { return .None }
+    only
+}
+
+pub fn Open.file(open: Open, path: str) -> Option<raven.contract.FileContent> {
+    let .Some(i) = open.texts.lookup(path) else { return .None }
+    .Some(open.snapshot.contents[i].clone())
+}
+
+/// Whether the change has the file, with or without text.
+pub fn Open.has_file(open: Open, path: str) -> bool {
+    if open.texts.contains(path) { return true }
+    for f in open.snapshot.change.files { if f.path == path { return true } }
+    false
+}
+
+/// One side of a file. `.None` when it is not there, or has no text.
+pub fn Open.text(open: Open, path: str, side: raven.contract.SideName) -> Option<str> {
+    let .Some(i) = open.texts.lookup(path) else { return .None }
+    match side {
+        .Base => open.snapshot.contents[i].base.clone(),
+        .Head => open.snapshot.contents[i].head.clone(),
+    }
+}
+
+/// What the unit shows, to keep with a mark: as it is at head, or at base when it is gone from there. A
+/// deleted declaration's file may well be at head, so for a declaration its own lines say which.
+pub fn Open.seen(open: Open, unit: raven.contract.Unit) -> Option<str> {
+    let .Some(path) = open.path_of(unit.key) else { return .None }
+    if unit.kind is .Declaration {
+        let (side, range): (raven.contract.SideName, Option<raven.contract.Lines>) = if unit.head is .Some(_) { (.Head, unit.head) } else { (.Base, unit.base) }
+        let .Some(r) = range else { return .None }
+        let .Some(text) = open.text(path, side) else { return .None }
+        return lines_of(text, r.start, r.end)
+    }
+    // What no declaration holds is spread over the file, so all of it is kept.
+    if open.text(path, .Head) is .Some(text) { .Some(text) } else { open.text(path, .Base) }
+}
+
+/// Lines `start` to `end`, from 1, without the last one's newline. `.None` when the text has fewer.
+pub fn lines_of(text: str, start: u64, end: u64) -> Option<str> {
+    if start == 0 || end < start { return .None }
+    let starts = line_starts(text)
+    if end > starts.len() { return .None }
+    let stop = if end < starts.len() { starts[end] - 1 } else if text.ends_with("\n") { text.len() - 1 } else { text.len() }
+    .Some(text[starts[start - 1]..stop].clone())
+}
+
+/// Where each line starts, in bytes. An empty text has no lines.
+priv fn line_starts(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        out.push(at)
+        at = std.bytes.find_byte(text, at, text.len(), '\n') + 1
+    }
+    out
+}
+
+/// Where `quote` is now: still at `was`, or else at the only place that has it.
+pub fn find_quote(text: str, quote: str, was: raven.contract.Lines) -> Option<raven.contract.Lines> {
+    if lines_of(text, was.start, was.end) is .Some(same) && same == quote { return .Some(was) }
+    // A blank line says nothing about where it was.
+    if quote.trim().is_empty() { return .None }
+    let found: Option<raven.contract.Lines> = .None
+    let starts = line_starts(text)
+    let tall = was.end - was.start
+    for i in 0..starts.len() {
+        let end = starts[i] + quote.len()
+        if end > text.len() || (end < text.len() && text.byte(end) != '\n') { continue }
+        if !same_bytes(text, starts[i], quote) { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(raven.contract.Lines { start: i + 1, end: i + 1 + tall })
+    }
+    found
+}
+
+priv fn same_bytes(text: str, at: u64, quote: str) -> bool {
+    for i in 0..quote.len() { if text.byte(at + i) != quote.byte(i) { return false } }
+    true
+}

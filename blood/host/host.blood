@@ -1,0 +1,255 @@
+namespace raven.host
+
+pub struct Options {
+    pub repo: str
+    pub base: Option<str> = .None
+    pub head: Option<str> = .None
+    pub shelf: Shelf
+    /// Speaks for an agent: only its commands, without the reviewer's drafts.
+    pub agent: bool = false
+}
+
+pub struct Host {
+    priv options: Options
+    priv open: Option<Open> = .None
+    /// What `open` was made from, and whether its page was told that it no longer is.
+    priv base: Option<str> = .None
+    priv head: Option<str> = .None
+    priv stale: bool = false
+    /// The record as this process last saw it, to notice what others do.
+    priv stamp: Option<Stamp> = .None
+    priv revision: u64 = 0
+    priv shows: u64 = 0
+}
+
+pub fn Host.new(move options: Options) -> Host { Host { options } }
+
+/// Answers one request. Events it gave rise to come after the answer.
+pub fn Host.handle(mut h: Host, request: raven.contract.Request) -> Vec<raven.contract.Message>
+    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let events: Vec<raven.contract.Message> = []
+    let out: Vec<raven.contract.Message> = [match try h.answer(request.command, mut events) {
+        .Ok(answer) => .Answer { id: request.id, answer },
+        .Err(why) => .Failed { id: request.id, code: why.code, message: why.message },
+    }]
+    out.append_move(move events)
+    out
+}
+
+priv fn Host.answer(mut h: Host, command: raven.contract.Command, mut events: Vec<raven.contract.Message>) -> raven.contract.Answer
+    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    if h.options.agent && !for_agents(command) {
+        fail Refused { code: .Unavailable, message: "Only the reviewer can do that." }
+    }
+    if command is .Open { base, head } { return h.reopen(base, head)? }
+    let .Some(open) = h.open else { fail Refused { code: .StaleSnapshot, message: "Nothing is open. Open the change first." } }
+    if snapshot_of(command) is .Some(id) && id != open.id() {
+        fail Refused { code: .StaleSnapshot, message: "The change was read again since. Open it to see it as it is." }
+    }
+    match command {
+        .ReadFile { path, .. } => {
+            if open.file(path) is .Some(file) { return .File { snapshot_id: open.id(), file } }
+            if open.has_file(path) { fail Refused { code: .Unavailable, message: "$path has no text to show." } }
+            fail not_found("$path is not in the change.")
+        },
+        .LookUp { from, name, .. } => {
+            if name.is_empty() || name.len() > 512 { fail bad("That is not a name.") }
+            check_place(open, from)?
+            return .Places { places: raven.engine.lookup(open.snapshot, from, name), precise: false }
+        },
+        .GoTo { place, .. } => check_place(open, place)?,
+        // Comments quote what they are about. An approval is of everything, so it has to be of what is there.
+        .Prepare { decision, .. } => if decision is .Approve { h.still_open()? },
+        _ => (),
+    }
+    h.change(command, mut events)?
+}
+
+/// Reads the change afresh. If anything fails, what was open stays open.
+priv fn Host.reopen(mut h: Host, base: Option<str>, head: Option<str>) -> raven.contract.Answer
+    needs { raven.engine.Source, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let target = raven.engine.Target {
+        dir: h.options.repo.clone(),
+        base: if base is .Some(_) { base.clone() } else { h.options.base.clone() },
+        head: if head is .Some(_) { head.clone() } else { h.options.head.clone() },
+    }
+    let snapshot = raven.engine.snapshot(target) catch { fault => fail Refused {
+        code: if fault is .NotACommit { .. } { .NotFound } else { .Failed },
+        message: fault.message(),
+    } }
+    let open = Open.of(move snapshot)
+    let id = open.snapshot.change.review_id.clone()
+    let shelf = Shelf { dir: h.options.shelf.dir.clone() }
+    shelf.make(id)?
+    let lock = shelf.lock(id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let r = shelf.load(id)?
+    let before = r.carried.clone()
+    let _ = r.carry(open)
+    // An agent looks. Only the reviewer's own process moves what they wrote.
+    if !h.options.agent && before != r.carried {
+        shelf.save(r)?
+        shelf.sweep(r)
+    }
+    h.base = target.base.clone()
+    h.head = target.head.clone()
+    h.stale = false
+    h.revision = r.revision
+    h.shows = r.shows
+    h.stamp = shelf.stamp(id)
+    let review = r.review(open, !h.options.agent)
+    let change = open.snapshot.change.clone()
+    h.open = .Some(open)
+    .Opened { change, review }
+}
+
+/// Carries out a command that changes the record: read, changed and written under one lock.
+priv fn Host.change(mut h: Host, command: raven.contract.Command, mut events: Vec<raven.contract.Message>) -> raven.contract.Answer
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let .Some(open) = h.open else { fail broken("Nothing is open.") }
+    let id = open.snapshot.change.review_id.clone()
+    let agent = h.options.agent
+    let shelf = Shelf { dir: h.options.shelf.dir.clone() }
+    let lock = shelf.lock(id)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let r = shelf.load(id)?
+    if !agent { let _ = r.carry(open) }
+    let now_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    let prepared: Option<Prepared> = .None
+    let changed = match command {
+        .SetViewed { unit, fingerprint, viewed, .. } => {
+            let seen: Option<str> = .None
+            if viewed && open.unit(unit) is .Some(u) && open.seen(u) is .Some(text) { seen = .Some(shelf.keep_seen(id, text)?) }
+            r.set_viewed(open, unit, fingerprint, viewed, seen)?
+        },
+        .SaveComment { id: which, revision, anchor, body, .. } => r.save_comment(open, which, revision, anchor, body, now_ms)?,
+        .Ask { id: which, revision, anchor, body, .. } => r.ask(open, which, revision, anchor, body, now_ms)?,
+        .Delete { id: which, revision } => { r.delete(which, revision)?; true },
+        .GoTo { place, .. } => r.go_to(place, agent),
+        .Prepare { decision, .. } => {
+            prepared = .Some(r.prepare(open, decision, nonce()?)?)
+            true
+        },
+        .Ack { ticket } => r.acknowledge(ticket)?,
+        .Reply { question, body } => r.reply(question, body, now_ms)?,
+        _ => fail broken("Not a command that changes the review."),
+    }
+    if changed { shelf.save(r)? }
+    if agent { let _ = r.carry(open) }
+    let review = r.review(open, !agent)
+    let shown = h.shows != r.shows
+    h.revision = r.revision
+    h.shows = r.shows
+    h.stamp = shelf.stamp(id)
+    if !agent {
+        // An agent moved the reviewer between this process's last look and this command.
+        if shown && r.shown is .Some(place) { events.push(.Event { event: .GoTo { place } }) }
+        // A reply is an agent's, also when it comes over the page's own line.
+        if changed && command is .Reply { .. } { events.push(.Event { event: .ReviewChanged { review: review.clone() } }) }
+    }
+    if prepared is .Some(p) { .Prepared { ticket: p.ticket, text: p.text } } else { .Review { review } }
+}
+
+/// What other processes did to the review since the last look. Costs one `stat` when nothing did.
+pub fn Host.look(mut h: Host) -> Vec<raven.contract.Message> needs { std.sys.Fs } {
+    let out: Vec<raven.contract.Message> = []
+    let .Some(open) = h.open else { return out }
+    if h.options.agent { return out }
+    let id = open.snapshot.change.review_id.clone()
+    let shelf = Shelf { dir: h.options.shelf.dir.clone() }
+    let now = shelf.stamp(id)
+    if now == h.stamp { return out }
+    h.stamp = now
+    // A record that cannot be read is said to whoever next asks for something.
+    let r = shelf.load(id) catch { Refused { .. } => return out }
+    if r.revision != h.revision {
+        let _ = r.carry(open)
+        out.push(.Event { event: .ReviewChanged { review: r.review(open, true) } })
+    }
+    if r.shows != h.shows && r.shown is .Some(place) { out.push(.Event { event: .GoTo { place } }) }
+    h.revision = r.revision
+    h.shows = r.shows
+    out
+}
+
+priv fn Host.target(h: Host) -> raven.engine.Target {
+    raven.engine.Target { dir: h.options.repo.clone(), base: h.base.clone(), head: h.head.clone() }
+}
+
+/// Refuses unless the checkout is, now, what is open. Not knowing is refused too.
+priv fn Host.still_open(h: Host) needs { raven.engine.Source } fails { Refused } {
+    let .Some(open) = h.open else { fail broken("Nothing is open.") }
+    let now = raven.engine.current_id(h.target()) catch {
+        fault => fail broken("Nothing was approved: Raven could not check that the checkout is still what you reviewed. ${fault.message()} Try again once that is put right."),
+    }
+    if now != open.id() {
+        fail Refused { code: .StaleSnapshot, message: "Nothing was approved: the checkout has changed since you opened it. Open it again and review what changed." }
+    }
+}
+
+/// Whether the checkout still is what is open. Said once for each `open`. Reads the changed files.
+pub fn Host.compare(mut h: Host) -> Vec<raven.contract.Message> needs { raven.engine.Source } {
+    let .Some(open) = h.open else { return [] }
+    if h.options.agent || h.stale { return [] }
+    let same = match try raven.engine.current_id(h.target()) {
+        .Ok(id) => id == open.id(),
+        // It was within the limit when it was opened, so something came since. Opening says what.
+        .Err(.TooMuchToStage { .. }) => false,
+        // That is not knowing, which is no reason to call it stale. It is looked at again later.
+        .Err(_) => true,
+    }
+    if same { return [] }
+    h.stale = true
+    [.Event { event: .ChangeStale { snapshot_id: open.id() } }]
+}
+
+priv fn nonce() -> str needs { std.sys.Random } fails { Refused } {
+    let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail broken("The system gave no random number.") }
+    std.enc.hex_str(bytes)
+}
+
+priv fn for_agents(c: raven.contract.Command) -> bool {
+    match c {
+        .Open { .. } | .ReadFile { .. } | .LookUp { .. } | .GoTo { .. } | .Reply { .. } => true,
+        .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .Prepare { .. } | .Ack { .. } => false,
+    }
+}
+
+priv fn snapshot_of(c: raven.contract.Command) -> Option<str> {
+    match c {
+        .ReadFile { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .SetViewed { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .SaveComment { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .Ask { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .LookUp { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .GoTo { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .Prepare { snapshot_id, .. } => .Some(snapshot_id.clone()),
+        .Open { .. } | .Delete { .. } | .Ack { .. } | .Reply { .. } => .None,
+    }
+}
+
+/// A place in a file of the change is checked against its text. Another has to be a file in the checkout.
+priv fn check_place(open: Open, p: raven.contract.Place) needs { std.sys.Fs } fails { Refused } {
+    if !inside(p.path) { fail bad("\"${p.path}\" is not a path in the checkout.") }
+    if p.line == 0 { fail bad("Lines count from 1.") }
+    if open.has_file(p.path) {
+        let .Some(_) = open.file(p.path) else { return }
+        let .Some(text) = open.text(p.path, p.side) else { fail not_found("${p.path} is not there on that side.") }
+        if text.is_empty() && p.line == 1 && p.column == 0 { return }
+        let .Some(line) = lines_of(text, p.line, p.line) else { fail not_found("${p.path} has no line ${p.line} on that side.") }
+        if p.column > line.len() || !line.is_char_boundary(p.column) { fail bad("Line ${p.line} of ${p.path} has no column ${p.column}.") }
+        return
+    }
+    let there = match try std.sys.Fs.stat(std.path.join(open.snapshot.change.root, p.path)) {
+        .Ok(st) => st.kind is .File,
+        .Err(_) => false,
+    }
+    if !there { fail not_found("There is no file ${p.path}.") }
+}
+
+/// Relative, and never up.
+priv fn inside(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || path.contains("\0") { return false }
+    for part in path.split("/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}

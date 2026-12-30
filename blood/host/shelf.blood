@@ -1,0 +1,114 @@
+namespace raven.host
+
+/// The largest record that is written or read.
+priv const MAX_RECORD_BYTES: u64 = 33_554_432
+priv const LOCK_WAIT_MS: i64 = 5000
+/// 0700 and 0600: what a reviewer wrote is theirs to read.
+priv const DIR_MODE: u32 = 448
+priv const FILE_MODE: u32 = 384
+
+/// Where reviews are kept: a folder for each, named by its id, with `review.json` and what was on
+/// screen when a unit was marked, in `seen`. Every change is made under a lock, to the file as it is
+/// then, and written whole beside it before it takes its place.
+pub struct Shelf { pub dir: str }
+
+/// Tells one state of a record's file from the next.
+@derive(std.Eq, Copy)
+pub struct Stamp { inode: u64, modified: i64, len: u64 }
+
+/// `$XDG_STATE_HOME/raven-blood`, or the same under `~/.local/state`. Never where the other Raven keeps its own.
+pub fn Shelf.at_home() -> Shelf needs { std.sys.Env } fails { Refused } {
+    if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(d) && d.starts_with("/") {
+        return Shelf { dir: std.path.join(d, "raven-blood") }
+    }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail broken("Neither XDG_STATE_HOME nor HOME says where to keep reviews.") }
+    Shelf { dir: std.path.join(home, ".local/state/raven-blood") }
+}
+
+/// Makes the review's folder if there is none.
+pub fn Shelf.make(s: Shelf, id: str) needs { std.sys.Fs } fails { Refused } {
+    if !plain(id) { fail broken("The review has no usable name.") }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(s.dir) ?? "/")?
+        for d in [s.dir.clone(), s.reviews(), s.folder(id), s.seen(id)] {
+            if (try std.sys.Fs.create_dir_mode(d, DIR_MODE)) is .Err(e) && !(e.kind is .Exists) { fail e }
+        }
+    } catch { std.sys.IoError { path, .. } => fail broken("Could not make a folder for the review: $path") }
+}
+
+/// Keeps other processes from changing the review. Release it.
+pub fn Shelf.lock(s: Shelf, id: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    std.sys.Fs.lock_path_within(s.file(id), std.time.millis(LOCK_WAIT_MS)) catch {
+        std.sys.IoError { kind, .. } => fail broken(if kind is .TimedOut { "Another Raven is holding this review." } else { "Could not lock the review in ${s.folder(id)}." }),
+    }
+}
+
+/// The record as it is now. A file that cannot be read is left alone, and nothing is written over it.
+pub fn Shelf.load(s: Shelf, id: str) -> Record needs { std.sys.Fs } fails { Refused } {
+    let path = s.file(id)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_RECORD_BYTES) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return Record.empty(id) }
+            fail broken("Could not read $path.")
+        },
+    }
+    let text = bytes.to_str() catch { std.Malformed { .. } => fail broken("$path is damaged. Move it away to start afresh.") }
+    let r = std.json.decode<Record>(text) catch { std.json.Bad { .. } => fail broken("$path is damaged. Move it away to start afresh.") }
+    if r.version != RECORD_VERSION { fail broken("$path was written by another version of Raven.") }
+    if r.review_id != id { fail broken("$path is of another review.") }
+    r
+}
+
+/// Puts the record in place, on disk before this returns. Hold the lock.
+pub fn Shelf.save(s: Shelf, r: Record) needs { std.sys.Fs } fails { Refused } {
+    let text = std.json.encode(r)
+    if text.len() > MAX_RECORD_BYTES { fail bad("This review has become too large to keep. Shorten or delete some of it.") }
+    put(s.file(r.review_id), text) catch { std.sys.IoError { path, .. } => fail broken("Could not write the review to $path.") }
+}
+
+/// Keeps what was on screen, and gives the name to find it by. Hold the lock.
+pub fn Shelf.keep_seen(s: Shelf, id: str, text: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let name = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text)))
+    let path = std.path.join(s.seen(id), name)
+    try { if !std.sys.Fs.exists(path)? { put(path, text)? } } catch { std.sys.IoError { path, .. } => fail broken("Could not write $path.") }
+    name
+}
+
+/// Removes what no mark names any more. Hold the lock. What cannot be removed is no harm.
+pub fn Shelf.sweep(s: Shelf, r: Record) needs { std.sys.Fs } {
+    let used: Set<str> = Set.new()
+    for m in r.marks { if m.seen is .Some(name) { used.insert(name.clone()) } }
+    let found = std.sys.Fs.list(s.seen(r.review_id)) ?? []
+    for e in found {
+        if used.contains(e.name) { continue }
+        std.sys.Fs.remove(std.path.join(s.seen(r.review_id), e.name)) catch { std.sys.IoError { .. } => return }
+    }
+}
+
+pub fn Shelf.stamp(s: Shelf, id: str) -> Option<Stamp> needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(s.file(id)) {
+        .Ok(st) => .Some(Stamp { inode: st.inode, modified: st.modified.ns, len: st.len }),
+        .Err(_) => .None,
+    }
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.AtomicFile.create(path, FILE_MODE)?
+    if (try f.write_all(std.bytes.of_str(text))) is .Err(e) {
+        std.sys.AtomicFile.abort(move f)
+        fail e
+    }
+    std.sys.AtomicFile.commit_durable(move f, .Stable)?
+}
+
+priv fn Shelf.reviews(s: Shelf) -> str { std.path.join(s.dir, "reviews") }
+priv fn Shelf.folder(s: Shelf, id: str) -> str { std.path.join(s.reviews(), id) }
+priv fn Shelf.seen(s: Shelf, id: str) -> str { std.path.join(s.folder(id), "seen") }
+pub fn Shelf.file(s: Shelf, id: str) -> str { std.path.join(s.folder(id), "review.json") }
+
+/// An id is a digest. Anything else would name a path.
+priv fn plain(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for b in std.bytes.of_str(id) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')) { return false } }
+    true
+}

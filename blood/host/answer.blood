@@ -1,0 +1,131 @@
+namespace raven.host
+
+/// Later tickets push out the oldest. One that was pushed out is staged again under the same name.
+priv const MAX_STAGED: u64 = 64
+priv const MAX_TEXT_BYTES: u64 = 1_048_576
+/// Longer quotes end in an ellipsis: the lines are named, and the agent has the file.
+priv const QUOTE_LINES: u64 = 20
+
+pub struct Prepared { pub ticket: str, pub text: str }
+
+/// Stages what `decision` would send. The same answer has the same ticket: for comments and questions
+/// it is a digest of them. An approval has nothing of its own to digest, so it takes `nonce` and keeps it
+/// until it is acknowledged; a later approval of the same change is another one.
+pub fn Record.prepare(mut r: Record, open: Open, decision: raven.contract.Decision, nonce: str) -> Prepared fails { Refused } {
+    let pieces: Vec<Piece> = []
+    let body = ""
+    let count: u64 = 0
+    match decision {
+        .Comment => {
+            for k in r.comments {
+                if k.comment.sent { continue }
+                count += 1
+                pieces.push(Piece { id: k.comment.id.clone(), revision: k.comment.revision })
+                body.push("\n$count. ")
+                push_remark(mut body, open, k.comment.anchor, k.comment.body)
+            }
+            if count == 0 { fail bad("There are no comments to send.") }
+        },
+        .Ask => {
+            for k in r.questions {
+                if k.question.sent { continue }
+                count += 1
+                pieces.push(Piece { id: k.question.id.clone(), revision: k.question.revision })
+                body.push("\n${k.question.id}. ")
+                push_remark(mut body, open, k.question.anchor, k.question.body)
+            }
+            if count == 0 { fail bad("There are no questions to ask.") }
+        },
+        .Approve => {
+            for k in r.comments { if !k.comment.sent { count += 1 } }
+            if count > 0 { fail bad("There are comments that were not sent. Send or delete them before approving.") }
+        },
+    }
+    let what = subject(open.snapshot.change, decision is .Approve)
+    let text = match decision {
+        .Comment => "I reviewed $what. Please address ${if count == 1 { "this comment" } else { "these $count comments" }}.\n$body",
+        .Ask => "${if count == 1 { "A question" } else { "$count questions" }} about $what. Reply to each by its id. Change code only where one asks for it.\n$body",
+        .Approve => "I reviewed $what, and approve it.\n",
+    }
+    if text.len() > MAX_TEXT_BYTES { fail bad("That is more than one message can hold. Shorten or delete some of it.") }
+    let ticket = ""
+    if decision is .Approve {
+        for s in r.staged {
+            if s.decision is .Approve && !s.acknowledged && s.snapshot_id == open.id() { ticket = s.ticket.clone() }
+        }
+        if ticket.is_empty() { ticket = "a$nonce" }
+    } else {
+        ticket = digest(r.review_id, pieces, text)
+    }
+    if r.staged.find_index({ s => s.ticket == ticket }) is .None {
+        if r.staged.len() >= MAX_STAGED {
+            let oldest = r.staged[0].ticket.clone()
+            r.staged.retain { s => s.ticket != oldest }
+        }
+        r.staged.push(Staged { ticket: ticket.clone(), decision, snapshot_id: open.id(), pieces, acknowledged: false })
+    }
+    Prepared { ticket, text }
+}
+
+/// The text is in the conversation. Only what still has the revision that was sent is marked: what was
+/// reworded since, here or by another process, is still to send. Says whether the record changed.
+pub fn Record.acknowledge(mut r: Record, ticket: str) -> bool fails { Refused } {
+    let .Some(at) = r.staged.find_index({ s => s.ticket == ticket }) else { fail not_found("There is no such ticket. Prepare the answer again.") }
+    if r.staged[at].acknowledged { return false }
+    r.staged[at].acknowledged = true
+    let marked = false
+    for p in r.staged[at].pieces.clone() {
+        for i in 0..r.comments.len() {
+            if r.comments[i].comment.id == p.id && r.comments[i].comment.revision == p.revision && !r.comments[i].comment.sent {
+                r.comments[i].comment.sent = true
+                marked = true
+            }
+        }
+        for i in 0..r.questions.len() {
+            if r.questions[i].question.id == p.id && r.questions[i].question.revision == p.revision && !r.questions[i].question.sent {
+                r.questions[i].question.sent = true
+                marked = true
+            }
+        }
+    }
+    if marked { r.revision += 1 }
+    true
+}
+
+/// With `exact`, the working files are named by their tree, as a commit is by its id. `git write-tree` gives
+/// the same for the same files.
+priv fn subject(c: raven.contract.Change, exact: bool) -> str {
+    let head = if c.head.commit is .Some(id) { "${c.head.rev} (${short(id)})" } else if exact { "the working files (tree ${short(c.head.tree)})" } else { "the working files" }
+    let base = if c.base.commit is .Some(id) { "${c.base.rev} (${short(id)})" } else { "an empty repository" }
+    "$head against $base in ${c.root}"
+}
+
+priv fn short(id: str) -> str { id[..std.num.min(id.len(), 10)].clone() }
+
+priv fn push_remark(mut out: str, open: Open, a: raven.contract.Anchor, body: str) {
+    out.push(a.path)
+    if a.lines.start > 0 {
+        out.push(if a.lines.start == a.lines.end { ", line ${a.lines.start}" } else { ", lines ${a.lines.start} to ${a.lines.end}" })
+        if a.side is .Base { out.push(", as it was before the change") }
+    }
+    if !open.has_unit(a.unit) { out.push(" (no longer in the change)") }
+    out.push(":\n")
+    let n: u64 = 0
+    if a.lines.start > 0 {
+        for l in a.quote.split("\n") {
+            if n == QUOTE_LINES { out.push("> …\n"); break }
+            out.push("> ${l.trim_end()}\n")
+            n += 1
+        }
+    }
+    out.push("\n$body\n")
+}
+
+/// Each part with its length, so that no two lists give the same.
+priv fn digest(review_id: str, pieces: Vec<Piece>, text: str) -> str {
+    let all = std.bytes.Bytes.new()
+    all.push_str(review_id)
+    for p in pieces { all.push_str("/${p.id}:${p.revision}") }
+    all.push_str("/${text.len()}:$text")
+    "t${std.enc.hex_32(std.crypto.sha256(all))}"
+}

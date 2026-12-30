@@ -1,0 +1,105 @@
+namespace raven.host.record_tests
+
+/// A snapshot of files with one unit each: path, fingerprint, and the text at head.
+priv fn open(id: str, files: Vec<(str, str, str)>) -> raven.host.Open {
+    let side = raven.contract.Side { rev: "HEAD", commit: .None, tree: "t" }
+    let listed: Vec<raven.contract.File> = []
+    let contents: Vec<raven.contract.FileContent> = []
+    for (path, print, text) in files {
+        listed.push(raven.contract.File {
+            path: path.clone(), old_path: .None, status: .Modified, base_mode: "100644", head_mode: "100644",
+            base_blob: .None, head_blob: .None, additions: 1, deletions: 0, skipped: .None,
+            units: [raven.contract.Unit { key: raven.contract.unit_key(path, ""), kind: .Rest, name: "", fingerprint: print.clone(), base: .None, head: .None, additions: 1, deletions: 0 }],
+        })
+        contents.push(raven.contract.FileContent { path: path.clone(), base: .None, head: .Some(text.clone()), lossy: false, hunks: [] })
+    }
+    raven.host.Open.of(raven.contract.Snapshot {
+        change: raven.contract.Change { version: 1, review_id: "r", snapshot_id: id.clone(), root: "/r", base: side.clone(), head: side, totals: raven.contract.Totals {}, files: listed },
+        contents,
+    })
+}
+
+priv fn at(path: str, start: u64, end: u64) -> raven.contract.Anchor {
+    raven.contract.Anchor { unit: raven.contract.unit_key(path, ""), path: path.clone(), side: .Head, lines: raven.contract.Lines { start, end }, quote: "" }
+}
+
+test "lines are cut out whole, and only when they are there" {
+    let text = "a\n\nb\r\nlast"
+    assert raven.host.lines_of(text, 1, 1) == .Some("a")
+    assert raven.host.lines_of(text, 2, 3) == .Some("\nb\r")
+    assert raven.host.lines_of(text, 4, 4) == .Some("last")
+    assert raven.host.lines_of(text, 4, 5) == .None
+    assert raven.host.lines_of(text, 0, 1) == .None
+    assert raven.host.lines_of(text, 3, 2) == .None
+    assert raven.host.lines_of("", 1, 1) == .None
+    assert raven.host.lines_of("a\n", 1, 1) == .Some("a")
+    assert raven.host.lines_of("a\n", 1, 2) == .None
+}
+
+test "a quote is found again only where there is no doubt" {
+    let was = raven.contract.Lines { start: 1, end: 1 }
+    assert raven.host.find_quote("x\ny\nx\n", "x", was) == .Some(was)
+    assert raven.host.find_quote("n\ny\nx\n", "x", was) == .Some(raven.contract.Lines { start: 3, end: 3 })
+    assert raven.host.find_quote("n\nx\nx\n", "x", was) == .None
+    assert raven.host.find_quote("n\nxx\nax\n", "x", was) == .None
+    assert raven.host.find_quote("n\n\n", "", was) == .None
+    assert raven.host.find_quote("é\nñ\nx", "ñ\nx", raven.contract.Lines { start: 1, end: 2 }) == .Some(raven.contract.Lines { start: 2, end: 3 })
+}
+
+test "a remark follows its file to a new name, and then its lines" {
+    let first = open("s1", [("a.go", "f1", "one\ntwo\n")])
+    let r = raven.host.Record.empty("r")
+    let _ = r.carry(first)
+    assert r.save_comment(first, .None, .None, at("a.go", 2, 2), "Why?", 1)?
+    let moved = open("s2", [("b.go", "f1", "one\ntwo\n")])
+    assert r.carry(moved)
+    assert r.comments[0].comment.anchor.unit == "b.go#"
+    assert r.comments[0].comment.anchor.path == "b.go"
+    // Changed after it moved: found by its new key.
+    assert r.carry(open("s3", [("b.go", "f2", "zero\none\ntwo\n")]))
+    assert r.comments[0].comment.anchor.lines == raven.contract.Lines { start: 3, end: 3 }
+    let gone = open("s4", [("c.go", "f3", "")])
+    assert !r.carry(gone)
+    assert r.review(gone, true).comments[0].outdated
+    assert r.comments[0].comment.anchor.quote == "two"
+}
+
+test "two units that hold the same take no mark from a third" {
+    let first = open("s1", [("a.go", "f1", "x\n")])
+    let r = raven.host.Record.empty("r")
+    let _ = r.carry(first)
+    assert r.set_viewed(first, "a.go#", "f1", true, .None)?
+    let twice = open("s2", [("b.go", "f1", "x\n"), ("c.go", "f1", "x\n")])
+    assert !r.carry(twice)
+    assert r.review(twice, true).marks.is_empty()
+    // Back where it was, it is viewed again.
+    let _ = r.carry(open("s1", [("a.go", "f1", "x\n")]))
+    assert r.review(first, true).marks[0].state is .Viewed
+}
+
+test "an acknowledgement marks what was staged and nothing written since" {
+    let o = open("s1", [("a.go", "f1", "one\ntwo\n")])
+    let r = raven.host.Record.empty("r")
+    let _ = r.save_comment(o, .None, .None, at("a.go", 1, 1), "First", 1)?
+    let _ = r.save_comment(o, .None, .None, at("a.go", 2, 2), "Second", 1)?
+    let staged = r.prepare(o, .Comment, "n1")?
+    assert r.prepare(o, .Comment, "n2")?.ticket == staged.ticket
+    let _ = r.save_comment(o, .Some("c2"), .Some(1), at("a.go", 2, 2), "Second, again", 2)?
+    let _ = r.save_comment(o, .None, .None, at("a.go", 2, 2), "Third", 2)?
+    assert r.acknowledge(staged.ticket)?
+    assert !r.acknowledge(staged.ticket)?
+    let seen = r.review(o, true)
+    assert seen.comments[0].sent && !seen.comments[1].sent && !seen.comments[2].sent
+    // Without drafts, only what was sent.
+    assert r.review(o, false).comments.len() == 1
+}
+
+test "a record reads back as it was written" {
+    let o = open("s1", [("a.go", "f1", "one\n")])
+    let r = raven.host.Record.empty("r")
+    let _ = r.ask(o, .None, .None, at("a.go", 1, 1), "Why \"this\"\n\u{1F980}?", 1)?
+    let _ = r.set_viewed(o, "a.go#", "f1", true, .Some("name"))?
+    let _ = r.prepare(o, .Ask, "n")?
+    let text = std.json.encode(r)
+    assert std.json.encode(std.json.decode<raven.host.Record>(text)?) == text
+}

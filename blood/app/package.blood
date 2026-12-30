@@ -3,9 +3,10 @@ Package {
     name: "raven"
     version: "0.1.0"
     entry: "raven.main"
-    caps: [.Process, .Fs, .Env, .Stdio]
+    caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Random]
     deps: [
         Dep { name: "raven.contract" }
         Dep { name: "raven.engine", caps: [.Process, .Fs, .Env], allow_ffi: true }
+        Dep { name: "raven.host", caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Random], allow_ffi: true }
     ]
 }

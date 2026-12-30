@@ -1,5 +1,5 @@
-/// Raven. Dependencies point one way: contract <- engine <- app. `contract` is pure, so Wasm can use it too.
+/// Raven. Dependencies point one way: contract <- engine <- host <- app. The Wasm page shares the pure contract.
 Workspace {
-    members: ["contract", "engine", "app"]
+    members: ["contract", "engine", "host", "app"]
     toolchain: "0.0.28"
 }

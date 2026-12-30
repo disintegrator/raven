@@ -1,0 +1,300 @@
+namespace raven.host
+
+/// The form of the file. A reader refuses any other, and leaves the file as it is.
+pub const RECORD_VERSION: u64 = 1
+priv const MAX_BODY_BYTES: u64 = 65_536
+priv const MAX_QUOTE_BYTES: u64 = 65_536
+/// Comments and questions together.
+priv const MAX_REMARKS: u64 = 2000
+priv const MAX_REPLIES: u64 = 200
+
+/// What is kept of a review on disk. The page gets a `raven.contract.Review` made from it.
+@derive(std.Json)
+pub struct Record {
+    pub version: u64
+    pub review_id: str
+    pub revision: u64 = 0
+    /// Counts ids, so none is used again after a delete.
+    pub next: u64 = 1
+    /// The snapshot the anchors and marks were last brought along to.
+    pub carried: str = ""
+    pub marks: Vec<KeptMark> = []
+    pub comments: Vec<KeptComment> = []
+    pub questions: Vec<KeptQuestion> = []
+    @std.Json(omit_empty) pub at: Option<raven.contract.Place> = .None
+    /// How often an agent showed something, and what it was last.
+    pub shows: u64 = 0
+    @std.Json(omit_empty) pub shown: Option<raven.contract.Place> = .None
+    pub staged: Vec<Staged> = []
+}
+
+@derive(std.Json)
+pub struct KeptMark {
+    pub unit: str
+    pub fingerprint: str
+    /// Names the text that was on screen, in the folder `seen`. `.None` for a file with no text.
+    @std.Json(omit_empty) pub seen: Option<str>
+}
+
+/// `fingerprint` is the unit's in the snapshot the anchor belongs to. It finds the unit after a move.
+@derive(std.Json)
+pub struct KeptComment { pub fingerprint: str, pub comment: raven.contract.Comment }
+
+@derive(std.Json)
+pub struct KeptQuestion { pub fingerprint: str, pub question: raven.contract.Question }
+
+/// What a ticket stands for: these remarks as they read then.
+@derive(std.Json)
+pub struct Staged {
+    pub ticket: str
+    pub decision: raven.contract.Decision
+    pub snapshot_id: str
+    pub pieces: Vec<Piece>
+    pub acknowledged: bool
+}
+
+@derive(std.Json)
+pub struct Piece { pub id: str, pub revision: u64 }
+
+pub fn Record.empty(review_id: str) -> Record {
+    Record { version: RECORD_VERSION, review_id: review_id.clone() }
+}
+
+/// Brings marks, comments and questions along to `open`: a unit that moved keeps them, and lines
+/// follow the code they quote. Says whether the page would see a difference.
+pub fn Record.carry(mut r: Record, open: Open) -> bool {
+    if r.carried == open.id() { return false }
+    let visible = false
+    let marked: Set<str> = Set.new()
+    for m in r.marks { marked.insert(m.unit.clone()) }
+    for i in 0..r.marks.len() {
+        if open.has_unit(r.marks[i].unit) { continue }
+        if open.moved_to(r.marks[i].fingerprint) is .Some(key) && !marked.contains(key) {
+            marked.insert(key.clone())
+            r.marks[i].unit = key.clone()
+            visible = true
+        }
+    }
+    for i in 0..r.comments.len() {
+        let print = r.comments[i].fingerprint.clone()
+        if carry_anchor(mut r.comments[i].comment.anchor, mut print, open) { visible = true }
+        r.comments[i].fingerprint = print
+    }
+    for i in 0..r.questions.len() {
+        let print = r.questions[i].fingerprint.clone()
+        if carry_anchor(mut r.questions[i].question.anchor, mut print, open) { visible = true }
+        r.questions[i].fingerprint = print
+    }
+    r.carried = open.id()
+    if visible { r.revision += 1 }
+    visible
+}
+
+priv fn carry_anchor(mut a: raven.contract.Anchor, mut fingerprint: str, open: Open) -> bool {
+    let visible = false
+    if open.unit(a.unit) is .Some(unit) {
+        fingerprint = unit.fingerprint.clone()
+    } else {
+        let .Some(key) = open.moved_to(fingerprint) else { return false }
+        let .Some(path) = open.path_of(key) else { return false }
+        // A file that moved without Git seeing it has no base side to point at.
+        if a.lines.start > 0 && open.text(path, a.side) is .None { return false }
+        a.unit = key
+        a.path = path
+        visible = true
+    }
+    if a.lines.start == 0 { return visible }
+    let .Some(text) = open.text(a.path, a.side) else { return visible }
+    if find_quote(text, a.quote, a.lines) is .Some(now) && !(now == a.lines) {
+        a.lines = now
+        visible = true
+    }
+    visible
+}
+
+/// The review as `open` shows it. Without `drafts` it has only what was sent.
+pub fn Record.review(r: Record, open: Open, drafts: bool) -> raven.contract.Review {
+    let marks: Vec<raven.contract.Mark> = []
+    for m in r.marks {
+        if open.unit(m.unit) is .Some(unit) {
+            marks.push(raven.contract.Mark { unit: m.unit.clone(), fingerprint: m.fingerprint.clone(), state: raven.contract.mark_state(unit, m.fingerprint) })
+        }
+    }
+    let comments: Vec<raven.contract.Comment> = []
+    for k in r.comments {
+        if !drafts && !k.comment.sent { continue }
+        let c = k.comment.clone()
+        c.outdated = !open.has_unit(c.anchor.unit)
+        comments.push(c)
+    }
+    let questions: Vec<raven.contract.Question> = []
+    for k in r.questions {
+        if !drafts && !k.question.sent { continue }
+        let q = k.question.clone()
+        q.outdated = !open.has_unit(q.anchor.unit)
+        questions.push(q)
+    }
+    raven.contract.Review { review_id: r.review_id.clone(), revision: r.revision, marks, comments, questions, at: r.at.clone() }
+}
+
+/// Marks a unit or takes its mark away. Says whether anything changed.
+pub fn Record.set_viewed(mut r: Record, open: Open, key: str, fingerprint: str, viewed: bool, seen: Option<str>) -> bool fails { Refused } {
+    let .Some(unit) = open.unit(key) else { fail not_found("The change has no unit \"$key\".") }
+    if unit.fingerprint != fingerprint { fail conflict("It reads otherwise than what was marked.") }
+    let at = r.marks.find_index { m => m.unit == key }
+    if at is .Some(i) {
+        if viewed && r.marks[i].fingerprint == fingerprint { return false }
+        if viewed {
+            r.marks[i].fingerprint = fingerprint.clone()
+            r.marks[i].seen = seen.clone()
+        } else {
+            r.marks.retain { m => m.unit != key }
+        }
+    } else {
+        if !viewed { return false }
+        r.marks.push(KeptMark { unit: key.clone(), fingerprint: fingerprint.clone(), seen: seen.clone() })
+    }
+    r.revision += 1
+    true
+}
+
+/// Checks an anchor against the snapshot, and quotes the lines as they are there. The lines may be outside
+/// the unit: those around a change are on screen too, and may belong to none.
+priv fn settle(open: Open, a: raven.contract.Anchor) -> (raven.contract.Anchor, str) fails { Refused } {
+    let .Some(unit) = open.unit(a.unit) else { fail not_found("The change has no unit \"${a.unit}\".") }
+    if (open.path_of(a.unit) ?? "") != a.path { fail bad("The unit \"${a.unit}\" is not in ${a.path}.") }
+    let out = a.clone()
+    let .Some(_) = open.file(a.path) else {
+        // Nothing to quote in a binary file, but it can be remarked on.
+        if a.lines.start != 0 || a.lines.end != 0 { fail bad("${a.path} has no lines to show. Use lines 0 to 0.") }
+        out.quote = ""
+        return (out, unit.fingerprint.clone())
+    }
+    let .Some(text) = open.text(a.path, a.side) else { fail bad("${a.path} is not there on that side.") }
+    let .Some(quote) = lines_of(text, a.lines.start, a.lines.end) else { fail bad("${a.path} has no lines ${a.lines.start} to ${a.lines.end} on that side.") }
+    if quote.len() > MAX_QUOTE_BYTES { fail bad("That is too much code for one remark. Choose fewer lines.") }
+    out.quote = quote
+    (out, unit.fingerprint.clone())
+}
+
+priv fn check_body(body: str) fails { Refused } {
+    if body.trim().is_empty() { fail bad("There is no text.") }
+    if body.len() > MAX_BODY_BYTES { fail bad("The text is longer than $MAX_BODY_BYTES bytes.") }
+}
+
+/// The remark to change, or `.None` for a new one.
+priv fn edited(id: Option<str>, revision: Option<u64>) -> Option<Piece> fails { Refused } {
+    match (id, revision) {
+        (.None, .None) => .None,
+        (.Some(i), .Some(n)) => .Some(Piece { id: i.clone(), revision: n }),
+        _ => fail bad("An edit names both the id and the revision it was made to."),
+    }
+}
+
+priv fn check_draft(revision: u64, asked: u64, sent: bool) fails { Refused } {
+    if sent { fail conflict("It was sent, so it stays as it is.") }
+    if revision != asked { fail conflict("It was changed somewhere else since.") }
+}
+
+priv fn Record.new_id(mut r: Record, letter: str) -> str fails { Refused } {
+    if r.comments.len() + r.questions.len() >= MAX_REMARKS { fail bad("This review has $MAX_REMARKS comments and questions, which is all it can hold.") }
+    let n = r.next
+    r.next += 1
+    "$letter$n"
+}
+
+/// Writes a comment, or an edit to one. Says whether anything changed.
+pub fn Record.save_comment(mut r: Record, open: Open, id: Option<str>, revision: Option<u64>, anchor: raven.contract.Anchor, body: str, now_ms: u64) -> bool fails { Refused } {
+    check_body(body)?
+    let edit = edited(id, revision)?
+    let (a, fingerprint) = settle(open, anchor)?
+    if edit is .Some(e) {
+        let .Some(i) = r.comments.find_index({ k => k.comment.id == e.id }) else { fail not_found("There is no comment ${e.id}.") }
+        check_draft(r.comments[i].comment.revision, e.revision, r.comments[i].comment.sent)?
+        if r.comments[i].comment.body == body && same_anchor(r.comments[i].comment.anchor, a) { return false }
+        r.comments[i].fingerprint = fingerprint
+        r.comments[i].comment.anchor = a
+        r.comments[i].comment.body = body.clone()
+        r.comments[i].comment.revision += 1
+    } else {
+        let new_id = r.new_id("c")?
+        r.comments.push(KeptComment { fingerprint, comment: raven.contract.Comment { id: new_id, revision: 1, anchor: a, body: body.clone(), sent: false, outdated: false, at_ms: now_ms } })
+    }
+    r.revision += 1
+    true
+}
+
+/// As `save_comment`, for a question.
+pub fn Record.ask(mut r: Record, open: Open, id: Option<str>, revision: Option<u64>, anchor: raven.contract.Anchor, body: str, now_ms: u64) -> bool fails { Refused } {
+    check_body(body)?
+    let edit = edited(id, revision)?
+    let (a, fingerprint) = settle(open, anchor)?
+    if edit is .Some(e) {
+        let .Some(i) = r.questions.find_index({ k => k.question.id == e.id }) else { fail not_found("There is no question ${e.id}.") }
+        check_draft(r.questions[i].question.revision, e.revision, r.questions[i].question.sent)?
+        if r.questions[i].question.body == body && same_anchor(r.questions[i].question.anchor, a) { return false }
+        r.questions[i].fingerprint = fingerprint
+        r.questions[i].question.anchor = a
+        r.questions[i].question.body = body.clone()
+        r.questions[i].question.revision += 1
+    } else {
+        let new_id = r.new_id("q")?
+        r.questions.push(KeptQuestion { fingerprint, question: raven.contract.Question { id: new_id, revision: 1, anchor: a, body: body.clone(), sent: false, outdated: false, at_ms: now_ms, replies: [] } })
+    }
+    r.revision += 1
+    true
+}
+
+priv fn same_anchor(a: raven.contract.Anchor, b: raven.contract.Anchor) -> bool {
+    a.unit == b.unit && a.path == b.path && a.side == b.side && a.lines == b.lines && a.quote == b.quote
+}
+
+pub fn Record.delete(mut r: Record, id: str, revision: u64) fails { Refused } {
+    if r.comments.find_index({ k => k.comment.id == id }) is .Some(i) {
+        check_draft(r.comments[i].comment.revision, revision, r.comments[i].comment.sent)?
+        r.comments.retain { k => k.comment.id != id }
+    } else if r.questions.find_index({ k => k.question.id == id }) is .Some(i) {
+        check_draft(r.questions[i].question.revision, revision, r.questions[i].question.sent)?
+        r.questions.retain { k => k.question.id != id }
+    } else {
+        fail not_found("There is no comment or question $id.")
+    }
+    r.revision += 1
+}
+
+/// Puts an agent's answer under a question. The same answer twice in a row is one: it was tried again.
+pub fn Record.reply(mut r: Record, question: str, body: str, now_ms: u64) -> bool fails { Refused } {
+    check_body(body)?
+    // One answer for what is not there and what was not asked: an agent is not told of drafts.
+    let .Some(i) = r.questions.find_index({ k => k.question.id == question && k.question.sent }) else {
+        fail not_found("No question $question is waiting for a reply. It was not asked, or was changed since and not asked again.")
+    }
+    let n = r.questions[i].question.replies.len()
+    if n > 0 && r.questions[i].question.replies[n - 1].body == body { return false }
+    if n >= MAX_REPLIES { fail bad("Question $question has $MAX_REPLIES replies, which is all it can hold.") }
+    r.questions[i].question.replies.push(raven.contract.Reply { body: body.clone(), at_ms: now_ms })
+    r.revision += 1
+    true
+}
+
+/// Remembers where the reviewer is. With `show`, an agent sent them there.
+pub fn Record.go_to(mut r: Record, place: raven.contract.Place, show: bool) -> bool {
+    if show {
+        r.shows += 1
+        r.shown = .Some(place.clone())
+    } else if r.at is .Some(was) && same_place(was, place) {
+        return false
+    }
+    r.at = .Some(place.clone())
+    r.revision += 1
+    true
+}
+
+priv fn same_place(a: raven.contract.Place, b: raven.contract.Place) -> bool {
+    a.path == b.path && a.side == b.side && a.line == b.line && a.column == b.column
+}
+
+pub fn bad(message: str) -> Refused { Refused { code: .BadRequest, message: message.clone() } }
+pub fn conflict(message: str) -> Refused { Refused { code: .Conflict, message: message.clone() } }
+pub fn not_found(message: str) -> Refused { Refused { code: .NotFound, message: message.clone() } }
+pub fn broken(message: str) -> Refused { Refused { code: .Failed, message: message.clone() } }
