@@ -23,7 +23,8 @@ pub enum Ask {
 pub enum Said {
     Page { path: str, existing: bool, watched: bool }
     Status { status: Status }
-    Stopping
+    /// `pid` is what ends, so that whoever waits for that isn't kept by the next one.
+    Stopping { pid: u64 = 0 }
     Refused { message: str }
 }
 
@@ -71,6 +72,8 @@ priv const SOCKET_NAME: str = "background.sock"
 /// macOS has 104 bytes for the path of a socket, and one ends it.
 priv const MAX_SOCKET_PATH: u64 = 103
 priv const PRIVATE_DIR: u32 = 448
+/// How long one takes to end, at the very most: the tailnet, and then the reviews' processes.
+priv const ENDS_NS: u64 = 12_000_000_000
 priv const MAX_CONTROL_BYTES: u64 = 65_536
 
 /// The folder of the socket: the system's for running programs, else in Raven's own.
@@ -83,6 +86,9 @@ priv fn state_dir() -> str needs { std.sys.Env } fails { Trouble } {
     let shelf = raven.host.Shelf.at_home() catch { raven.host.Refused { message, .. } => fail Trouble { message: message.clone() } }
     shelf.dir.clone()
 }
+
+/// Held by a background process from before it has a socket until it has nothing left.
+priv fn lock_of(dir: str) -> str { std.path.join(dir, "background") }
 
 /// Makes the folder, and refuses one that somebody else could enter or that a link leads to.
 priv fn make_private(dir: str) needs { std.sys.Fs } fails { Trouble } {

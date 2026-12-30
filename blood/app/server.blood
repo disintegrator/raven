@@ -129,9 +129,7 @@ priv fn run_server(move options: ServerOptions)
     let html = page_html()?
     make_private(options.dir)?
     // Held for as long as it lives, so that there is one, and a socket that is there is nobody's.
-    let .Some(lock) = std.sys.Fs.try_lock_path(std.path.join(options.dir, "background"))? else {
-        fail Trouble { message: "The background process runs already." }
-    }
+    let lock = sole(options.dir)?
     defer std.sys.Fs.Lock.release(move lock)
     let path = std.path.join(options.dir, SOCKET_NAME)
     if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
@@ -199,6 +197,22 @@ priv fn PageServer.run(mut s: PageServer, web: std.os.Fd, control: std.os.Fd, si
             s.tick(t)
         }
     }
+}
+
+/// The lock of the folder. One that is ending has no socket any more and holds it until all of it is gone, so
+/// that is waited for. One that runs has both.
+priv fn sole(dir: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Clock } fails { Trouble, std.sys.IoError } {
+    let until = std.sys.Clock.now() + ENDS_NS
+    while true {
+        match move std.sys.Fs.try_lock_path(lock_of(dir))? { .Some(lock) => return move lock, .None => () }
+        match move Line.open(dir) {
+            .Some(l) => { l.close(); break },
+            .None => (),
+        }
+        if std.sys.Clock.now() >= until { fail Trouble { message: "The last background process has not ended." } }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+    fail Trouble { message: "The background process runs already." }
 }
 
 priv fn log(text: str) needs { std.sys.Stdio, std.sys.Clock } {
@@ -677,7 +691,7 @@ priv fn PageServer.command_said(mut s: PageServer, i: u64)
                 s.say(i, .Status { status: s.status() })
             },
             .Status => { s.say(i, .Status { status: s.status() }); s.leave(i) },
-            .Stop => { s.say(i, .Stopping); s.end("asked to stop") },
+            .Stop => { s.say(i, .Stopping { pid: std.sys.Process.pid().to_u64() }); s.end("asked to stop") },
             .Review { secret } => {
                 let at = s.reviews.find_index({ r => !r.gone && !r.secret.is_empty() && r.process is .None && std.crypto.ct_eq(std.bytes.of_str(r.secret), std.bytes.of_str(secret)) })
                 let .Some(review) = at else { s.drop(i); return }

@@ -2,7 +2,7 @@
 // it leaves behind. Everything is in folders of its own, and `gh` and `tailscale` are stand-ins.
 //   bun blood/cli/build.ts && bun test ./blood/cli/e2e.ts
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { alive, commandLine, Page, sleep, until, type World, world } from './world.ts';
@@ -105,16 +105,16 @@ test('a command that is stopped says there is no answer, and one that is killed 
   }
   const c = w.start(['review']);
   await c.waiting();
-  expect((await w.status()).status.reviews[0].waiting).toBe(1);
+  expect((await w.running()).reviews[0].waiting).toBe(1);
   c.child.kill('SIGKILL');
-  await until(async () => (await w.status()).status.reviews[0].waiting === 0, 'nobody waits');
+  await until(async () => (await w.running()).reviews[0].waiting === 0, 'nobody waits');
 });
 
 test('two commands at once start one background process, and get one page', async () => {
   const w = fresh();
   const all = await Promise.all(Array.from({ length: 5 }, () => w.run('review', '--no-wait')));
   for (const r of all) expect(r).toMatchObject({ code: 0, out: all[0]!.out });
-  expect((await w.status()).status.reviews.length).toBe(1);
+  expect((await w.running()).reviews.length).toBe(1);
   // Another base is another page of the same review.
   expect((await w.run('review', '--no-wait', '--base', 'HEAD')).out).not.toBe(all[0]!.out);
 });
@@ -218,7 +218,7 @@ test('a review whose process dies is started again with its page', async () => {
   const link = (await w.run('review', '--no-wait')).out.trim();
   const page = await Page.open(link);
   await page.comment('Before');
-  const { pid } = (await w.status()).status;
+  const { pid } = await w.running();
   const review = w.processes().find((p) => p !== pid && commandLine(p).endsWith(' background review'))!;
   // Nothing about the review is on its command line, which everybody can read.
   expect(commandLine(review).split(' ').slice(1)).toEqual(['background', 'review']);
@@ -232,7 +232,7 @@ test('nothing is left when it ends, however it ends', async () => {
   const w = fresh();
   const link = (await w.run('review', '--no-wait')).out.trim();
   const page = await Page.open(link);
-  const { pid } = (await w.status()).status;
+  const { pid } = await w.running();
   expect(w.processes().length).toBe(2);
   process.kill(pid, 'SIGTERM');
   await until(() => w.processes().length === 0, 'both are gone');
@@ -240,7 +240,7 @@ test('nothing is left when it ends, however it ends', async () => {
   expect(existsSync(join(w.dir, 'run/raven-blood/background.sock'))).toBe(false);
   // Killed outright, it leaves its socket: its review ends by itself, and the next takes the place.
   const again = await Page.open((await w.run('review', '--no-wait')).out.trim());
-  process.kill((await w.status()).status.pid, 'SIGKILL');
+  process.kill((await w.running()).pid, 'SIGKILL');
   await until(() => w.processes().length === 0, 'the review ends with it');
   await until(() => again.closed, 'the page is told');
   expect((await w.run('review', '--no-wait')).code).toBe(0);
@@ -340,7 +340,7 @@ esac`;
   const calls = () => readFileSync(join(w.dir, 'calls'), 'utf8').trim().split('\n');
   const r = await w.run('review', '--no-wait', '--tailscale');
   expect(r.code).toBe(0);
-  const { port } = (await w.status()).status;
+  const { port } = await w.running();
   const tailnet = new URL(r.out.trim());
   expect(tailnet.origin).toBe(`https://box.example.ts.net:${port}`);
   expect((await w.run('review', '--no-wait', '--tailscale')).out).toBe(r.out);
@@ -424,28 +424,28 @@ test('summary and rules say what is reviewed, and what is left out', async () =>
 test('a background process of another build makes way, but not under somebody’s page', async () => {
   const w = fresh();
   const mine = join(w.dir, 'raven');
-  const run = () => { const r = Bun.spawnSync([mine, 'review', '--no-wait'], { cwd: w.repo, env: w.env }); return { link: r.stdout.toString().trim(), err: r.stderr.toString() }; };
+  const run = () => { const r = Bun.spawnSync([mine, 'review', '--no-wait'], { cwd: w.repo, env: w.env }); const err = r.stderr.toString(); if (r.exitCode !== 0) throw new Error(`raven review left with ${r.exitCode}: ${err}`); return { link: r.stdout.toString().trim(), err }; };
   copyFileSync(w.raven, mine);
   run();
-  const first = (await w.status()).status.pid;
+  const first = (await w.running()).pid;
   run();
-  expect((await w.status()).status.pid).toBe(first);
+  expect((await w.running()).pid).toBe(first);
   rmSync(mine);
   copyFileSync(w.raven, mine);
   const { link } = run();
-  const second = (await w.status()).status.pid;
+  const second = (await w.running()).pid;
   expect(second).not.toBe(first);
   const page = await Page.open(link);
   // The file is another by now, and the process still starts reviews with its own.
   rmSync(mine);
   copyFileSync(w.raven, mine);
   expect(run().err).toContain('another version');
-  expect((await w.status()).status.pid).toBe(second);
+  expect((await w.running()).pid).toBe(second);
   await page.comment('Still served');
   await page.leave();
-  await until(async () => !(await w.status()).status.reviews.some((r: { watched: boolean }) => r.watched), 'the page is gone');
+  await until(async () => !(await w.running()).reviews.some((r: { watched: boolean }) => r.watched), 'the page is gone');
   run();
-  expect((await w.status()).status.pid).not.toBe(second);
+  expect((await w.running()).pid).not.toBe(second);
 });
 
 /** A stand-in that serves until it is ended. It notes its own number, and that of a program it started. */
@@ -461,7 +461,7 @@ esac`);
 };
 const published = async (w: World) => {
   expect((await w.run('review', '--no-wait', '--tailscale')).out).toStartWith('https://box.example.ts.net:');
-  return (await w.status()).status as { pid: number; port: number };
+  return (await w.running()) as { pid: number; port: number };
 };
 const keeper = (w: World) => w.processes().find((p) => commandLine(p).includes(' background tailnet '))!;
 
@@ -519,4 +519,89 @@ test('a tailscale that isn’t installed is said', async () => {
   const r = await w.start(['review', '--no-wait', '--tailscale'], { PATH: `${join(w.dir, 'bin')}:${only}` }).ended();
   expect(r).toMatchObject({ code: 0, out: expect.stringMatching(/^http:\/\/127/) });
   expect(r.err).toContain('tailscale could not be started: No such file');
+});
+
+test('one that is still ending is waited for, and not taken for one that runs', async () => {
+  const w = fresh();
+  // Its tailscale has to be killed, so it has no socket any more for a second before it is gone.
+  const slow = serving(w, "trap '' INT TERM HUP");
+  const first = await published(w);
+  expect((await w.run('background', 'stop')).out).toContain('has ended');
+  // Said once it is so: whoever takes the port next is on no tailnet.
+  expect(slow().some(alive)).toBe(false);
+  // It lets go of its lock as the very last thing.
+  await until(() => !alive(first.pid), 'it is gone', 500);
+
+  const second = await published(w);
+  process.kill(second.pid, 'SIGTERM');
+  await until(() => !existsSync(join(w.dir, 'run/raven-blood/background.sock')), 'it has no socket');
+  expect(alive(second.pid)).toBe(true);
+  // Several at once: one of them starts the next, and the others find it.
+  const all = await Promise.all(Array.from({ length: 4 }, () => w.run('review', '--no-wait')));
+  for (const r of all) expect(r).toMatchObject({ code: 0, out: all[0]!.out });
+  expect(alive(second.pid)).toBe(false);
+  const third = (await w.running()).pid;
+  expect(third).not.toBe(second.pid);
+  await until(() => w.processes().filter((p) => commandLine(p).includes('background run')).length === 1, 'the others have left', 3000);
+});
+
+test('a review that hangs holds up the next background process, and doesn’t keep it from starting', async () => {
+  const w = fresh();
+  const hang = async () => {
+    const page = await Page.open((await w.run('review', '--no-wait')).out.trim());
+    await page.comment('Kept');
+    await page.leave();
+    const { pid } = await w.running();
+    const review = w.processes().find((p) => commandLine(p).endsWith(' background review'))!;
+    process.kill(review, 'SIGSTOP');
+    return { pid, review };
+  };
+  // Started while the last one ends, by itself or because it was told to.
+  const first = await hang();
+  process.kill(first.pid, 'SIGTERM');
+  await until(() => !existsSync(join(w.dir, 'run/raven-blood/background.sock')), 'it has no socket');
+  expect((await w.run('review', '--no-wait')).code).toBe(0);
+  expect([first.pid, first.review].some(alive)).toBe(false);
+  const second = await hang();
+  expect((await w.run('background', 'stop')).code).toBe(0);
+  expect(alive(second.review)).toBe(false);
+  const page = await Page.open((await w.run('review', '--no-wait')).out.trim());
+  expect(page.review.comments.length).toBe(2);
+});
+
+test('told to stop while others start the next, it is stopped for the one and started for the others', async () => {
+  const w = fresh();
+  serving(w, "trap '' INT TERM HUP");
+  for (let i = 0; i < 5; i++) {
+    const { pid } = await published(w);
+    const stop = w.start(['background', 'stop']);
+    await until(() => !existsSync(join(w.dir, 'run/raven-blood/background.sock')), 'it has no socket');
+    const [stopped, ...rest] = await Promise.all([stop.ended(6000), ...Array.from({ length: 3 }, () => w.run('review', '--no-wait'))]);
+    expect(stopped).toMatchObject({ code: 0, out: expect.stringContaining('has ended') });
+    for (const r of rest) expect(r).toMatchObject({ code: 0, out: rest[0]!.out });
+    expect((await w.running()).pid).not.toBe(pid);
+    expect(alive(pid)).toBe(false);
+  }
+});
+
+test('a review holds nothing of its background process’s, and leaves with it also when it hangs', async () => {
+  const w = fresh();
+  const page = await Page.open((await w.run('review', '--no-wait')).out.trim());
+  const { pid } = await w.running();
+  const review = w.processes().find((p) => commandLine(p).endsWith(' background review'))!;
+  if (process.platform === 'linux') {
+    const holds = (p: number) => readdirSync(`/proc/${p}/fd`).map((fd) => { try { return readlinkSync(`/proc/${p}/fd/${fd}`); } catch { return ''; } });
+    expect(holds(pid).some((x) => x.endsWith('.background.lock'))).toBe(true);
+    const own = new Set(holds(pid).filter((x) => x.startsWith('socket:') || x.endsWith('.lock')));
+    expect(holds(review).filter((x) => own.has(x))).toEqual([]);
+  }
+  process.kill(review, 'SIGSTOP');
+  process.kill(pid, 'SIGKILL');
+  await until(() => page.closed, 'the page is told');
+  const from = Date.now();
+  expect((await w.run('review', '--no-wait')).code).toBe(0);
+  expect(Date.now() - from).toBeLessThan(5000);
+  // Where the system hasn't let it go on already, now that nobody is there to do so.
+  try { process.kill(review, 'SIGCONT'); } catch { /* it is gone */ }
+  await until(() => !alive(review), 'it is gone');
 });

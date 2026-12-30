@@ -134,7 +134,7 @@ priv fn running(dir: str, mut notes: Vec<str>) -> Line
     if status_of(dir) is .Some(st) && st.code != code_of_self() {
         let busy = false
         for r in st.reviews { if r.watched || r.waiting > 0 { busy = true } }
-        if busy { notes.push("The background process runs another version of Raven, and has reviews open. raven background stop ends it.") } else { stop_running(dir) }
+        if busy { notes.push("The background process runs another version of Raven, and has reviews open. raven background stop ends it.") } else { let _ = stop_running(dir)? }
     }
     match move Line.open(dir) { .Some(l) => return move l, .None => () }
     make_private(dir)?
@@ -161,15 +161,21 @@ priv fn start_server(args: Vec<str>, stdin: std.sys.StdinMode, errors: std.sys.S
     }
 }
 
-/// Says whether there was one. Waits until it is gone.
-priv fn stop_running(dir: str) -> bool needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } {
-    if !(ask_once(dir, .Stop) is .Some(_)) { return false }
-    let until = std.sys.Clock.now() + 10_000_000_000
+/// Says whether there was one. Waits until all of it is gone: its pages, their processes, its port and the tailnet.
+priv fn stop_running(dir: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let ending = match ask_once(dir, .Stop) { .Some(.Stopping { pid }) => pid, .Some(_) => 0, .None => return false }
+    let until = std.sys.Clock.now() + ENDS_NS
     while std.sys.Clock.now() < until {
-        match move Line.open(dir) { .Some(l) => l.close(), .None => return true }
-        std.sys.Clock.sleep(std.time.millis(50))
+        let free = std.sys.Fs.try_lock_path(lock_of(dir)) catch { std.sys.IoError { path, .. } => fail Trouble { message: "Could not see whether the background process ended: $path." } }
+        match move free {
+            .Some(lock) => { std.sys.Fs.Lock.release(move lock); return true },
+            .None => (),
+        }
+        // Another that runs has the lock by now, and it could only take it from one that was gone.
+        if status_of(dir) is .Some(st) && st.pid != ending { return true }
+        std.sys.Clock.sleep(std.time.millis(30))
     }
-    true
+    fail Trouble { message: "The background process was told to end, and has not yet. raven background says how it stands." }
 }
 
 /// Has the pages published, and waits for what comes of it.

@@ -73,8 +73,15 @@ export function world(settings = '[web]\nport = 0\n') {
   const start = (args: string[], more: Record<string, string> = {}) => { const c = new Command(copy, args, { ...env, ...more }, repo); children.add(c); return c; };
   const run = async (...args: string[]): Promise<Ran> => await start(args).ended();
   const status = async (): Promise<Json> => JSON.parse((await run('background', '--json')).out);
+  /** The background process that runs. When there is none, what the last one said and what else runs is in the failure. */
+  const running = async (): Promise<Json> => {
+    const { status: s } = await status();
+    if (s) return s;
+    const log = join(dir, 'state/raven-blood/background.log');
+    throw new Error(`no background process runs. Its log:\n${existsSync(log) ? readFileSync(log, 'utf8') : '(none)'}\nStill there:\n${processes().map((p) => `${p} ${commandLine(p)}`).join('\n') || '(nothing)'}`);
+  };
   return {
-    dir, repo, env, raven: copy, git, put, program, start, run, status, processes,
+    dir, repo, env, raven: copy, git, put, program, start, run, status, running, processes,
     async done() {
       for (const c of children) c.child.kill('SIGKILL');
       const { status: s } = await status();

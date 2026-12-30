@@ -24,7 +24,7 @@ pub fn background_command(args: Vec<str>) -> u8
         match a.what ?? "status" {
             "status" => background_status(a.json)?,
             "stop" => {
-                put_line(if stop_running(runtime_dir()?) { "The background process has ended, and its pages with it. Marks, comments and answers are kept." } else { "The background process is not running." })?
+                put_line(if stop_running(runtime_dir()?)? { "The background process has ended, and its pages with it. Marks, comments and answers are kept." } else { "The background process is not running." })?
                 0
             },
             "run" => {

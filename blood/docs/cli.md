@@ -75,6 +75,8 @@ browser ── HTTP and a WebSocket on 127.0.0.1 ── background process ─�
 - **Nothing is left behind.** A review's process ends when its socket does, so also when the background process
   is killed outright. `serve` and `--no-background` have a server of their own, which ends when they do, however
   they end. A socket that a killed process left is taken over.
+- **One at a time.** One that is ending holds a lock until its reviews, its port and the tailnet are let go of: a few
+  seconds at most. The next waits for that, and `raven background stop` returns only then.
 - After an update, one that has no page open and nobody waiting makes way for the new program. Otherwise it is
   used, and the command says so.
 - It uses `web.port` (7283), or another when that is taken, and then says that the address won't last.
