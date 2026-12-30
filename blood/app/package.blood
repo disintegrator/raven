@@ -9,5 +9,8 @@ Package {
         Dep { name: "raven.engine", caps: [.Process, .Fs, .Env], allow_ffi: true }
         Dep { name: "raven.host", caps: [.Process, .Fs, .Env, .Stdio, .Clock, .Random], allow_ffi: true }
         Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.tasks", source: .Blood }
+        Dep { name: "mcp.skills", source: .Blood }
+        Dep { name: "jsonrpc", source: .Blood }
     ]
 }
