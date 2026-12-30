@@ -12,18 +12,12 @@
     "packages/*"
   ],
   "scripts": {
-    "lint": "oxlint --deny-warnings scripts blood",
-    "typecheck": "tsc -p blood/tsconfig.json",
-    "test": "./blood/check.sh --web",
-    "test:native": "./blood/check.sh",
-    "build": "bun scripts/build.ts",
-    "raven": "./scripts/raven.sh",
-    "reference:lint": "oxlint --deny-warnings packages scripts",
-    "reference:typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.app.json && tsc -p packages/cli/tsconfig.web.json",
-    "reference:test": "bun test --timeout 300000 --parallel --timings=test-timings.json",
-    "reference:test:timings": "bun test --timeout 300000 --parallel --timings=test-timings.json --update-timings",
-    "reference:build": "bun scripts/reference-build.ts",
-    "reference:raven": "bun packages/cli/src/bin.ts"
+    "lint": "oxlint --deny-warnings packages scripts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p packages/ui/tsconfig.app.json && tsc -p packages/cli/tsconfig.web.json",
+    "test": "bun test --timeout 300000 --parallel --timings=test-timings.json",
+    "test:timings": "bun test --timeout 300000 --parallel --timings=test-timings.json --update-timings",
+    "build": "bun scripts/reference-build.ts",
+    "raven": "bun packages/cli/src/bin.ts"
   },
   "devDependencies": {
     "@tanstack/intent": "^0.5.6",
