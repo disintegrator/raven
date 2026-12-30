@@ -128,7 +128,7 @@ test('an agent asks for a view, and the reviewer has the last word', async () =>
   await chosen('File');
   await focused().getByRole('button', { name: 'Diff', exact: true }).click();
   await chosen('Diff');
-  await t.page.waitForTimeout(300);
+  await t.kept('the Diff view', (r) => r.view === 'diff' && Session.at(r)?.view === 'diff');
   await t.load();
   await chosen('Diff');
 });

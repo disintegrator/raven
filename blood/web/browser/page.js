@@ -48,7 +48,8 @@ function tell(message, quiet) {
   ui.call('raven_do', JSON.stringify(message));
   if (quiet) return;
   soon();
-  // Where the reviewer is, is kept as they go, and at most twice a second.
+  // Where the reviewer is, is kept as they go, and at most twice a second. What they arranged, such as a
+  // view or a panel, Blood keeps at once (`arranges`, app/update.blood).
   keeping ||= setTimeout(keep, Math.max(0, kept + 500 - performance.now()));
 }
 let kept = 0;

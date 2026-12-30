@@ -93,7 +93,7 @@ test('a file’s tree is taken over only when nothing was opened from it', async
 });
 
 test('the canvas comes back after a reload', async () => {
-  await t.page.waitForTimeout(800);
+  await t.kept('large.txt beside the rest', (r) => Session.at(r)?.target.path === 'data/large.txt' && r.canvas.panels.length === 3);
   await t.load();
   await panel('place: ').waitFor();
   expect((await names()).sort()).toEqual(['greet.go', 'large.txt', 'use.go:5']);
@@ -140,14 +140,12 @@ test('the history lane names the commit of each run of lines', async () => {
 });
 
 test('widths: half, two thirds, all of it', async () => {
-  const wide = async () => (await focused().boundingBox())!.width;
-  const half = await wide();
+  const half = (await focused().boundingBox())!.width;
+  const wider = (than: number) => t.f.waitForFunction((least) => document.querySelector('.focused')!.getBoundingClientRect().width > least, than);
   await key('w');
-  await t.page.waitForTimeout(50);
-  expect(await wide()).toBeGreaterThan(half * 1.2);
+  await wider(half * 1.2);
   await key('w');
-  await t.page.waitForTimeout(50);
-  expect(await wide()).toBeGreaterThan(half * 1.7);
+  await wider(half * 1.7);
   await key('w');
 });
 

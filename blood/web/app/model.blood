@@ -268,6 +268,8 @@ pub struct Model {
     /// Room for the files or the panels, not both.
     pub narrow: bool = false
 
+    /// The reviewer arranged something just now: it is kept at once, not with where they next are.
+    pub arranged: bool = false
     /// What the page record held last, and what `page` is giving the browser.
     pub kept: str = ""
     pub giving: str = ""

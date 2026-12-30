@@ -296,3 +296,32 @@ test "a comment stands under its line only while the line reads the same" {
     assert row_of(code(m).rows, a) == .Some(5)
     assert row_of(code(m).rows, raven.contract.Anchor { quote: "other", ..a }) is .None
 }
+
+/// The page records sent, the last one read.
+priv fn records(m: Model) -> Vec<PageRecord> fails { std.json.Bad } {
+    let out: Vec<PageRecord> = []
+    for line in m.out { if std.json.decode<raven.contract.Request>(line)?.command is .SavePage { page } { out.push(std.json.decode<PageRecord>(page)?) } }
+    out
+}
+
+test "what the reviewer arranges is kept at once, by key as by button, and going about is not" {
+    let m = opened()?
+    apply(mut m, .Hunk { forward: true })
+    apply(mut m, .Line { down: true, extend: false })
+    apply(mut m, .File { forward: true })
+    assert records(m)?.is_empty()
+    apply(mut m, .ViewAs { view: .Diff })
+    let all = records(m)?
+    assert all.len() == 1 && all[0].view is .Diff && all[0].canvas.panels[0].view is .Diff
+    // The same again is nothing to keep.
+    apply(mut m, .ViewAs { view: .Diff })
+    assert records(m)?.len() == 1
+    apply(mut m, .Key { key: "f" })
+    let more = records(m)?
+    assert more.len() == 2 && more[1].canvas.panels[0].view is .File
+    // Where they went meanwhile is kept when the page asks.
+    apply(mut m, .File { forward: false })
+    assert records(m)?.len() == 2
+    apply(mut m, .Keep)
+    assert records(m)?.len() == 3
+}

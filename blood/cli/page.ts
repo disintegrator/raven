@@ -2,6 +2,7 @@
 //   bun blood/web/build.ts && bun blood/cli/build.ts && bun test ./blood/cli/page.ts
 // RAVEN_TEST_CHROME names another Chrome than /usr/bin/google-chrome.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { type Browser, chromium, type Frame, type Page } from 'playwright-core';
 import { type Command, commandLine, until, type World, world } from './world.ts';
@@ -82,6 +83,22 @@ test('approved with nobody waiting, taken back, given again, and there for the n
   await send(/Prepare approval|^Approve/);
   await button('Take it back').waitFor();
   expect(JSON.parse((await w.run('review', '--json')).out)).toMatchObject({ decision: 'approved', comments: [] });
+});
+
+test('a reviewer’s choice overrides the agent’s view even on an immediate reload', async () => {
+  await show((await w.run('review', '--no-wait')).out.trim());
+  const view = (name: string) => f.locator('.panel.focused').getByRole('button', { name, exact: true, pressed: true });
+  const input = [{ type: 'open' }, { type: 'show_as', view: 'file' }]
+    .map((command, i) => JSON.stringify({ id: i + 1, command }) + '\n').join('');
+  const replies = execFileSync(w.raven, ['host', '--agent'], { cwd: w.repo, env: w.env, input, encoding: 'utf8', timeout: 5000 });
+  expect(replies).not.toContain('"type":"failed"');
+  await view('File').waitFor();
+  await f.locator('.panel.focused').getByRole('button', { name: 'Diff', exact: true }).click();
+  await view('Diff').waitFor();
+  // The server, rather than the development bridge, must carry this choice to the next tab.
+  await page.reload();
+  await ready();
+  await view('Diff').waitFor();
 });
 
 test('the page has no origin, and reaches nothing but its review', async () => {

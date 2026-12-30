@@ -1,7 +1,7 @@
 // A checkout with one of each kind of change, the launcher on it with a review of its own, and Chrome.
 // Both are the real thing: RAVEN_BIN and RAVEN_PAGE name others than out/raven and web/dist/page.html.
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Browser, chromium, type Frame, type Page } from 'playwright-core';
@@ -130,6 +130,28 @@ export class Session {
     await new Promise((ok) => child.once('exit', ok));
     return out.trim().split('\n').map((l) => JSON.parse(l)).filter((m) => m.id);
   };
+  /**
+   * Waits until the host has written a page record that is so. A reload then finds it, however long the page
+   * took to say it and the host to write it.
+   */
+  kept = async (what: string, so: (record: any) => boolean) => {
+    const reviews = join(this.c.state, 'reviews');
+    const until = Date.now() + 5000;
+    let last = 'none';
+    while (Date.now() < until) {
+      for (const id of existsSync(reviews) ? readdirSync(reviews) : []) {
+        const file = join(reviews, id, 'page.json');
+        if (!existsSync(file)) continue;
+        last = readFileSync(file, 'utf8');
+        if (so(JSON.parse(last))) return;
+      }
+      await Bun.sleep(10);
+    }
+    throw new Error(`never kept: ${what}. The last record: ${last.slice(0, 600)}`);
+  };
+  /** The panel in focus, as a page record has it. */
+  static at = (record: any) => record.canvas.panels.find((p: any) => p.id === record.canvas.focus);
+
   /** The snapshot an agent sees now. */
   snapshot = async (): Promise<string> => (await this.agent())[0].answer.change.snapshot_id;
 }

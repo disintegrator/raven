@@ -87,6 +87,7 @@ test('a comment and a question under their lines, by key and by mouse, kept over
   await button('Add question').click();
   await t.f.locator('.card.question', { hasText: 'lines 12–13' }).waitFor();
   await shot('comments');
+  await t.kept('greet.go', (r) => Session.at(r)?.target.path === 'greet/greet.go');
   await t.load();
   await t.f.locator('.card.question').waitFor(); // the same file, too
   await t.f.locator('.card.comment').getByRole('button', { name: 'Edit' }).click();
@@ -237,6 +238,21 @@ test('files without text can still be marked and written about', async () => {
   await t.f.locator('.card.comment', { hasText: 'Which logo?' }).waitFor();
 });
 
+test('a button keeps the focus when something above it goes away', async () => {
+  await key('s');
+  const edit = over().locator('.card.comment', { hasText: 'Which logo?' }).getByRole('button', { name: 'Edit' });
+  await edit.waitFor();
+  // Unlike old.go, or Git would call it that file, moved.
+  t.c.put('greet/new.go', '// Nothing here is like what was in the file that is gone.\npackage greet\n');
+  const stale = over().getByText('Read them again before you approve');
+  await stale.waitFor();
+  await edit.focus();
+  await key('r');
+  await stale.waitFor({ state: 'detached' });
+  expect(await edit.evaluate((e) => e === document.activeElement)).toBe(true);
+  await key('Escape');
+});
+
 test('the files filter, and are listed by folder or by size', async () => {
   const filter = t.f.getByRole('textbox', { name: 'Filter files' });
   await filter.click();
@@ -256,12 +272,8 @@ test('the files filter, and are listed by folder or by size', async () => {
 test('a pane of 390 points has everything in reach', async () => {
   await t.page.setViewportSize({ width: 390, height: 760 });
   await button(/^More/).waitFor();
-  await t.page.waitForTimeout(200);
+  await t.f.waitForFunction(() => [...document.querySelectorAll('#access button')].every((b) => { const box = b.getBoundingClientRect(); return box.left >= 0 && box.right <= 390; }));
   await shot('narrow');
-  for (const b of await t.f.locator('#access button').all()) {
-    const box = (await b.boundingBox())!;
-    expect(box.x >= 0 && box.x + box.width <= 390).toBe(true);
-  }
   await press(/^More/);
   await over().getByRole('button', { name: /^Rules/ }).waitFor();
   await key('Escape');

@@ -434,12 +434,13 @@ export class Blocks {
     const { scroller, elements } = this;
     const other = key !== this.key;
     if (other) this.scrolls.set(this.key, scroller.scrollTop);
-    const kept = new Set();
+    // What is gone goes first. Otherwise all that follows it is moved, and an element that moves loses its focus.
+    const kept = new Set(list.map((b) => b.id));
+    for (const [id, { el: e }] of elements) if (!kept.has(id)) { e.remove(); elements.delete(id); }
     const fresh = [];
     let at = scroller.firstChild;
     for (const b of list) {
       const json = JSON.stringify(b);
-      kept.add(b.id);
       let have = elements.get(b.id);
       if (have && have.json !== json) {
         if (have.el.update) have.el.update(b);
@@ -462,7 +463,6 @@ export class Blocks {
       if (have.el === at) at = at.nextSibling;
       else scroller.insertBefore(have.el, at);
     }
-    for (const [id, { el: e }] of elements) if (!kept.has(id)) { e.remove(); elements.delete(id); }
     this.rows = new Map([...scroller.querySelectorAll('.row')].map((e) => [Number(e.dataset.row), e]));
     this.drawn.from = -1;
     if (other) scroller.scrollTop = this.scrolls.get(key) ?? 0;

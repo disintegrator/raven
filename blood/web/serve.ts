@@ -63,18 +63,28 @@ function inner(): Response {
   return new Response(html, { headers: { ...common, 'content-security-policy': `sandbox ${SANDBOX}; default-src 'none'; script-src 'nonce-${n}' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-ancestors http://${host()}; base-uri 'none'; form-action 'none'` } });
 }
 
-type Data = { child?: ChildProcess };
+/** `early` is what the page asked before its host was there, and `waiting` how many bytes that is: at most `LIMIT`. */
+type Data = { child?: ChildProcess; early: string[]; waiting: number };
 let current: ServerWebSocket<Data> | undefined;
+/** The host started last, also once its page is gone. */
+let last: ChildProcess | undefined;
 
-/** Its input ends first: the host then leaves on its own. */
-function end(child: ChildProcess) {
-  if (child.exitCode !== null || child.signalCode) return Promise.resolve();
-  return new Promise<void>((done) => {
-    const term = setTimeout(() => child.kill('SIGTERM'), 1500);
-    const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
-    child.once('exit', () => { clearTimeout(term); clearTimeout(kill); done(); });
-    child.stdin?.end();
-  });
+const ending = new WeakMap<ChildProcess, Promise<void>>();
+/** Its input ends first: the host then carries out what it was asked, and leaves on its own. Once for each. */
+function end(child: ChildProcess): Promise<void> {
+  // One that never started has nothing to end, and says no more.
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode) return Promise.resolve();
+  let ended = ending.get(child);
+  if (!ended) {
+    ended = new Promise<void>((done) => {
+      const term = setTimeout(() => child.kill('SIGTERM'), 1500);
+      const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
+      child.once('exit', () => { clearTimeout(term); clearTimeout(kill); done(); });
+      child.stdin?.end();
+    });
+    ending.set(child, ended);
+  }
+  return ended;
 }
 
 const server = Bun.serve<Data>({
@@ -89,7 +99,7 @@ const server = Bun.serve<Data>({
     if (url.pathname === `/${token}/page`) return inner();
     if (url.pathname === `/${token}/ws`) {
       if (req.headers.get('origin') !== `http://${host()}`) return new Response('Not here', { status: 403 });
-      return server.upgrade(req, { data: {} }) ? undefined : new Response('Not here', { status: 400 });
+      return server.upgrade(req, { data: { early: [], waiting: 0 } }) ? undefined : new Response('Not here', { status: 400 });
     }
     return new Response('Not here', { status: 404 });
   },
@@ -97,12 +107,17 @@ const server = Bun.serve<Data>({
     maxPayloadLength: LIMIT,
     backpressureLimit: 256 << 20,
     idleTimeout: 0,
-    open(ws) {
-      // One page at a time, so that a reload doesn't leave the last one's host behind.
-      current?.close(4000, 'This review was opened in another tab.');
+    async open(ws) {
+      // One page at a time, so that a reload doesn't leave the last one's host behind. That one finishes
+      // first: it may still be keeping what this page is about to ask for.
+      const before = current;
       current = ws;
+      before?.close(4000, 'This review was opened in another tab.');
+      if (last) await end(last);
+      if (current !== ws) return;
       const child = spawn(raven, ['host', '--repo', repo, ...(['base', 'head', 'state'] as const).flatMap((k) => (args[k] ? [`--${k}`, args[k]] : []))], { stdio: ['pipe', 'pipe', 'inherit'] });
-      ws.data.child = child;
+      ws.data.child = last = child;
+      for (const line of ws.data.early.splice(0)) child.stdin!.write(line);
       let parts: Buffer[] = [];
       child.stdout!.on('data', (chunk: Buffer) => {
         for (let at; (at = chunk.indexOf(10)) >= 0; chunk = chunk.subarray(at + 1)) {
@@ -122,7 +137,17 @@ const server = Bun.serve<Data>({
         if (!Number.isSafeInteger(id) || typeof command?.type !== 'string' || AGENTS.has(command.type)) throw new Error('not a request of the page');
         // What is compared was settled when this started.
         if (command.type === 'open') Object.assign(command, { base: args.base ?? null, head: args.head ?? null });
-        ws.data.child?.stdin?.write(`${JSON.stringify({ id, command })}\n`);
+        const line = `${JSON.stringify({ id, command })}\n`;
+        const { child } = ws.data;
+        if (child) {
+          if (child.stdin?.writable) child.stdin.write(line);
+          return;
+        }
+        ws.data.waiting += Buffer.byteLength(line);
+        if (ws.data.waiting > LIMIT) {
+          ws.data.early.length = 0;
+          ws.close(1009, 'Too much was asked before the review could be opened. Reload the page.');
+        } else ws.data.early.push(line);
       } catch (e) {
         console.error(`raven web: passed over a message: ${(e as Error).message}`);
       }
@@ -136,9 +161,8 @@ const server = Bun.serve<Data>({
 function host(): string { return `127.0.0.1:${server.port}`; }
 
 async function leave() {
-  const child = current?.data.child;
   current?.close(1001);
-  if (child) await end(child);
+  if (last) await end(last);
   void server.stop(true);
   process.exit(0);
 }

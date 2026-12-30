@@ -233,6 +233,7 @@ priv fn scroll_to(mut m: Model, x: f32, y: f32) {
 /// A side trip from a panel, or the one that shows this already.
 priv fn open(mut m: Model, target: Target, from: u64) {
     if m.canvas.panels.len() >= MOST_PANELS { say(mut m, "The canvas is full: close some panels first.", true); return }
+    m.arranged = true
     let id = m.canvas.open(target, from)
     if m.canvas.at(id) is .Some(i) { m.canvas.panels[i].view = m.view }
     m.screen = .File
@@ -701,9 +702,18 @@ pub fn apply(mut m: Model, msg: Msg) {
     // A box being typed in and a canvas being scrolled need nothing.
     if msg is .Typed { .. } | .Scrolled { .. } | .Keep { return }
     settle(mut m)
+    if m.arranged { change(mut m, .Keep) }
+}
+
+/// What the reviewer does once and expects to find again. Going from file to file and line to line is kept
+/// too, but a little later (`page.js`): a key held down would write the record many times a second.
+priv fn arranges(msg: Msg) -> bool {
+    msg is .ViewAs { .. } | .Whole | .Lane | .ByFolder | .Close { .. } | .CloseTrips | .SetWidth { .. } | .Wider | .Everywhere { .. } | .Walk { .. } | .Start { .. } | .Pick { .. }
 }
 
 priv fn change(mut m: Model, msg: Msg) {
+    // By a key or by a button: both come through here.
+    if arranges(msg) { m.arranged = true }
     match msg {
         .Key { key: k } => key(mut m, k),
         .Pick { path } => {
@@ -997,6 +1007,7 @@ priv fn change(mut m: Model, msg: Msg) {
             m.pointed = .None
         },
         .Keep => {
+            m.arranged = false
             if !m.opened { return }
             let now = std.json.encode(keepsake(m))
             // The host takes no more than this. The canvas is then this page's alone.
