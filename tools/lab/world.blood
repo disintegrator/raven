@@ -21,7 +21,7 @@ case "$1" in /tmp/.rvn.blood-tmp-*|/private/tmp/.rvn.blood-tmp-*) ;; *) exit 1 ;
 ps -axww -o pid=,args= | while read -r pid command; do
   case "$pid" in ''|*[!0-9]*|0|1) continue ;; esac
   if [ -d /proc/self ]; then
-    case "$command" in "$2 "*|*"$1/"*) ;; *) continue ;; esac
+    case "$command" in "$2 "*|*"$1/"*|/proc/[0-9]*/exe" background "*) ;; *) continue ;; esac
     grep -qzxF "XDG_STATE_HOME=$1/state" "/proc/$pid/environ" 2>/dev/null || continue
   else
     case "$command" in "$1/bin/raven "*) ;; *) continue ;; esac
@@ -140,7 +140,10 @@ pub fn World.processes(w: World) -> Vec<u32> needs { std.sys.Process, std.sys.Fs
         if r.pid <= 1 { continue }
         // Only inspect a candidate's environment, not every process on the machine.
         if linux {
-            if !r.args.starts_with("${w.raven} ") && !r.args.contains("${w.dir}/") { continue }
+            // Linux starts review and tailnet children via /proc/<parent>/exe even if the
+            // original executable was replaced. As above, still require the private state path.
+            let child = r.args.starts_with("/proc/") && r.args.contains("/exe background ")
+            if !child && !r.args.starts_with("${w.raven} ") && !r.args.contains("${w.dir}/") { continue }
             let env = std.sys.Fs.read("/proc/${r.pid}/environ") catch { std.sys.IoError { .. } => continue }
             if std.text.from_utf8_lossy(env).split("\0").contains(mine) { out.push(r.pid) }
         } else if r.args.starts_with("${w.dir}/bin/raven ") { out.push(r.pid) }
