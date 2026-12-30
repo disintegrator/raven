@@ -26,13 +26,14 @@ priv fn content(path: str) -> raven.contract.FileContent {
 }
 
 priv fn review(revision: u64) -> raven.contract.Review {
-    raven.contract.Review { review_id: "r", revision, marks: [], comments: [], questions: [], at: .None }
+    raven.contract.Review { revision, review_id: "r", ..Model {}.review }
 }
 
-priv fn change(snapshot: str) -> raven.contract.Change {
+priv fn a_change(snapshot: str) -> raven.contract.Change {
     let side = raven.contract.Side { rev: "HEAD", commit: .None, tree: "t" }
     raven.contract.Change {
         version: 1, review_id: "r", snapshot_id: snapshot.clone(), root: "/a", base: side.clone(), head: side, totals: raven.contract.Totals { files: 2, units: 3 },
+        branch: .None, base_note: .None,
         files: [file("a.go", [unit("a.go#", .Rest, 1, 10)]), file("b.go", [unit("b.go#F", .Declaration, 4, 6), unit("b.go#G", .Declaration, 8, 9)])],
     }
 }
@@ -46,7 +47,7 @@ priv fn opened() -> Model fails { std.json.Bad } {
     let m = Model {}
     refresh(mut m)
     let id = asked(m)?.id
-    answer(mut m, id, .Opened { change: change("s1"), review: review(1) })
+    answer(mut m, id, .Opened { change: a_change("s1"), review: review(1), page: .None, shared: .None })
     give_file(mut m)?
     m
 }
@@ -57,28 +58,33 @@ priv fn give_file(mut m: Model) fails { std.json.Bad } {
     answer(mut m, r.id, .File { snapshot_id: snapshot_id.clone(), file: content(path) })
 }
 
+/// The code of the panel in focus.
+priv fn code(m: Model) -> Code { if here(m) is .Some((_, s)) { m.shown[s].code.clone() } else { Code {} } }
+
+priv fn anchor_here(m: Model, lo: u64, hi: u64) -> Option<raven.contract.Anchor> { anchor_in(m, file_here(m), code(m).rows, lo, hi) }
+
 test "opening reads only the first file, and starts at its first change" {
     let m = opened()?
-    assert m.path == "a.go" && m.out.len() == 2
-    assert m.rows.len() == 8 && m.at == 3 && m.rows[3].kind is .Delete
+    assert file_here(m) == "a.go" && m.out.len() == 2
+    assert code(m).rows.len() == 10 && code(m).at == 4 && code(m).rows[4].kind is .Delete
     apply(mut m, .File { forward: true })
-    assert m.path == "b.go" && m.rows.is_empty()
+    assert file_here(m) == "b.go" && code(m).rows.is_empty()
 }
 
 test "the whole file has every line once, with the diff in its place, and keeps the chosen line" {
     let m = opened()?
-    apply(mut m, .Row { row: 4, extend: false })
+    apply(mut m, .Row { row: 5, extend: false })
     apply(mut m, .Whole)
-    assert m.rows.len() == 11
-    assert m.rows[m.at].text == "changed" && m.rows[m.at].head == .Some(5)
-    assert m.rows[10].base == .Some(10) && m.rows[10].head == .Some(10)
+    assert code(m).rows.len() == 11
+    assert code(m).rows[code(m).at].text == "changed" && code(m).rows[code(m).at].head == .Some(5)
+    assert code(m).rows[10].base == .Some(10) && code(m).rows[10].head == .Some(10)
 }
 
 test "a comment is about head where it can be, and quotes the lines" {
     let m = opened()?
-    let a = anchor_of(m, 3, 5) ?? raven.contract.Anchor { unit: "", path: "", side: .Base, lines: raven.contract.Lines { start: 0, end: 0 }, quote: "" }
+    let a = anchor_here(m, 4, 6) ?? raven.contract.Anchor { unit: "", path: "", side: .Base, lines: raven.contract.Lines { start: 0, end: 0 }, quote: "" }
     assert a.side is .Head && a.lines == raven.contract.Lines { start: 5, end: 6 } && a.quote == "changed\nline 6"
-    let gone = anchor_of(m, 3, 3)
+    let gone = anchor_here(m, 4, 4)
     assert gone is .Some(b) && b.side is .Base && b.quote == "line 5"
 }
 
@@ -86,9 +92,9 @@ test "a line belongs to the declaration that holds it, else to the nearest" {
     let m = opened()?
     apply(mut m, .Pick { path: "b.go" })
     give_file_of_b(mut m)?
-    assert anchor_of(m, 4, 4) is .Some(a) && a.unit == "b.go#F"
-    assert anchor_of(m, 0, 0) is .Some(a) && a.unit == "b.go#F"
-    assert unit_of(m.change.files[1], m.rows[0]) is .None
+    assert anchor_here(m, 5, 5) is .Some(a) && a.unit == "b.go#F"
+    assert anchor_here(m, 0, 0) is .Some(a) && a.unit == "b.go#F"
+    assert unit_of(m.change.files[1], code(m).rows[0]) is .None
 }
 
 /// The place is told before anything, so the file isn't what was asked for last.
@@ -102,7 +108,7 @@ priv fn give_file_of_b(mut m: Model) fails { std.json.Bad } {
 
 test "words stay when saving fails, and leave when it doesn't" {
     let m = opened()?
-    apply(mut m, .Write { question: false })
+    apply(mut m, .Write { kind: .Comment })
     apply(mut m, .Typed { draft: 1, text: "Why?" })
     apply(mut m, .Save { draft: 1 })
     let id = asked(m)?.id
@@ -160,7 +166,7 @@ priv fn give(mut m: Model, path: str, fifth: str) {
 
 priv fn reopen(mut m: Model, snapshot: str, move r: raven.contract.Review) fails { std.json.Bad } {
     apply(mut m, .Refresh)
-    answer(mut m, asked(m)?.id, .Opened { change: change(snapshot), review: move r })
+    answer(mut m, asked(m)?.id, .Opened { change: a_change(snapshot), review: move r, page: .None, shared: .None })
 }
 
 priv fn saves(m: Model) -> u64 {
@@ -171,8 +177,8 @@ priv fn saves(m: Model) -> u64 {
 
 test "a draft isn't put on whatever its lines hold after a refresh" {
     let m = opened()?
-    apply(mut m, .Row { row: 4, extend: false })
-    apply(mut m, .Write { question: false })
+    apply(mut m, .Row { row: 5, extend: false })
+    apply(mut m, .Write { kind: .Comment })
     apply(mut m, .Typed { draft: 1, text: "Why?" })
     reopen(mut m, "s2", review(1))?
     give(mut m, "a.go", "other")
@@ -182,7 +188,7 @@ test "a draft isn't put on whatever its lines hold after a refresh" {
     // Trying again is no way round it. Choosing lines is.
     apply(mut m, .Save { draft: 1 })
     assert saves(m) == 0
-    apply(mut m, .Row { row: 5, extend: false })
+    apply(mut m, .Row { row: 6, extend: false })
     apply(mut m, .Aim { draft: 1 })
     apply(mut m, .Save { draft: 1 })
     assert asked(m)?.command is .SaveComment { snapshot_id, anchor, body, .. } && snapshot_id == "s2" && anchor.lines.start == 6 && anchor.quote == "line 6" && body == "Why?"
@@ -190,27 +196,27 @@ test "a draft isn't put on whatever its lines hold after a refresh" {
 
 test "a draft whose lines read the same is saved, once its file is read" {
     let m = opened()?
-    apply(mut m, .Row { row: 4, extend: false })
-    apply(mut m, .Write { question: true })
+    apply(mut m, .Row { row: 5, extend: false })
+    apply(mut m, .Write { kind: .Question })
     apply(mut m, .Typed { draft: 1, text: "Why?" })
     reopen(mut m, "s2", review(1))?
     apply(mut m, .Save { draft: 1 })
     assert saves(m) == 0 && m.drafts[0].saving
     give(mut m, "a.go", "changed")
     assert saves(m) == 1
-    assert asked(m)?.command is .Ask { snapshot_id, anchor, .. } && snapshot_id == "s2" && anchor.quote == "changed"
+    assert asked(m)?.command is .Ask { snapshot_id, on: .Some(o), .. } && snapshot_id == "s2" && o is .Code { anchor } && anchor.quote == "changed"
 }
 
 test "saving while the change is read waits for it" {
     let m = opened()?
-    apply(mut m, .Row { row: 4, extend: false })
-    apply(mut m, .Write { question: false })
+    apply(mut m, .Row { row: 5, extend: false })
+    apply(mut m, .Write { kind: .Comment })
     apply(mut m, .Typed { draft: 1, text: "Why?" })
     apply(mut m, .Refresh)
     let id = asked(m)?.id
     apply(mut m, .Save { draft: 1 })
     assert saves(m) == 0
-    answer(mut m, id, .Opened { change: change("s2"), review: review(1) })
+    answer(mut m, id, .Opened { change: a_change("s2"), review: review(1), page: .None, shared: .None })
     give(mut m, "a.go", "other")
     assert saves(m) == 0 && m.drafts[0].lost
 }
@@ -219,7 +225,7 @@ test "rewording a comment whose lines changed keeps what it quoted" {
     let m = opened()?
     let r = review(2)
     let was = raven.contract.Anchor { unit: "a.go#", path: "a.go", side: .Head, lines: raven.contract.Lines { start: 5, end: 5 }, quote: "before that" }
-    r.comments.push(raven.contract.Comment { id: "c1", revision: 1, anchor: was, body: "Hm", sent: false, outdated: false, at_ms: 0 })
+    r.comments.push(raven.contract.Comment { id: "c1", revision: 1, anchor: was, body: "Hm", sent: false, outdated: false, at_ms: 0, author: .None })
     assert receive(mut m, std.json.encode(raven.contract.Message.Event { event: .ReviewChanged { review: r } }))
     apply(mut m, .Rewrite { question: false, id: "c1" })
     apply(mut m, .Typed { draft: 1, text: "Hm?" })
@@ -234,7 +240,7 @@ test "an approval is only of what is there" {
     assert m.prepared is .Some(p) && !is_old(m, p)
     assert receive(mut m, std.json.encode(raven.contract.Message.Event { event: .ChangeStale { snapshot_id: "s1" } }))
     assert m.prepared is .Some(p) && is_old(m, p)
-    assert std.json.encode(pane(m)).contains("This approval is old")
+    assert std.json.encode(over_sheet(m)).contains("This approval is old")
     apply(mut m, .Exported)
     assert m.prepared is .Some(p) && !p.exported
     let before = m.out.len()
@@ -251,42 +257,42 @@ test "a refusal about the last snapshot doesn't call this one stale" {
     let id = asked(m)?.id
     apply(mut m, .Viewed)
     let marked = asked(m)?.id
-    answer(mut m, id, .Opened { change: change("s2"), review: review(1) })
+    answer(mut m, id, .Opened { change: a_change("s2"), review: review(1), page: .None, shared: .None })
     assert receive(mut m, std.json.encode(raven.contract.Message.Failed { id: marked, code: .StaleSnapshot, message: "Old." }))
     assert !m.stale
 }
 
 test "a new snapshot keeps the file and the draft, and reads the text again" {
     let m = opened()?
-    apply(mut m, .Write { question: true })
+    apply(mut m, .Write { kind: .Question })
     apply(mut m, .Typed { draft: 1, text: "Who calls it?" })
     apply(mut m, .Refresh)
-    answer(mut m, asked(m)?.id, .Opened { change: change("s2"), review: review(1) })
-    assert m.path == "a.go" && m.rows.is_empty() && m.drafts.len() == 1
+    answer(mut m, asked(m)?.id, .Opened { change: a_change("s2"), review: review(1), page: .None, shared: .None })
+    assert file_here(m) == "a.go" && code(m).rows.is_empty() && m.drafts.len() == 1
     give_file(mut m)?
-    assert m.rows.len() == 8 && m.at == 3
+    assert code(m).rows.len() == 10 && code(m).at == 4
 }
 
 test "an agent doesn't move somebody who is writing" {
     let m = opened()?
     let to = raven.contract.Message.Event { event: .GoTo { place: raven.contract.Place { path: "b.go", side: .Head, line: 5 } } }
-    apply(mut m, .Write { question: false })
+    apply(mut m, .Write { kind: .Comment })
     assert receive(mut m, std.json.encode(to))
-    assert m.path == "a.go" && m.pointed is .Some(_)
+    assert file_here(m) == "a.go" && m.pointed is .Some(_)
     apply(mut m, .Discard { draft: 1 })
     assert receive(mut m, std.json.encode(to))
-    assert m.path == "b.go"
+    assert file_here(m) == "b.go"
 }
 
-test "a place the diff leaves out opens the whole file" {
+test "a place the diff leaves out is shown with the lines around it" {
     let m = opened()?
     apply(mut m, .Go { place: raven.contract.Place { path: "a.go", side: .Head, line: 10 } })
-    assert m.whole && m.rows[m.at].head == .Some(10)
+    assert code(m).rows[code(m).at].head == .Some(10) && code(m).rows.len() < 13
 }
 
 test "a comment stands under its line only while the line reads the same" {
     let m = opened()?
     let a = raven.contract.Anchor { unit: "a.go#", path: "a.go", side: .Head, lines: raven.contract.Lines { start: 5, end: 5 }, quote: "changed" }
-    assert row_of(m, a) == .Some(4)
-    assert row_of(m, raven.contract.Anchor { quote: "other", ..a }) is .None
+    assert row_of(code(m).rows, a) == .Some(5)
+    assert row_of(code(m).rows, raven.contract.Anchor { quote: "other", ..a }) is .None
 }

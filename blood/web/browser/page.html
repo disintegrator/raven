@@ -2,13 +2,19 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="/*policy*/">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Raven</title>
+<!--raven:data-->
+<!--
+/*licence*/
+-->
 <style>/*css*/</style>
 </head>
 <body>
 <main id="surface" data-capture-scroll="true" aria-label="Raven"><canvas id="back"></canvas><canvas id="labels"></canvas><div id="access"></div></main>
-<section id="pane" tabindex="0" aria-label="What changed" hidden></section>
+<div id="box" hidden><section id="pane" aria-label="The canvas"></section><section id="over" class="scroller" tabindex="-1" aria-label="Raven" hidden></section></div>
+<p id="said" role="status" aria-live="polite"></p>
 <p id="error" role="alert" hidden></p>
 <script id="wasm" type="application/octet-stream">/*wasm*/</script>
 <script>/*js*/</script>

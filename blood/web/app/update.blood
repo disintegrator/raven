@@ -20,18 +20,462 @@ pub fn opening(m: Model) -> bool {
 }
 
 pub fn refresh(mut m: Model) {
-    if opening(m) { return }
+    if opening(m) || m.shared is .Some(_) { return }
     ask(mut m, .Open, .Open { base: m.base.clone(), head: m.head.clone() })
 }
 
-priv fn say(mut m: Model, text: str, bad: bool) { m.notice = .Some(Notice { text: text.clone(), bad }) }
+pub fn say(mut m: Model, text: str, bad: bool) {
+    m.notice = .Some(Notice { text: text.clone(), bad })
+    m.moved = true
+}
 
-/// Reads a file, unless it is here, on its way, or has no text.
+/// The answer to a command, when it is here.
+pub fn got(m: Model, command: raven.contract.Command) -> Option<view raven.contract.Answer> {
+    m.got.get_view(raven.contract.asked_as(command, m.change.snapshot_id))
+}
+
+/// Why there is no answer to a command.
+pub fn refusal(m: Model, command: raven.contract.Command) -> Option<str> {
+    m.refused.get_cloned(raven.contract.asked_as(command, m.change.snapshot_id))
+}
+
+/// Asks for what a panel shows, once.
+priv fn want(mut m: Model, command: raven.contract.Command) {
+    let key = raven.contract.asked_as(command, m.change.snapshot_id)
+    if m.got.contains(key) || m.refused.contains(key) { return }
+    for w in m.waiting { if w.what is .Fetch { key: k } && k == key { return } }
+    ask(mut m, .Fetch { key }, command.clone())
+}
+
+/// Reads a file of the change, unless it is here, on its way, or has no text.
 priv fn read(mut m: Model, path: str) {
     let .Some(i) = file_index(m, path) else { return }
     if m.change.files[i].skipped is .Some(_) || m.files.contains(path) || m.unreadable.contains(path) { return }
     for w in m.waiting { if w.what is .Read { path: p } && p == path { return } }
     ask(mut m, .Read { path: path.clone() }, .ReadFile { snapshot_id: m.change.snapshot_id.clone(), path: path.clone() })
+}
+
+/// The lines around one, for a glimpse of a place.
+pub fn glimpse(line: u64, end: u64, walk: bool) -> (u64, u64) {
+    if walk {
+        let from = if line > 6 { line - 6 } else { 1 }
+        return (from, std.num.max(std.num.max(end, line) + 6, from + 20))
+    }
+    (if line > 12 { line - 12 } else { 1 }, std.num.max(end, line) + 40)
+}
+
+/// A file whose text the change carries.
+pub fn has_text(m: Model, path: str) -> bool { if file_index(m, path) is .Some(i) { m.change.files[i].skipped is .None } else { false } }
+
+/// What a panel is drawn from, besides a file of the change.
+pub fn needs(m: Model, p: Panel, more: bool) -> Vec<raven.contract.Command> {
+    let snapshot_id = m.change.snapshot_id.clone()
+    let out: Vec<raven.contract.Command> = []
+    match p.target {
+        .File { path } => { if m.lane && has_text(m, path) { out.push(.Blame { snapshot_id, path: path.clone() }) } },
+        .Name { name, from, .. } => {
+            out.push(.LookUp { snapshot_id: snapshot_id.clone(), from: from.clone(), name: name.clone() })
+            out.push(.LookUpPrecisely { snapshot_id: snapshot_id.clone(), from: from.clone(), name: name.clone() })
+            if more { out.push(.LookEverywhere { snapshot_id, from: from.clone(), name: name.clone() }) }
+        },
+        .Lines { path, side, line, end, inquiry } => {
+            if !has_text(m, path) {
+                let (start, last) = glimpse(line, end, !inquiry.is_empty())
+                out.push(.ReadLines { snapshot_id, path: path.clone(), side: .Some(side), start, end: last })
+            }
+        },
+        .History { path, start, end, .. } => out.push(.History { snapshot_id, path: path.clone(), lines: raven.contract.Lines { start, end } }),
+        .Commit { sha, .. } => {
+            out.push(.Commit { sha: sha.clone() })
+            if shown_at(m, p.id) is .Some(s) { for path in m.shown[s].code.opened { out.push(.CommitFile { sha: sha.clone(), path: path.clone() }) } }
+        },
+        .Inquiry { .. } => (),
+        .Since { unit, .. } => out.push(.SinceViewed { snapshot_id, unit: unit.clone() }),
+    }
+    out
+}
+
+/// Markdown somebody wrote, wherever it shows.
+priv fn prose_in(m: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    for q in m.review.inquiries { if q.summary is .Some(s) { out.push(s.clone()) } }
+    for q in m.review.questions { if q.reply is .Some(r) { out.push(r.body.clone()) } }
+    if m.screen is .Share { if got(m, .PullRequest { number: .None }) is .Some(a) && a is .PullRequest { pull_request: p } && p is .Some(pr) { out.push(pr.body.clone()) } }
+    out
+}
+
+/// Makes what is on show, and what is known of it, agree: asks for what is missing, lays out what came.
+priv fn settle(mut m: Model) {
+    m.shown.retain { s => m.canvas.at(s.id) is .Some(_) }
+    for i in 0..m.canvas.panels.len() {
+        let p = m.canvas.panels[i].clone()
+        if shown_at(m, p.id) is .None { m.shown.push(Shown { id: p.id }) }
+    }
+    if !m.opened { return }
+    for i in 0..m.canvas.panels.len() {
+        let p = m.canvas.panels[i].clone()
+        let s = shown_at(m, p.id) ?? 0
+        let path = path_of(p.target)
+        if !path.is_empty() {
+            read(mut m, path)
+            if m.shown[s].code.rows.is_empty() { lay_out(mut m, p.id) }
+        }
+        for c in needs(m, p, m.shown[s].more) { want(mut m, c) }
+    }
+    for text in prose_in(m) {
+        want(mut m, .Render { text: text.clone() })
+        let sources: Vec<str> = []
+        if got(m, .Render { text: text.clone() }) is .Some(a) && a is .Rendered { markdown } {
+            for piece in markdown.pieces { if piece is .Diagram { source } { sources.push(source.clone()) } }
+        }
+        for source in sources { want(mut m, .Draw { source: source.clone() }) }
+    }
+    let snapshot_id = m.change.snapshot_id.clone()
+    match m.screen {
+        .Rules => want(mut m, .Rules { snapshot_id }),
+        .Servers => { if m.servers is .None { want(mut m, .Servers) } },
+        .Bases => want(mut m, .Bases),
+        _ => (),
+    }
+}
+
+/// Everything is drawn again. What reads as it did stays as it is in the browser.
+pub fn touch(mut m: Model) {
+    for s in mut m.shown { s.dirty = true }
+    m.sheet = true
+    m.moved = true
+}
+
+priv fn touch_panel(mut m: Model, id: u64) { if shown_at(m, id) is .Some(i) { m.shown[i].dirty = true } }
+
+/// Lays a panel's code out again. It keeps to its goal, else to the line that was chosen, else to the first change.
+pub fn lay_out(mut m: Model, id: u64) {
+    let .Some(p) = m.canvas.at(id) else { return }
+    let .Some(s) = shown_at(m, id) else { return }
+    let target = m.canvas.panels[p].target.clone()
+    let path = path_of(target)
+    let code = std.mem.replace(mut m.shown[s].code, Code {})
+    let kept: Option<raven.contract.Place> = if code.goal is .Some(g) { .Some(g.clone()) } else { place_in(path, code) }
+    let going = code.goal is .Some(_)
+    let view = m.canvas.panels[p].view
+    let rows: Vec<Line> = []
+    if target is .Lines { side, line, end, inquiry, .. } {
+        let (start, last) = glimpse(line, end, !inquiry.is_empty())
+        if has_text(m, path) {
+            if m.files.get_view(path) is .Some(c) { rows = between(all_rows(c), side, start, last) }
+        } else if got(m, .ReadLines { snapshot_id: m.change.snapshot_id.clone(), path: path.clone(), side: .Some(side), start, end: last }) is .Some(a) && a is .Excerpt { excerpt } {
+            rows = excerpt_rows(excerpt.start, excerpt.lines)
+        }
+        if kept is .None { kept = .Some(raven.contract.Place { path: path.clone(), side, line }) }
+    } else if m.files.get_view(path) is .Some(c) {
+        rows = view_rows(c, view, folds_of(m, path), noted_in(m, path), code)
+        if going && kept is .Some(g) && !c.hunks.is_empty() {
+            // A line the view leaves out is shown with those around it.
+            let r = nearest(rows, g)
+            if r >= rows.len() || line_at(rows[r], g.side) != .Some(g.line) {
+                code.shown.push(raven.contract.Lines { start: if g.line > 6 { g.line - 6 } else { 1 }, end: g.line + 6 })
+                rows = view_rows(c, view, folds_of(m, path), noted_in(m, path), code)
+                if line_at(rows[nearest(rows, g)], g.side) != .Some(g.line) {
+                    rows = all_rows(c)
+                    m.canvas.panels[p].view = .File
+                    m.moved = true
+                }
+            }
+        }
+    }
+    let size = selection(code).1 - selection(code).0
+    if !rows.is_empty() {
+        let at = if kept is .Some(g) { nearest(rows, g) } else { first_change(rows) }
+        code.from = if going || size == 0 || code.from > code.at || at < size { at } else { at - size }
+        code.at = at
+        if going { code.reveal += 1 }
+        code.goal = .None
+    }
+    code.rows = rows
+    m.shown[s].code = code
+    m.shown[s].dirty = true
+}
+
+/// Every panel on this file again, as when something was said about it.
+priv fn lay_out_all(mut m: Model) {
+    let ids: Vec<u64> = []
+    for p in m.canvas.panels { if !path_of(p.target).is_empty() { ids.push(p.id) } }
+    for id in ids { lay_out(mut m, id) }
+}
+
+/// The place of the chosen line.
+pub fn place_in(path: str, c: Code) -> Option<raven.contract.Place> {
+    if c.at >= c.rows.len() { return .None }
+    let side: raven.contract.SideName = if c.rows[c.at].head is .Some(_) { .Head } else { .Base }
+    let .Some(line) = line_at(c.rows[c.at], side) else { return .None }
+    .Some(raven.contract.Place { path: path.clone(), side, line })
+}
+
+/// Brings a panel into the view, or with `rest` to where it stands at rest.
+priv fn bring(mut m: Model, id: u64) {
+    m.moved = true
+    if m.map { return }
+    let p = plan(m.canvas, m.room, false)
+    let (x, y) = reveal(p, m.room, id)
+    scroll_to(mut m, x, y)
+}
+
+priv fn scroll_to(mut m: Model, x: f32, y: f32) {
+    if x == m.room.x && y == m.room.y { return }
+    m.room.x = x
+    m.room.y = y
+    m.to_x = x
+    m.to_y = y
+    m.moves += 1
+    m.moved = true
+}
+
+/// A side trip from a panel, or the one that shows this already.
+priv fn open(mut m: Model, target: Target, from: u64) {
+    if m.canvas.panels.len() >= MOST_PANELS { say(mut m, "The canvas is full: close some panels first.", true); return }
+    let id = m.canvas.open(target, from)
+    if m.canvas.at(id) is .Some(i) { m.canvas.panels[i].view = m.view }
+    m.screen = .File
+    m.map = false
+    m.sheet = true
+    settle(mut m)
+    if target is .Lines { .. } { lay_out(mut m, id) }
+    bring(mut m, id)
+}
+
+/// Makes a file of the change the reviewer's place, at `goal` if there is one. `tell` keeps it in the review.
+priv fn show(mut m: Model, path: str, goal: Option<raven.contract.Place>, tell: bool) {
+    let .Some(i) = file_index(m, path) else {
+        say(mut m, "$path isn’t part of this change", true)
+        return
+    }
+    let before = m.canvas.tree_of(.File { path: path.clone() })
+    let id = m.canvas.start(.File { path: path.clone() })
+    if before is .None && m.canvas.at(id) is .Some(p) {
+        m.canvas.panels[p].view = m.view
+        // A panel taken over starts afresh.
+        m.shown.retain { s => s.id != id }
+    }
+    m.screen = .File
+    m.map = false
+    m.find.open = m.find.open && before is .Some(_)
+    m.sheet = true
+    settle(mut m)
+    if goal is .Some(g) && shown_at(m, id) is .Some(s) {
+        m.shown[s].code.goal = .Some(g.clone())
+        m.shown[s].code.word = ""
+        lay_out(mut m, id)
+    }
+    touch_panel(mut m, id)
+    bring(mut m, id)
+    if tell && m.shared is .None {
+        let place = goal.clone() ?? raven.contract.Place { path: path.clone(), side: if m.change.files[i].status is .Deleted { .Base } else { .Head }, line: 1 }
+        ask(mut m, .GoTo, .GoTo { snapshot_id: m.change.snapshot_id.clone(), place })
+    }
+}
+
+priv fn go(mut m: Model, place: raven.contract.Place, tell: bool) {
+    if file_index(m, place.path) is .Some(_) { show(mut m, place.path, .Some(place.clone()), tell) } else {
+        open(mut m, .Lines { path: place.path.clone(), side: place.side, line: place.line }, m.canvas.focus)
+    }
+}
+
+/// The files the outline lists, in its order.
+pub fn listed(m: Model) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for g in groups(m) { for i in g.files { out.push(i) } }
+    out
+}
+
+/// The file `forward` of this one among those listed.
+priv fn step(mut m: Model, forward: bool) {
+    let all = listed(m)
+    if all.is_empty() { return }
+    let path = marked(m)
+    let to: u64 = 0
+    for n in 0..all.len() {
+        if m.change.files[all[n]].path != path { continue }
+        if forward { if n + 1 == all.len() { return }; to = n + 1 } else { if n == 0 { return }; to = n - 1 }
+    }
+    let next = m.change.files[all[to]].path.clone()
+    show(mut m, next, .None, true)
+}
+
+priv fn choose(mut c: Code, from: u64, at: u64) {
+    if c.rows.is_empty() { return }
+    let last = c.rows.len() - 1
+    c.at = std.num.min(at, last)
+    c.from = std.num.min(from, last)
+    c.word = ""
+}
+
+priv fn mark_unit(mut m: Model, path: str, u: u64, viewed: bool) {
+    let .Some(i) = file_index(m, path) else { return }
+    let unit = m.change.files[i].units[u].clone()
+    if (unit_seen(m, unit.key) is .Yes) == viewed { return }
+    ask(mut m, .Mark, .SetViewed { snapshot_id: m.change.snapshot_id.clone(), unit: unit.key.clone(), fingerprint: unit.fingerprint.clone(), viewed })
+}
+
+/// Marks all of a file as one, by the fingerprints that are on screen.
+priv fn toggle_viewed(mut m: Model) {
+    let path = file_here(m)
+    let .Some(i) = file_index(m, path) else { return }
+    let viewed = !(file_seen(m, m.change.files[i]) is .Yes)
+    for u in 0..m.change.files[i].units.len() { mark_unit(mut m, path, u, viewed) }
+}
+
+priv fn toggle_unit(mut m: Model, key: Option<str>) {
+    let path = file_here(m)
+    let .Some(i) = file_index(m, path) else { return }
+    let at: Option<u64> = .None
+    if key is .Some(k) {
+        for u in 0..m.change.files[i].units.len() { if m.change.files[i].units[u].key == k { at = .Some(u) } }
+    } else if here(m) is .Some((_, s)) && m.shown[s].code.at < m.shown[s].code.rows.len() { at = unit_of(m.change.files[i], m.shown[s].code.rows[m.shown[s].code.at]) }
+    let .Some(u) = at else { return }
+    mark_unit(mut m, path, u, !(unit_seen(m, m.change.files[i].units[u].key) is .Yes))
+}
+
+/// To a unit's first changed line.
+priv fn go_to_unit(mut m: Model, key: str) {
+    for f in 0..m.change.files.len() {
+        for unit in m.change.files[f].units {
+            if unit.key != key { continue }
+            let path = m.change.files[f].path.clone()
+            if file_here(m) != path || !(m.screen is .File) { show(mut m, path, .None, true) }
+            let .Some((_, s)) = here(m) else { return }
+            for r in 0..m.shown[s].code.rows.len() {
+                if m.shown[s].code.rows[r].kind is .Context && m.shown[s].code.rows[r].fold is .None { continue }
+                if unit_of(m.change.files[f], m.shown[s].code.rows[r]) is .Some(u) && m.change.files[f].units[u].key == key {
+                    choose(mut m.shown[s].code, r, r)
+                    m.shown[s].code.reveal += 1
+                    return
+                }
+            }
+            return
+        }
+    }
+}
+
+/// Lays a line of inquiry out: its panel starts a tree, and its stops follow it on one lane.
+priv fn walk(mut m: Model, id: str, stop: Option<u64>) {
+    let .Some(q) = inquiry_at(m, id) else { return }
+    let inquiry = m.review.inquiries[q].clone()
+    m.walking = id.clone()
+    m.screen = .File
+    m.map = false
+    m.sheet = true
+    if m.narrow { m.outline = false }
+    let top = m.canvas.start(.Inquiry { id: id.clone(), title: inquiry.title.clone() })
+    let last = top
+    let first: u64 = 0
+    let goal: Option<(u64, u64)> = .None
+    for leg in legs(inquiry.stops) {
+        if m.canvas.panels.len() >= MOST_PANELS { break }
+        last = m.canvas.open(.Lines { path: leg.path.clone(), side: .Head, line: leg.line, end: leg.end, inquiry: id.clone() }, last)
+        if first == 0 { first = last }
+        if stop is .Some(n) && leg.stops.contains(n) { goal = .Some((last, n)) }
+    }
+    settle(mut m)
+    if goal is .Some((panel, n)) {
+        m.canvas.focus = panel
+        let note = inquiry.stops[n].clone()
+        if shown_at(m, panel) is .Some(s) {
+            m.shown[s].code.goal = .Some(raven.contract.Place { path: note.path.clone(), side: .Head, line: if note.lines is .Some(l) { l.start } else { 1 } })
+            lay_out(mut m, panel)
+        }
+        bring(mut m, panel)
+    } else {
+        m.canvas.focus = top
+        let p = plan(m.canvas, m.room, false)
+        let (x, y) = lead(p, m.room, top, first)
+        scroll_to(mut m, x, y)
+    }
+    touch(mut m)
+}
+
+priv fn draft_index(m: Model, n: u64) -> Option<u64> {
+    for i in 0..m.drafts.len() { if m.drafts[i].n == n { return .Some(i) } }
+    .None
+}
+
+priv fn add_draft(mut m: Model, move d: Draft) {
+    let on_code = d.on is .None
+    m.drafts.push(Draft { n: m.next_draft, ..d })
+    m.next_draft += 1
+    if on_code { lay_out_all(mut m) }
+    touch(mut m)
+}
+
+/// The lines chosen, as something to write about.
+priv fn chosen(m: Model) -> Option<raven.contract.Anchor> {
+    let .Some((p, s)) = here(m) else { return .None }
+    let path = path_of(m.canvas.panels[p].target)
+    if path.is_empty() { return .None }
+    let (lo, hi) = selection(m.shown[s].code)
+    anchor_in(m, path, m.shown[s].code.rows, lo, hi)
+}
+
+/// For a note, which may be about any file, as it stands at head.
+priv fn chosen_for_note(m: Model) -> Option<raven.contract.Anchor> {
+    let .Some((p, s)) = here(m) else { return .None }
+    let path = path_of(m.canvas.panels[p].target)
+    if path.is_empty() { return .None }
+    let (lo, hi) = selection(m.shown[s].code)
+    let .Some((side, lines)) = lines_in(m.shown[s].code.rows, lo, hi) else { return .None }
+    if side is .Base { return .None }
+    if quote_of(m, path, side, lines) is .Some(quote) { return .Some(raven.contract.Anchor { unit: "", path, side, lines, quote }) }
+    let quote = ""
+    for r in lo..std.num.min(hi + 1, m.shown[s].code.rows.len()) { if r > lo { quote.push("\n") }; quote.push(m.shown[s].code.rows[r].text) }
+    .Some(raven.contract.Anchor { unit: "", path, side, lines, quote })
+}
+
+priv fn write(mut m: Model, kind: Kind) {
+    if m.shared is .Some(_) && !(kind is .Comment) { return }
+    let found = if kind is .Note { chosen_for_note(m) } else { chosen(m) }
+    let .Some(anchor) = found else {
+        if kind is .Note { say(mut m, "A note is about code as it stands. Choose lines that are there now.", true) }
+        return
+    }
+    for d in m.drafts {
+        // The one already open there has the words.
+        if d.id is .None && d.on is .None && d.kind == kind && d.anchor.path == anchor.path && d.anchor.side == anchor.side && d.anchor.lines == anchor.lines { return }
+    }
+    add_draft(mut m, Draft { n: 0, kind, anchor, snapshot_id: m.change.snapshot_id.clone() })
+}
+
+/// The questions under a note or a summary, in order.
+pub fn thread_on(m: Model, on: raven.contract.NoteRef) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..m.review.questions.len() { if m.review.questions[i].about is .Note { on: o, .. } && o == on { out.push(i) } }
+    out
+}
+
+/// A note takes its next question once the last has its reply.
+pub fn takes_question(m: Model, on: raven.contract.NoteRef) -> bool {
+    if m.shared is .Some(_) { return false }
+    for d in m.drafts { if d.on is .Some(o) && o == on { return false } }
+    let all = thread_on(m, on)
+    all.is_empty() || m.review.questions[all[all.len() - 1]].reply is .Some(_)
+}
+
+priv fn no_lines() -> raven.contract.Anchor { raven.contract.Anchor { unit: "", path: "", side: .Head, lines: raven.contract.Lines { start: 0, end: 0 }, quote: "" } }
+
+priv fn rewrite(mut m: Model, question: bool, id: str) {
+    for d in m.drafts { if d.id == .Some(id.clone()) { return } }
+    let found: Option<Draft> = .None
+    if question {
+        for q in m.review.questions {
+            if q.id != id { continue }
+            let base = Draft { n: 0, kind: .Question, id: .Some(id.clone()), revision: .Some(q.revision), anchor: no_lines(), text: q.body.clone() }
+            found = .Some(match q.about {
+                .Code { anchor: a } => Draft { anchor: a.clone(), ..base },
+                .Note { on: o, .. } => Draft { on: .Some(o.clone()), ..base },
+            })
+        }
+    } else {
+        for c in m.review.comments { if c.id == id { found = .Some(Draft { n: 0, kind: .Comment, id: .Some(id.clone()), revision: .Some(c.revision), anchor: c.anchor.clone(), text: c.body.clone() }) } }
+    }
+    if found is .Some(d) { add_draft(mut m, d.clone()) }
 }
 
 /// Goes on with the drafts that waited: for this file, or without one, for the change.
@@ -44,205 +488,20 @@ priv fn check_drafts(mut m: Model, path: Option<str>) {
 priv fn aim(mut m: Model, n: u64) {
     let .Some(i) = draft_index(m, n) else { return }
     if m.drafts[i].saving { return }
-    let (lo, hi) = selection(m)
-    let .Some(anchor) = anchor_of(m, lo, hi) else { return }
+    let found = if m.drafts[i].kind is .Note { chosen_for_note(m) } else { chosen(m) }
+    let .Some(anchor) = found else { return }
     m.drafts[i].anchor = anchor
     m.drafts[i].snapshot_id = m.change.snapshot_id.clone()
     m.drafts[i].lost = false
     m.drafts[i].fault = ""
-    m.pane += 1
-}
-
-/// Lays the file out again and keeps to the goal, else to the line that was chosen, else to the first change.
-priv fn lay_out(mut m: Model) {
-    let kept: Option<raven.contract.Place> = if m.goal is .Some(p) { .Some(p.clone()) } else { place_here(m) }
-    let going = m.goal is .Some(_)
-    m.rows = []
-    m.at = 0
-    m.from = 0
-    m.pane += 1
-    if m.files.get_view(m.path) is .Some(c) { m.rows = rows_of(c, m.whole) } else { return }
-    m.goal = .None
-    if kept is .Some(p) {
-        let r = nearest(m.rows, p)
-        // A line the diff leaves out is in the whole file.
-        if going && !m.whole && line_of(m, r, p.side) != .Some(p.line) {
-            if m.files.get_view(m.path) is .Some(c) { m.rows = rows_of(c, true) }
-            m.whole = true
-            r = nearest(m.rows, p)
-        }
-        m.at = r
-        m.from = r
-        if going { m.reveal += 1 }
-        return
-    }
-    for r in 0..m.rows.len() { if !(m.rows[r].kind is .Context) { m.at = r; m.from = r; return } }
-}
-
-priv fn line_of(m: Model, r: u64, side: raven.contract.SideName) -> Option<u64> {
-    if r < m.rows.len() { line_at(m.rows[r], side) } else { .None }
-}
-
-/// The row of a place, or the closest one to it.
-priv fn nearest(rows: Vec<Line>, p: raven.contract.Place) -> u64 {
-    let best: u64 = 0
-    let off = std.u64.MAX
-    for r in 0..rows.len() {
-        let .Some(n) = line_at(rows[r], p.side) else { continue }
-        let d = if n < p.line { p.line - n } else { n - p.line }
-        if d < off { off = d; best = r }
-    }
-    best
-}
-
-priv fn place_here(m: Model) -> Option<raven.contract.Place> {
-    if m.at >= m.rows.len() { return .None }
-    let side: raven.contract.SideName = if m.rows[m.at].head is .Some(_) { .Head } else { .Base }
-    let .Some(line) = line_at(m.rows[m.at], side) else { return .None }
-    .Some(raven.contract.Place { path: m.path.clone(), side, line })
-}
-
-/// Shows a file, at `goal` if there is one. `tell` keeps the place in the review.
-priv fn show(mut m: Model, path: str, goal: Option<raven.contract.Place>, tell: bool) {
-    if file_index(m, path) is .None {
-        say(mut m, "$path isn’t part of this change", true)
-        return
-    }
-    m.screen = .File
-    m.word = ""
-    if m.path != path || goal is .Some(_) {
-        // Nothing of the last file, so that its line isn't taken for this one's.
-        if m.path != path { m.rows = [] }
-        m.path = path.clone()
-        m.goal = goal.clone()
-        lay_out(mut m)
-        read(mut m, path)
-        if tell {
-            let place = goal.clone() ?? raven.contract.Place { path: path.clone(), side: if m.change.files[file_index(m, path) ?? 0].status is .Deleted { .Base } else { .Head }, line: 1 }
-            ask(mut m, .GoTo, .GoTo { snapshot_id: m.change.snapshot_id.clone(), place })
-        }
-    }
-    m.pane += 1
-}
-
-/// The file `forward` of this one among those the filter lets through.
-priv fn step(mut m: Model, forward: bool) {
-    let shown: Vec<u64> = []
-    let here: Option<u64> = .None
-    for i in 0..m.change.files.len() {
-        if m.change.files[i].path == m.path { here = .Some(shown.len()) }
-        if matches_filter(m, m.change.files[i].path) { shown.push(i) }
-    }
-    if shown.is_empty() { return }
-    let to: u64 = match here {
-        .None => 0,
-        .Some(at) => {
-            let listed = at < shown.len() && m.change.files[shown[at]].path == m.path
-            if forward { if listed { at + 1 } else { at } } else { if at == 0 { return }; at - 1 }
-        },
-    }
-    if to >= shown.len() { return }
-    let path = m.change.files[shown[to]].path.clone()
-    show(mut m, path, .None, true)
-}
-
-/// To the start of the next run of changed lines, or the one before.
-priv fn hunk(mut m: Model, forward: bool) {
-    let to: Option<u64> = .None
-    for r in 0..m.rows.len() {
-        let starts = !(m.rows[r].kind is .Context) && (r == 0 || m.rows[r - 1].kind is .Context || m.rows[r].gap is .Some(_))
-        if !starts { continue }
-        if forward { if r > m.at { to = .Some(r); break } } else if r < m.at { to = .Some(r) }
-    }
-    if to is .Some(r) { choose(mut m, r, r); m.reveal += 1 }
-}
-
-priv fn choose(mut m: Model, from: u64, at: u64) {
-    if m.rows.is_empty() { return }
-    let last = m.rows.len() - 1
-    m.at = if at > last { last } else { at }
-    m.from = if from > last { last } else { from }
-    m.word = ""
-}
-
-/// Marks what is on show, all its units as one, by the fingerprints that are on screen.
-priv fn toggle_viewed(mut m: Model) {
-    let .Some(i) = file_index(m, m.path) else { return }
-    let viewed = !(file_seen(m, m.change.files[i]) is .Yes)
-    for u in 0..m.change.files[i].units.len() {
-        let unit = m.change.files[i].units[u].clone()
-        if (unit_seen(m, unit.key) is .Yes) == viewed { continue }
-        ask(mut m, .Mark, .SetViewed { snapshot_id: m.change.snapshot_id.clone(), unit: unit.key.clone(), fingerprint: unit.fingerprint.clone(), viewed })
-    }
-}
-
-priv fn toggle_unit(mut m: Model, key: Option<str>) {
-    let .Some(i) = file_index(m, m.path) else { return }
-    let at: Option<u64> = .None
-    if key is .Some(k) {
-        for u in 0..m.change.files[i].units.len() { if m.change.files[i].units[u].key == k { at = .Some(u) } }
-    } else if m.at < m.rows.len() { at = unit_of(m.change.files[i], m.rows[m.at]) }
-    let .Some(u) = at else { return }
-    let unit = m.change.files[i].units[u].clone()
-    let viewed = !(unit_seen(m, unit.key) is .Yes)
-    ask(mut m, .Mark, .SetViewed { snapshot_id: m.change.snapshot_id.clone(), unit: unit.key.clone(), fingerprint: unit.fingerprint.clone(), viewed })
-}
-
-/// To a unit's first changed line.
-priv fn go_to_unit(mut m: Model, key: str) {
-    let .Some(i) = file_index(m, m.path) else { return }
-    m.screen = .File
-    m.pane += 1
-    for r in 0..m.rows.len() {
-        if m.rows[r].kind is .Context { continue }
-        if unit_of(m.change.files[i], m.rows[r]) is .Some(u) && m.change.files[i].units[u].key == key {
-            choose(mut m, r, r)
-            m.reveal += 1
-            return
-        }
-    }
-}
-
-priv fn write(mut m: Model, question: bool) {
-    let (lo, hi) = selection(m)
-    let .Some(anchor) = anchor_of(m, lo, hi) else { return }
-    for d in m.drafts {
-        // The one already open there has the words; the pane goes to it.
-        if d.id is .None && d.question == question && d.anchor.path == anchor.path && d.anchor.side == anchor.side && d.anchor.lines == anchor.lines {
-            m.screen = .File
-            m.pane += 1
-            return
-        }
-    }
-    m.drafts.push(Draft { n: m.next_draft, question, id: .None, revision: .None, anchor, snapshot_id: m.change.snapshot_id.clone(), text: "" })
-    m.next_draft += 1
-    m.screen = .File
-    m.pane += 1
-}
-
-priv fn rewrite(mut m: Model, question: bool, id: str) {
-    for d in m.drafts { if d.id == .Some(id.clone()) { return } }
-    let found: Option<Draft> = .None
-    if question {
-        for q in m.review.questions { if q.id == id { found = .Some(Draft { n: m.next_draft, question, id: .Some(id.clone()), revision: .Some(q.revision), anchor: q.anchor.clone(), text: q.body.clone() }) } }
-    } else {
-        for c in m.review.comments { if c.id == id { found = .Some(Draft { n: m.next_draft, question, id: .Some(id.clone()), revision: .Some(c.revision), anchor: c.anchor.clone(), text: c.body.clone() }) } }
-    }
-    let .Some(d) = found else { return }
-    m.drafts.push(d.clone())
-    m.next_draft += 1
-    m.pane += 1
-}
-
-priv fn draft_index(m: Model, n: u64) -> Option<u64> {
-    for i in 0..m.drafts.len() { if m.drafts[i].n == n { return .Some(i) } }
-    .None
+    lay_out_all(mut m)
+    touch(mut m)
 }
 
 priv fn save(mut m: Model, n: u64) {
     let .Some(i) = draft_index(m, n) else { return }
     if m.drafts[i].saving && !m.drafts[i].checking { return }
-    m.pane += 1
+    touch(mut m)
     if m.drafts[i].text.trim().is_empty() { m.drafts[i].fault = "Write something first."; return }
     if m.drafts[i].text.len() > LONGEST { m.drafts[i].fault = "Too long: 64 KiB is the most the review keeps in one."; return }
     // What is open is about to be another snapshot: it is told which once it is.
@@ -253,7 +512,7 @@ priv fn save(mut m: Model, n: u64) {
     }
     m.drafts[i].checking = false
     // Line numbers alone would put the words on whatever stands there now, and the host would quote that.
-    if m.drafts[i].snapshot_id != m.change.snapshot_id {
+    if m.drafts[i].on is .None && m.drafts[i].snapshot_id != m.change.snapshot_id {
         let anchor = m.drafts[i].anchor.clone()
         match reads_same(m, anchor) {
             .None => {
@@ -276,32 +535,119 @@ priv fn save(mut m: Model, n: u64) {
     m.drafts[i].fault = ""
     let d = m.drafts[i].clone()
     let snapshot_id = m.change.snapshot_id.clone()
-    let command: raven.contract.Command = if d.question {
-        .Ask { snapshot_id, id: d.id.clone(), revision: d.revision, anchor: d.anchor.clone(), body: d.text.clone() }
-    } else {
-        .SaveComment { snapshot_id, id: d.id.clone(), revision: d.revision, anchor: d.anchor.clone(), body: d.text.clone() }
+    let command: raven.contract.Command = match d.kind {
+        .Comment => .SaveComment { snapshot_id, id: d.id.clone(), revision: d.revision, anchor: d.anchor.clone(), body: d.text.clone() },
+        .Question => .Ask {
+            snapshot_id, id: d.id.clone(), revision: d.revision,
+            on: .Some(if d.on is .Some(o) { .Note { on: o.clone() } } else { .Code { anchor: d.anchor.clone() } }),
+            body: d.text.clone(),
+        },
+        .Note => .AddNote {
+            snapshot_id, inquiry: if inquiry_at(m, m.walking) is .Some(_) { .Some(m.walking.clone()) } else { .None },
+            stop: raven.contract.Stop { path: d.anchor.path.clone(), lines: .Some(d.anchor.lines), body: d.text.clone() },
+        },
     }
     ask(mut m, .Save { draft: n }, move command)
 }
 
 priv fn look_up(mut m: Model) {
-    if m.word.is_empty() { return }
-    let .Some(place) = place_here(m) else { return }
-    let name = m.word.clone()
-    let from = raven.contract.Place { column: m.column, ..place }
-    ask(mut m, .LookUp { name: name.clone() }, .LookUp { snapshot_id: m.change.snapshot_id.clone(), from, name })
+    let .Some((p, s)) = here(m) else { return }
+    let code: view Code = m.shown[s].code
+    let path = path_of(m.canvas.panels[p].target)
+    if code.word.is_empty() || path.is_empty() { return }
+    let .Some(place) = place_in(path, code) else { return }
+    let target: Target = .Name { name: code.word.clone(), qualifier: code.qualifier.clone(), from: raven.contract.Place { column: code.column, ..place } }
+    open(mut m, target, m.canvas.focus)
+}
+
+/// The history of the unit the chosen line is in, or of the lines when several are chosen.
+priv fn history(mut m: Model) {
+    let .Some((p, s)) = here(m) else { return }
+    let path = path_of(m.canvas.panels[p].target)
+    let .Some(i) = file_index(m, path) else { say(mut m, "Only the history of files in this change is shown.", true); return }
+    let code: view Code = m.shown[s].code
+    let (lo, hi) = selection(code)
+    // History is of what was there before.
+    if lo == hi && lo < code.rows.len() && unit_of(m.change.files[i], code.rows[lo]) is .Some(u) && m.change.files[i].units[u].base is .Some(l) {
+        let name = if m.change.files[i].units[u].kind is .Rest { path[name_at(path)..].clone() } else { m.change.files[i].units[u].name.clone() }
+        open(mut m, .History { path, start: l.start, end: l.end, name }, m.canvas.focus)
+        return
+    }
+    let start: u64 = 0
+    let end: u64 = 0
+    for r in lo..std.num.min(hi + 1, code.rows.len()) { if code.rows[r].base is .Some(n) { if start == 0 { start = n }; end = n } }
+    if start == 0 { say(mut m, "These lines are new: they have no history yet.", false); return }
+    let name = "${path[name_at(path)..]}:$start"
+    open(mut m, .History { path, start, end, name }, m.canvas.focus)
+}
+
+priv fn view_as(mut m: Model, view: raven.contract.View) {
+    let .Some((p, _)) = here(m) else { return }
+    if !(m.canvas.panels[p].target is .File { .. }) || m.canvas.panels[p].view == view { return }
+    m.canvas.panels[p].view = view
+    // The way of reading goes with the reviewer; a whole file is only that file's.
+    if !(view is .File) { m.view = view }
+    let id = m.canvas.focus
+    lay_out(mut m, id)
+    if shown_at(m, id) is .Some(s) { m.shown[s].code.reveal += 1 }
+    m.moved = true
+}
+
+priv fn close(mut m: Model, id: u64, branch: bool) {
+    let .Some(i) = m.canvas.at(id) else { return }
+    let top = m.canvas.panels[i].from == 0
+    let name = title(m.canvas.panels[i].target)
+    let snapshot_id = m.change.snapshot_id.clone()
+    let pending: Vec<u64> = []
+    if m.canvas.panels[i].target is .Name { name: n, from, .. } {
+        let key = raven.contract.asked_as(.LookUpPrecisely { snapshot_id, from: from.clone(), name: n.clone() }, m.change.snapshot_id)
+        for w in m.waiting { if w.what is .Fetch { key: k } && k == key { pending.push(w.id) } }
+    }
+    for request in pending { ask(mut m, .Do, .Cancel { request }) }
+    let before = m.canvas.opened_from(id).len()
+    let gone = m.canvas.close(id, branch)
+    if m.map {
+        say(mut m, if m.canvas.panels.is_empty() { "Closed $name. Nothing is open: choose a file or a line of inquiry." }
+            else if top { "Closed $name${if gone > 1 { " and ${count(gone - 1, "side trip", "side trips")}" } else { "" }}." }
+            else if branch { "Closed ${count(gone, "panel", "panels")}, from $name on." }
+            else if before > 0 { "Closed $name. What was opened from it stays: hold Shift to close that too." } else { "Closed $name." }, false)
+        if m.canvas.panels.is_empty() { m.map = false }
+    }
+    settle(mut m)
+    m.moved = true
+    if m.canvas.focus != 0 && !m.map { let f = m.canvas.focus; bring(mut m, f) }
 }
 
 priv fn back(mut m: Model) {
-    if m.notice is .Some(_) { m.notice = .None; return }
-    if m.found is .Some(_) { m.found = .None; return }
+    if m.find.open { m.find = Find {}; touch(mut m); return }
     if !(m.screen is .File) {
         m.screen = if m.screen is .Prepared { .Review } else { .File }
-        m.pane += 1
+        m.notice = .None
+        m.sheet = true
         return
     }
-    if m.from != m.at { m.from = m.at; return }
-    m.word = ""
+    if m.notice is .Some(_) { m.notice = .None; m.moved = true; return }
+    if m.map { m.map = false; let f = m.canvas.focus; bring(mut m, f); return }
+    if here(m) is .Some((_, s)) && (m.shown[s].code.from != m.shown[s].code.at || !m.shown[s].code.word.is_empty()) {
+        m.shown[s].code.from = m.shown[s].code.at
+        m.shown[s].code.word = ""
+        return
+    }
+    let place = m.canvas.place()
+    if place != 0 { m.canvas.focus = place; bring(mut m, place) }
+}
+
+/// To the next line of code with the words in it, or the one before, round.
+priv fn find_next(mut m: Model, forward: bool) {
+    let .Some((_, s)) = here(m) else { return }
+    let all = hits(m.shown[s].code.rows, m.find.text)
+    if all.is_empty() { return }
+    let at = m.shown[s].code.at
+    let to = if forward { all[0] } else { all[all.len() - 1] }
+    if forward { for r in all { if r > at { to = r; break } } } else { for r in all { if r < at { to = r } } }
+    choose(mut m.shown[s].code, to, to)
+    m.shown[s].code.reveal += 1
+    m.shown[s].dirty = true
 }
 
 priv fn key(mut m: Model, k: str) {
@@ -313,96 +659,258 @@ priv fn key(mut m: Model, k: str) {
         "v" => .Some(.Viewed),
         "V" => .Some(.UnitViewed { key: .None }),
         "f" => .Some(.Whole),
+        "b" => .Some(.Lane),
         "o" => .Some(.Outline),
+        "t" => .Some(.ByFolder),
         "r" => .Some(.Refresh),
-        "c" => .Some(.Write { question: false }),
-        "a" => .Some(.Write { question: true }),
+        "c" => .Some(.Write { kind: .Comment }),
+        "a" => .Some(.Write { kind: .Question }),
+        "e" => .Some(.Write { kind: .Note }),
         "u" => .Some(.LookUp),
+        "i" => .Some(.Key { key: "history" }),
+        "/" => .Some(.Find),
+        "m" => .Some(.Map),
+        "h" => .Some(.Side { back: true }),
+        "l" => .Some(.Side { back: false }),
+        "J" => .Some(.Below { down: true }),
+        "K" => .Some(.Below { down: false }),
+        "x" => .Some(.Close { panel: m.canvas.focus, branch: false }),
+        "X" => .Some(.Close { panel: m.canvas.focus, branch: true }),
+        "w" => .Some(.Wider),
         "s" => .Some(.Show { screen: if m.screen is .File { .Review } else { .File } }),
         "?" => .Some(.Show { screen: if m.screen is .Help { .File } else { .Help } }),
+        "Enter" => if m.map { .Some(.Zoom { panel: m.canvas.focus }) } else { .None },
         "Escape" => .Some(.Back),
         "ArrowDown" => .Some(.Line { down: true, extend: false }),
         "ArrowUp" => .Some(.Line { down: false, extend: false }),
         "Shift+ArrowDown" => .Some(.Line { down: true, extend: true }),
         "Shift+ArrowUp" => .Some(.Line { down: false, extend: true }),
+        "history" => { if on_canvas(m) { history(mut m) }; .None },
         _ => .None,
     }
-    if msg is .Some(next) { apply(mut m, next) }
+    if msg is .Some(next) { change(mut m, next) }
 }
 
-/// Keys that act on the file do nothing while something else is on show.
-priv fn on_file(m: Model) -> bool { m.opened && m.screen is .File }
+/// Keys that act on a panel do nothing while something else is on show.
+priv fn on_canvas(m: Model) -> bool { m.opened && m.screen is .File }
 
 pub fn apply(mut m: Model, msg: Msg) {
+    // Good news has been read by whoever goes on.
+    if msg is .Pick { .. } | .Show { .. } | .Go { .. } | .Walk { .. } | .Start { .. } | .Write { .. } && m.notice is .Some(n) && !n.bad { m.notice = .None; m.moved = true }
+    change(mut m, msg)
+    // A box being typed in and a canvas being scrolled need nothing.
+    if msg is .Typed { .. } | .Scrolled { .. } | .Keep { return }
+    settle(mut m)
+}
+
+priv fn change(mut m: Model, msg: Msg) {
     match msg {
         .Key { key: k } => key(mut m, k),
         .Pick { path } => {
             if m.narrow { m.outline = false }
             show(mut m, path, .None, true)
         },
-        .File { forward } => { if on_file(m) { step(mut m, forward) } },
-        .Hunk { forward } => { if on_file(m) { hunk(mut m, forward) } },
-        .Row { row, extend } => choose(mut m, if extend { m.from } else { row }, row),
-        .Rows { from, to } => choose(mut m, from, to),
-        .Line { down, extend } => {
-            if !on_file(m) || m.rows.is_empty() || (!down && m.at == 0) { return }
-            let to = if down { m.at + 1 } else { m.at - 1 }
-            choose(mut m, if extend { m.from } else { to }, to)
-            if !extend { m.from = m.at }
-            m.reveal += 1
+        .File { forward } => { if m.opened && m.screen is .File { step(mut m, forward) } },
+        .Hunk { forward } => {
+            if on_canvas(m) && here(m) is .Some((_, s)) && next_change(m.shown[s].code.rows, m.shown[s].code.at, forward) is .Some(r) {
+                choose(mut m.shown[s].code, r, r)
+                m.shown[s].code.reveal += 1
+            }
         },
-        .Word { row, column, name, open } => {
-            choose(mut m, row, row)
-            m.word = name.clone()
-            m.column = column
-            if open { look_up(mut m) }
+        .Row { row, extend } => { if here(m) is .Some((_, s)) { let from = if extend { m.shown[s].code.from } else { row }; choose(mut m.shown[s].code, from, row) } },
+        .Rows { from, to } => { if here(m) is .Some((_, s)) { choose(mut m.shown[s].code, from, to) } },
+        .Line { down, extend } => {
+            if !on_canvas(m) { return }
+            let .Some((_, s)) = here(m) else { return }
+            if m.shown[s].code.rows.is_empty() || (!down && m.shown[s].code.at == 0) { return }
+            let to = if down { m.shown[s].code.at + 1 } else { m.shown[s].code.at - 1 }
+            let from = if extend { m.shown[s].code.from } else { to }
+            choose(mut m.shown[s].code, from, to)
+            if !extend { m.shown[s].code.from = m.shown[s].code.at }
+            m.shown[s].code.reveal += 1
+        },
+        .Word { row, column, name, qualifier, open: at_once } => {
+            let .Some((_, s)) = here(m) else { return }
+            choose(mut m.shown[s].code, row, row)
+            m.shown[s].code.word = name.clone()
+            m.shown[s].code.qualifier = qualifier.clone()
+            m.shown[s].code.column = column
+            if at_once { look_up(mut m) }
         },
         .Go { place } => {
             m.pointed = .None
-            show(mut m, place.path, .Some(place.clone()), true)
+            go(mut m, place, true)
         },
-        .Viewed => { if on_file(m) { toggle_viewed(mut m) } },
-        .Unit { key: k } => go_to_unit(mut m, k),
-        .UnitViewed { key: k } => { if on_file(m) { toggle_unit(mut m, k) } },
+        .ViewAs { view } => view_as(mut m, view),
         .Whole => {
-            if !on_file(m) { return }
-            m.whole = !m.whole
-            lay_out(mut m)
-            m.reveal += 1
+            let .Some((p, _)) = here(m) else { return }
+            if on_canvas(m) { view_as(mut m, if m.canvas.panels[p].view is .File { m.view } else { .File }) }
         },
-        .Outline => { m.outline = !m.outline },
-        .Refresh => refresh(mut m),
-        .Show { screen } => {
-            if screen is .Prepared && m.prepared is .None { return }
-            m.screen = screen
-            m.pane += 1
+        .Unfold { from, to } => {
+            let .Some((_, s)) = here(m) else { return }
+            m.shown[s].code.shown.push(raven.contract.Lines { start: from, end: to })
+            lay_out(mut m, m.canvas.focus)
         },
-        .Back => back(mut m),
-        .Filter { text } => { m.filter = text.clone() },
-        .LookUp => { if on_file(m) { look_up(mut m) } },
-        .ClosePlaces => { m.found = .None },
-        .Write { question } => { if on_file(m) { write(mut m, question) } },
+        .OpenFold { ids } => {
+            let .Some((_, s)) = here(m) else { return }
+            for id in ids { m.shown[s].code.opened.push(id.clone()) }
+            lay_out(mut m, m.canvas.focus)
+        },
+        .Lane => { m.lane = !m.lane; touch(mut m) },
+
+        .Sized { w, h } => {
+            if w == m.room.w && h == m.room.h { return }
+            m.room.w = w
+            m.room.h = h
+            m.moved = true
+            let f = m.canvas.focus
+            bring(mut m, f)
+        },
+        .Scrolled { x, y } => { m.room.x = x; m.room.y = y },
+        .Settled { x, y } => {
+            m.room.x = x
+            m.room.y = y
+            if m.map { return }
+            // Down, a lane is seen whole. Across, it stays where it was put.
+            let p = plan(m.canvas, m.room, false)
+            let lane = lane_of(p, m.room)
+            scroll_to(mut m, x, lane.to_f32() * (p.lane + LANE_GAP))
+        },
+        .Focus { panel } => {
+            if m.canvas.focus == panel || m.canvas.at(panel) is .None { return }
+            m.canvas.focus = panel
+            m.moved = true
+        },
+        .Reveal { panel } => {
+            if m.canvas.at(panel) is .None { return }
+            m.canvas.focus = panel
+            bring(mut m, panel)
+        },
+        .Open { target, from } => open(mut m, target, from),
+        .Start { target } => {
+            if target is .File { path } { show(mut m, path, .None, true); return }
+            let id = m.canvas.start(target)
+            m.screen = .File
+            m.map = false
+            m.sheet = true
+            settle(mut m)
+            bring(mut m, id)
+        },
+        .Close { panel, branch } => { if on_canvas(m) { close(mut m, panel, branch) } },
+        .CloseTrips => {
+            let place = m.canvas.place()
+            let .Some(i) = m.canvas.at(place) else { return }
+            if !(m.canvas.panels[i].target is .File { .. }) { close(mut m, place, true); return }
+            m.canvas.panels.retain { p => p.tree != place || p.id == place }
+            m.canvas.focus = place
+            m.map = false
+            bring(mut m, place)
+        },
+        .Map => {
+            if !on_canvas(m) || m.canvas.panels.is_empty() { return }
+            m.map = !m.map
+            m.moved = true
+            if m.map { m.to_x = 0.0; m.to_y = 0.0; m.moves += 1; m.room.x = 0.0; m.room.y = 0.0 } else { let f = m.canvas.focus; bring(mut m, f) }
+        },
+        .Zoom { panel } => {
+            if m.canvas.at(panel) is .None { return }
+            m.canvas.focus = panel
+            m.map = false
+            bring(mut m, panel)
+        },
+        .Home => {
+            let place = m.canvas.place()
+            if place == 0 { return }
+            m.canvas.focus = place
+            m.map = false
+            bring(mut m, place)
+        },
+        .Side { back: b } => {
+            if !on_canvas(m) { return }
+            let .Some(i) = m.canvas.at(m.canvas.focus) else { return }
+            let to = m.canvas.panels[i].from
+            if !b {
+                let kids = m.canvas.opened_from(m.canvas.focus)
+                if kids.is_empty() { return }
+                let p = plan(m.canvas, m.room, false)
+                let lane = lane_of(p, m.room)
+                to = kids[0]
+                for k in kids { if p.spot(k) is .Some(at) && lane >= at.lane && lane < at.lane + at.lanes { to = k } }
+            }
+            if to != 0 { m.canvas.focus = to; bring(mut m, to) }
+        },
+        .Below { down } => {
+            if !on_canvas(m) || m.map { return }
+            let p = plan(m.canvas, m.room, false)
+            let lane = lane_of(p, m.room)
+            if (down && lane + 1 >= p.lanes) || (!down && lane == 0) { return }
+            let next = if down { lane + 1 } else { lane - 1 }
+            let .Some(to) = nearest_on(p, next, m.canvas.focus) else { return }
+            m.canvas.focus = to
+            m.moved = true
+            scroll_to(mut m, m.room.x, next.to_f32() * (p.lane + LANE_GAP))
+            bring(mut m, to)
+        },
+        .SetWidth { panel, width } => {
+            let .Some(i) = m.canvas.at(panel) else { return }
+            m.canvas.panels[i].width = width
+            bring(mut m, panel)
+        },
+        .Wider => {
+            if !on_canvas(m) { return }
+            let .Some(i) = m.canvas.at(m.canvas.focus) else { return }
+            m.canvas.panels[i].width = match m.canvas.panels[i].width { .Half => .TwoThirds, .TwoThirds => .Whole, .Whole => .Half }
+            let f = m.canvas.focus
+            bring(mut m, f)
+        },
+        .Everywhere { panel } => { if shown_at(m, panel) is .Some(s) { m.shown[s].more = true; m.shown[s].dirty = true } },
+
+        .Viewed => { if on_canvas(m) { toggle_viewed(mut m) } },
+        .Unit { key: k } => go_to_unit(mut m, k),
+        .UnitViewed { key: k } => { if on_canvas(m) { toggle_unit(mut m, k) } },
+        .MarkUnit { key: k } => {
+            for f in m.change.files {
+                for u in 0..f.units.len() {
+                    if f.units[u].key != k { continue }
+                    let path = f.path.clone()
+                    let viewed = !(unit_seen(m, k) is .Yes)
+                    mark_unit(mut m, path, u, viewed)
+                    return
+                }
+            }
+        },
+        .Walk { inquiry, stop } => walk(mut m, inquiry, stop),
+        .RemoveInquiry { id } => {
+            if m.canvas.tree_of(.Inquiry { id: id.clone() }) is .Some(tree) { close(mut m, tree, true) }
+            ask(mut m, .Do, .RemoveInquiries { ids: [id.clone()] })
+        },
+        .RemoveNote { inquiry, note } => ask(mut m, .Do, .RemoveNote { inquiry: inquiry.clone(), note: note.clone() }),
+
+        .Write { kind } => { if on_canvas(m) { write(mut m, kind) } },
+        .FollowUp { on: o } => { if takes_question(m, o) { add_draft(mut m, Draft { n: 0, kind: .Question, on: .Some(o.clone()), anchor: no_lines() }) } },
         .Rewrite { question, id } => rewrite(mut m, question, id),
         .Typed { draft, text } => { if draft_index(m, draft) is .Some(i) { m.drafts[i].text = text.clone() } },
         .Save { draft } => save(mut m, draft),
         .Discard { draft } => {
             if draft_index(m, draft) is .Some(i) && !m.drafts[i].saving {
                 m.drafts.retain { d => d.n != draft }
-                m.pane += 1
+                lay_out_all(mut m)
+                touch(mut m)
             }
         },
         .Aim { draft } => aim(mut m, draft),
         .Delete { id, revision } => ask(mut m, .Delete, .Delete { id: id.clone(), revision }),
-        .Prepare { decision } => {
+
+        .Prepare { decision, again } => {
             // An approval is of all there is, so it has to be of what is there.
-            if decision is .Approve && (m.stale || opening(m)) { return }
+            if m.shared is .Some(_) || (decision is .Approve && (m.stale || opening(m))) { return }
             let snapshot_id = m.change.snapshot_id.clone()
-            ask(mut m, .Prepare { decision, snapshot_id: snapshot_id.clone() }, .Prepare { snapshot_id, decision })
+            ask(mut m, .Prepare { decision, snapshot_id: snapshot_id.clone() }, .Prepare { snapshot_id, decision, again: if again.is_empty() { .None } else { .Some(again.clone()) } })
         },
         .Exported => {
             if m.prepared is .Some(p) && !(p.decision is .Approve && is_old(m, p)) {
                 m.prepared = .Some(Prepared { exported: true, ..p.clone() })
-                m.pane += 1
+                m.sheet = true
             }
         },
         .Sent => {
@@ -411,14 +919,104 @@ pub fn apply(mut m: Model, msg: Msg) {
                 // Also when it is old: it may have been delivered before the files changed.
                 ask(mut m, .Ack, .Ack { ticket: p.ticket.clone() })
                 m.prepared = .Some(Prepared { sending: true, ..p.clone() })
-                m.pane += 1
+                m.sheet = true
             }
         },
+        .Hand => {
+            if m.prepared is .Some(p) && m.around.queue && !p.sending && !(p.decision is .Approve && is_old(m, p)) {
+                ask(mut m, .Hand, .Send { ticket: p.ticket.clone() })
+                m.prepared = .Some(Prepared { sending: true, ..p.clone() })
+                m.sheet = true
+            }
+        },
+        .Withdraw { ticket } => ask(mut m, .Do, .Withdraw { ticket: ticket.clone() }),
+        .Answered { fault } => {
+            if fault.is_empty() { m.screen = .Review; say(mut m, "Sent", false) } else { say(mut m, fault, true) }
+            m.sheet = true
+        },
+
+        .Outline => { m.outline = !m.outline },
+        .ByFolder => { m.by_folder = !m.by_folder },
+        .Refresh => refresh(mut m),
+        .Show { screen } => {
+            if (screen is .Prepared && m.prepared is .None) || !m.opened { return }
+            m.screen = screen
+            m.sheet = true
+        },
+        .Back => back(mut m),
+        .Filter { text } => { m.filter = text.clone() },
+        .LookUp => { if on_canvas(m) { look_up(mut m) } },
+        .Find => {
+            if !on_canvas(m) { return }
+            m.find.open = true
+            touch(mut m)
+        },
+        .FindText { text } => {
+            m.find.text = text.clone()
+            let .Some((_, s)) = here(m) else { return }
+            m.shown[s].dirty = true
+            // From where the reader is, itself included.
+            let all = hits(m.shown[s].code.rows, text)
+            for r in all { if r >= m.shown[s].code.at { choose(mut m.shown[s].code, r, r); m.shown[s].code.reveal += 1; return } }
+            if !all.is_empty() { choose(mut m.shown[s].code, all[0], all[0]); m.shown[s].code.reveal += 1 }
+        },
+        .FindNext { forward } => find_next(mut m, forward),
+        .Set { field, text } => m.fields.insert(field.clone(), text.clone()),
+        .ShowFile { path, show: s } => { if !opening(m) { ask(mut m, .Open, .ShowFile { snapshot_id: m.change.snapshot_id.clone(), path: path.clone(), show: s }) } },
+        .AddRule => {
+            let pattern = field(m, "rule").trim().clone()
+            if pattern.is_empty() { say(mut m, "Say which files: a path, or a pattern such as *.gen.go", true); return }
+            let scope: raven.contract.RuleScope = if field(m, "rule-scope") == "global" { .Global } else { .Mine }
+            m.fields.insert("rule", "")
+            ask(mut m, .Do, .AddRule { snapshot_id: m.change.snapshot_id.clone(), scope, pattern, show: field(m, "rule-show") == "show" })
+        },
+        .RemoveRule { rule } => ask(mut m, .Do, .RemoveRule { snapshot_id: m.change.snapshot_id.clone(), scope: rule.scope, line: rule.line, pattern: rule.pattern.clone() }),
+        .AllowTools { allow } => ask(mut m, .Do, .AllowTools { allow }),
+        .RetryServers => ask(mut m, .Do, .RetryServers),
+        .SetBase { base } => { if !opening(m) { ask(mut m, .Open, .SetBase { base: base.clone() }) } },
+        .CompareWith => {
+            let base = field(m, "base").trim().clone()
+            if base.is_empty() { say(mut m, "Name a branch, a tag or a commit first", true); return }
+            if !opening(m) { ask(mut m, .Open, .SetBase { base: .Some(base) }) }
+        },
+        .AskPullRequest => want(mut m, .PullRequest { number: .None }),
+        .Share => {
+            if !m.opened { return }
+            // What is open goes along, so the host has it first.
+            change(mut m, .Keep)
+            ask(mut m, .Share, .Share { snapshot_id: m.change.snapshot_id.clone() })
+        },
+        .SignAs => {
+            let name = raven.contract.clean_name(field(m, "name"))
+            ask(mut m, .Do, .SignAs { name: name.clone() })
+            if m.shared is .Some(s) { m.shared = .Some(raven.contract.SharedBy { name, ..s.clone() }) }
+        },
+        .Told { text, bad } => say(mut m, text, bad),
         .Dismiss => {
             m.notice = .None
             m.pointed = .None
         },
+        .Keep => {
+            if !m.opened { return }
+            let now = std.json.encode(keepsake(m))
+            // The host takes no more than this. The canvas is then this page's alone.
+            if now == m.kept || now.len() > 262_144 { return }
+            m.kept = now.clone()
+            ask(mut m, .Keep, .SavePage { page: now })
+        },
     }
+}
+
+pub fn field(m: Model, name: str) -> str { m.fields.get_cloned(name) ?? "" }
+
+/// What is kept with the review of where the reviewer is.
+priv fn keepsake(m: Model) -> PageRecord {
+    let asked_for: Vec<raven.contract.Command> = []
+    for p in m.canvas.panels {
+        for c in needs(m, p, if shown_at(m, p.id) is .Some(s) { m.shown[s].more } else { false }) { asked_for.push(c.clone()) }
+    }
+    for text in prose_in(m) { asked_for.push(.Render { text: text.clone() }) }
+    PageRecord { canvas: m.canvas.clone(), view: m.view, asked: m.asked, lane: m.lane, by_folder: m.by_folder, asked_for }
 }
 
 /// A line the host said. False when it isn't one of the contract's messages.
@@ -427,20 +1025,21 @@ pub fn receive(mut m: Model, line: str) -> bool {
     match said {
         .Event { event } => hear(mut m, event),
         .Answer { id, answer } => {
-            let what = settle(mut m, id)
+            let what = asked_for(mut m, id)
             answered(mut m, what, answer)
         },
         .Failed { id, code, message } => {
             // One about a snapshot that was replaced meanwhile says nothing of the one that is open.
             if code is .StaleSnapshot { for w in m.waiting { if w.id == id && w.snapshot_id == m.change.snapshot_id { m.stale = true } } }
-            let what = settle(mut m, id)
+            let what = asked_for(mut m, id)
             failed(mut m, what, code, message)
         },
     }
+    settle(mut m)
     true
 }
 
-priv fn settle(mut m: Model, id: u64) -> Option<Wait> {
+priv fn asked_for(mut m: Model, id: u64) -> Option<Wait> {
     for i in 0..m.waiting.len() {
         if m.waiting[i].id == id {
             let what = m.waiting[i].what.clone()
@@ -453,101 +1052,168 @@ priv fn settle(mut m: Model, id: u64) -> Option<Wait> {
 
 /// Answers can pass each other: an older review never replaces a newer one.
 priv fn take_review(mut m: Model, review: raven.contract.Review) {
-    if review.review_id != m.review.review_id || review.revision >= m.review.revision {
-        m.review = review.clone()
-        m.pane += 1
+    if review.review_id == m.review.review_id && review.revision < m.review.revision { return }
+    m.review = review.clone()
+    if m.review.focus.asked > m.asked {
+        m.asked = m.review.focus.asked
+        if m.review.focus.view is .Some(v) {
+            m.view = v
+            for p in mut m.canvas.panels { if p.target is .File { .. } { p.view = v } }
+            if m.opened { say(mut m, "An agent asked for the ${view_word(v)} view", false) }
+        }
+    }
+    // What is said about a line keeps it in view, and opens a fold on it.
+    lay_out_all(mut m)
+    touch(mut m)
+}
+
+pub fn view_word(v: raven.contract.View) -> str { match v { .Focus => "Focus", .Diff => "Diff", .File => "File" } }
+
+/// Another change, or the same with other files shown: what was read of the last is let go, what the
+/// reviewer has open and written stays.
+priv fn take_change(mut m: Model, change: raven.contract.Change) {
+    m.change = change.clone()
+    m.files = Map.new()
+    m.unreadable = Map.new()
+    m.refused = Map.new()
+    let kept: Map<str, raven.contract.Answer> = Map.new()
+    for key in m.got.keys() {
+        // Commits, and Markdown as it reads, are what they were.
+        if !key.contains("\"snapshot_id\":") && !key.contains("\"type\":\"bases\"") && m.got.remove(key) is .Some(a) { kept.insert(key.clone(), a) }
+    }
+    m.got = kept
+    for i in 0..m.drafts.len() {
+        m.drafts[i].fault = ""
+        m.drafts[i].lost = false
+        // The host brings along what it has, where it can tell the lines.
+        if m.drafts[i].id is .Some(id) && anchor_now(m, id) is .Some(a) { m.drafts[i].anchor = a }
+    }
+    let gone: Vec<u64> = []
+    for p in m.canvas.panels { if p.target is .File { path } && p.from == 0 && file_index(m, path) is .None { gone.push(p.id) } }
+    for id in gone { let _ = m.canvas.close(id, true) }
+    for s in mut m.shown {
+        if m.canvas.at(s.id) is .Some(i) && !path_of(m.canvas.panels[i].target).is_empty() {
+            if s.code.goal is .None { s.code.goal = place_in(path_of(m.canvas.panels[i].target), s.code) }
+            s.code.rows = []
+            s.code.shown = []
+        }
     }
 }
 
+/// The panels of the last visit. They come before anything is opened.
+priv fn restore(mut m: Model, page: Option<str>) {
+    let .Some(text) = page else { return }
+    // Of another version, or damaged: the page starts afresh, and says nothing.
+    let kept = std.json.decode<PageRecord>(text) ?? return
+    let canvas = kept.canvas.mended()
+    let gone: Vec<u64> = []
+    for p in canvas.panels { if p.target is .File { path } && file_index(m, path) is .None { gone.push(p.id) } }
+    for id in gone { let _ = canvas.close(id, true) }
+    m.canvas = canvas
+    m.view = kept.view
+    m.asked = kept.asked
+    m.lane = kept.lane
+    m.by_folder = kept.by_folder
+}
+
 priv fn answered(mut m: Model, what: Option<Wait>, answer: raven.contract.Answer) {
+    if what is .Some(w) && w is .Fetch { key: k } {
+        m.got.insert(k.clone(), answer.clone())
+        if answer is .Servers { servers } { m.servers = .Some(servers.clone()) }
+        for i in 0..m.shown.len() {
+            let id = m.shown[i].id
+            let lines = if m.canvas.at(id) is .Some(p) { m.canvas.panels[p].target is .Lines { .. } } else { false }
+            if lines && m.shown[i].code.rows.is_empty() { lay_out(mut m, id) }
+            m.shown[i].dirty = true
+        }
+        m.sheet = true
+        return
+    }
     match answer {
-        .Opened { change, review } => {
+        .Opened { change: c, review, page, shared } => {
             let first = !m.opened
-            let other = change.snapshot_id != m.change.snapshot_id
-            m.change = change.clone()
+            let other = c.snapshot_id != m.change.snapshot_id
+            m.shared = shared.clone()
             m.review = review.clone()
+            if other { take_change(mut m, c) } else { m.change = c.clone() }
+            if first {
+                // The settings' view, unless the reviewer or an agent chose another here before.
+                m.view = review.focus.view ?? .Focus
+                m.asked = review.focus.asked
+                restore(mut m, page)
+            }
             m.opened = true
             m.fault = ""
             m.stale = false
-            m.pane += 1
-            if other {
-                m.files = Map.new()
-                m.unreadable = Map.new()
-                m.found = .None
-                for i in 0..m.drafts.len() {
-                    m.drafts[i].fault = ""
-                    m.drafts[i].lost = false
-                    // The host brings along what it has, where it can tell the lines.
-                    if m.drafts[i].id is .Some(id) && anchor_now(m, id) is .Some(a) { m.drafts[i].anchor = a }
-                }
-            }
+            let quiet = first && review.focus.asked <= m.asked
+            take_review(mut m, review)
+            if first && quiet { m.notice = .None }
+            settle(mut m)
             check_drafts(mut m, .None)
-            if first {
-                if review.at is .Some(p) && file_index(m, p.path) is .Some(_) {
-                    show(mut m, p.path, .Some(p.clone()), false)
-                    return
-                }
-            } else if file_index(m, m.path) is .Some(_) {
-                if other {
-                    m.goal = place_here(m)
-                    m.rows = []
-                    let path = m.path.clone()
-                    read(mut m, path)
-                }
+            touch(mut m)
+            if !m.canvas.panels.is_empty() {
+                let f = m.canvas.focus
+                if first { bring(mut m, f) }
                 return
             }
-            m.path = ""
-            m.rows = []
-            for f in m.change.files {
-                if !(file_seen(m, f) is .Yes) {
-                    let path = f.path.clone()
-                    show(mut m, path, .None, false)
-                    return
-                }
-            }
-            if !m.change.files.is_empty() {
-                let path = m.change.files[0].path.clone()
-                show(mut m, path, .None, false)
-            }
+            if !first && !other { return }
+            if review.at is .Some(p) && file_index(m, p.path) is .Some(_) { show(mut m, p.path, .Some(p.clone()), false); return }
+            let next: Option<str> = .None
+            for i in listed(m) { if next is .None && !(file_seen(m, m.change.files[i]) is .Yes) { next = .Some(m.change.files[i].path.clone()) } }
+            if next is .None && !m.change.files.is_empty() { next = .Some(m.change.files[0].path.clone()) }
+            if next is .Some(path) { show(mut m, path, .None, false) }
         },
         .File { snapshot_id, file } => {
             if snapshot_id != m.change.snapshot_id { return }
-            let here = file.path == m.path
             m.files.insert(file.path.clone(), file.clone())
-            if here { lay_out(mut m) }
+            for i in 0..m.canvas.panels.len() {
+                let id = m.canvas.panels[i].id
+                if path_of(m.canvas.panels[i].target) == file.path { lay_out(mut m, id) }
+            }
             check_drafts(mut m, .Some(file.path.clone()))
         },
         .Review { review } => {
-            take_review(mut m, review)
             if what is .Some(w) {
-                if w is .Save { draft } {
-                    m.drafts.retain { d => d.n != draft }
-                    m.pane += 1
-                }
-                if w is .Ack {
+                if w is .Save { draft } { m.drafts.retain { d => d.n != draft } }
+                if w is .Ack | .Hand {
                     m.prepared = .None
                     m.screen = .Review
-                    m.pane += 1
-                    say(mut m, "Marked as sent", false)
+                    say(mut m, if w is .Ack { "Marked as sent" } else if m.waits { "Handed over" } else { "Kept for the next one that asks for it" }, false)
                 }
             }
-        },
-        .Places { places, precise } => {
-            let name = if what is .Some(w) && w is .LookUp { name: n } { n.clone() } else { "" }
-            if places.is_empty() { say(mut m, "Nothing found for $name", false) } else { m.found = .Some(Found { name, places: places.clone(), precise }) }
+            take_review(mut m, review)
+            touch(mut m)
         },
         .Prepared { ticket, text } => {
             let .Some(w) = what else { return }
             let .Prepare { decision, snapshot_id } = w else { return }
             m.prepared = .Some(Prepared { decision, snapshot_id: snapshot_id.clone(), ticket: ticket.clone(), text: text.clone() })
             m.screen = .Prepared
-            m.pane += 1
+            m.sheet = true
         },
+        .Servers { servers } => { m.servers = .Some(servers.clone()); again_precisely(mut m); touch(mut m) },
+        .Rules { .. } => {
+            let snapshot_id = m.change.snapshot_id.clone()
+            m.got.insert(raven.contract.asked_as(.Rules { snapshot_id }, m.change.snapshot_id), answer.clone())
+            m.sheet = true
+            // A rule decides what is read, so the change is read again.
+            refresh(mut m)
+        },
+        .Shared { name, data } => { m.saving = .Some((name.clone(), data.clone())) },
+        _ => (),
     }
 }
 
+/// Lookups a server couldn't answer are asked again when the servers stand otherwise.
+priv fn again_precisely(mut m: Model) {
+    for key in m.got.keys() {
+        if key.contains("\"type\":\"look_up_precisely\"") && m.got.get_view(key) is .Some(a) && a is .Precise { precise } && precise is .NoServer { .. } { let _ = m.got.remove(key) }
+    }
+    for key in m.refused.keys() { if key.contains("\"type\":\"look_up_precisely\"") { let _ = m.refused.remove(key) } }
+}
+
 priv fn failed(mut m: Model, what: Option<Wait>, code: raven.contract.FailureCode, message: str) {
-    m.pane += 1
+    touch(mut m)
     let .Some(w) = what else { say(mut m, message, true); return }
     match w {
         .Open => {
@@ -565,6 +1231,7 @@ priv fn failed(mut m: Model, what: Option<Wait>, code: raven.contract.FailureCod
                 check_drafts(mut m, .Some(path.clone()))
             }
         },
+        .Fetch { key: k } => { if !(code is .StaleSnapshot) { m.refused.insert(k.clone(), message.clone()) } },
         // The words stay where they were typed.
         .Save { draft } => {
             if draft_index(m, draft) is .Some(i) {
@@ -574,7 +1241,8 @@ priv fn failed(mut m: Model, what: Option<Wait>, code: raven.contract.FailureCod
         },
         // The reviewer has gone on already: only the place wasn't kept.
         .GoTo => (),
-        .Ack => {
+        .Keep => { m.kept = "" },
+        .Ack | .Hand => {
             if m.prepared is .Some(p) { m.prepared = .Some(Prepared { sending: false, ..p.clone() }) }
             say(mut m, message, true)
         },
@@ -587,29 +1255,55 @@ priv fn hear(mut m: Model, event: raven.contract.Event) {
         .ChangeStale { snapshot_id } => {
             if snapshot_id == m.change.snapshot_id {
                 m.stale = true
-                m.pane += 1
+                m.sheet = true
             }
         },
         .ReviewChanged { review } => {
-            let before = replies(m)
+            let news = news_in(m, review)
             take_review(mut m, review)
-            if replies(m) > before { say(mut m, "The agent answered", false) }
+            if news is .Some(text) { say(mut m, text, false) }
         },
         // It never takes the page away from somebody who is writing.
         .GoTo { place } => {
-            if m.drafts.is_empty() && !(m.screen is .Prepared) { show(mut m, place.path, .Some(place.clone()), false) } else { m.pointed = .Some(place.clone()) }
+            if m.drafts.is_empty() && !(m.screen is .Prepared) { go(mut m, place, false) } else { m.pointed = .Some(place.clone()) }
+        },
+        .AgentWaits { waits } => { m.waits = waits; m.sheet = true },
+        .ServersChanged { servers } => {
+            m.servers = .Some(servers.clone())
+            again_precisely(mut m)
+            touch(mut m)
         },
     }
 }
 
-priv fn anchor_now(m: Model, id: str) -> Option<raven.contract.Anchor> {
-    for c in m.review.comments { if c.id == id { return .Some(c.anchor.clone()) } }
-    for q in m.review.questions { if q.id == id { return .Some(q.anchor.clone()) } }
+/// What the page says when somebody else wrote something: one sentence, for the most telling.
+priv fn news_in(m: Model, now: raven.contract.Review) -> Option<str> {
+    if now.review_id != m.review.review_id || now.revision <= m.review.revision { return .None }
+    for q in now.questions {
+        if q.reply is .None { continue }
+        let had = false
+        for was in m.review.questions { if was.id == q.id && was.reply is .Some(_) { had = true } }
+        if !had { return .Some("${if q.reply is .Some(r) && !r.author.name.is_empty() { r.author.name.clone() } else { "The agent" }} answered: “${short_of(q.body, 60)}”") }
+    }
+    for q in now.inquiries {
+        if q.author.by is .Reviewer { continue }
+        let had = false
+        for was in m.review.inquiries { if was.id == q.id && was.at_ms == q.at_ms { had = true } }
+        if !had { return .Some("${q.author.name} wrote out a line of inquiry: “${short_of(q.title, 60)}”. It is at the top of the files.") }
+    }
+    for c in now.comments { if !c.sent { continue }; for was in m.review.comments { if was.id == c.id && !was.sent { return .Some("Your comments were taken") } } }
     .None
 }
 
-priv fn replies(m: Model) -> u64 {
-    let n: u64 = 0
-    for q in m.review.questions { n += q.replies.len() }
-    n
+/// The first of a text, in whole characters.
+pub fn short_of(text: str, most: u64) -> str {
+    let line = text[..text.find("\n") ?? text.len()].clone()
+    if line.len() <= most { return line }
+    "${line[..line.floor_char_boundary(most)]}…"
+}
+
+priv fn anchor_now(m: Model, id: str) -> Option<raven.contract.Anchor> {
+    for c in m.review.comments { if c.id == id { return .Some(c.anchor.clone()) } }
+    for q in m.review.questions { if q.id == id && q.about is .Code { anchor: a } { return .Some(a.clone()) } }
+    .None
 }

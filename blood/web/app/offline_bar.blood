@@ -1,0 +1,33 @@
+/// The bar of a shared file: whose review it is, the reader's name, and the way back.
+namespace raven.web
+
+/// Drawn under the header when `m.shared` is there. The name is in `m.fields` under `name` while it is typed.
+pub fn shared_bar(m: Model, l: Look, mut v: ui.View<Msg>) {
+    let .Some(s) = m.shared else { return }
+    v.row("shared", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.hover) }) }) { mut v =>
+        v.text_box("whose", shared_words(s, m.narrow), .Fill, .Fixed { pt: 17.0 }, ink(mut v, l.text, 12.5, ui.FACE_MEDIUM))
+        let typed = m.fields.lookup("name") ?? s.name.clone()
+        let st = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 6.0, color: .Some(l.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 4.0) })
+        v.col("name-box", ui.Box { w: .Fixed { pt: if m.narrow { 110.0 } else { 170.0 } } }) { mut v =>
+            v.field("name", "Your name", typed, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }) { move text => Msg.Set { field: "name", text } }
+        }
+        if raven.contract.clean_name(typed) != s.name { press(mut v, l, "sign", "Sign with it", .Main, false, .SignAs) }
+        press(mut v, l, "save-copy", "Save a copy", if written(m) > 0 { .Main } else { .Plain }, m.saving is .Some(_), .Share)
+    }
+}
+
+/// `Ada's review of repo: main, shared 2026-12-30`.
+pub fn shared_words(s: raven.contract.SharedBy, narrow: bool) -> str {
+    if narrow { return "By ${s.by}" }
+    let day = (s.at_ms / 86_400_000).to_i64()
+    let date = if day < 2_900_000 { " on ${std.time.format_date(std.time.civil_from_days(day))}" } else { "" }
+    if s.copied_by is .Some(who) { "${s.title}, reviewed by ${s.by}. A copy by $who, saved$date" } else { "${s.title}, reviewed by ${s.by}, shared$date" }
+}
+
+/// The reader's own comments.
+priv fn written(m: Model) -> u64 {
+    let .Some(s) = m.shared else { return 0 }
+    let n: u64 = 0
+    for c in m.review.comments { if c.id.starts_with(s.mine) { n += 1 } }
+    n
+}

@@ -1,0 +1,169 @@
+/// A shared file read by somebody with no checkout, and what they send back.
+namespace raven.web.offline_tests
+
+priv const SEED: str = "00112233445566778899aabbccddeeff"
+priv const OTHER: str = "ffeeddccbbaa99887766554433221100"
+
+priv fn author(name: str) -> raven.contract.Author { raven.contract.Author { by: .Reviewer, name: name.clone() } }
+
+priv fn shared() -> raven.contract.ShareFile {
+    let side = raven.contract.Side { rev: "HEAD", commit: .None, tree: "t" }
+    let unit = raven.contract.Unit { key: "a.go#", kind: .Rest, name: "", fingerprint: "head:1", base: .None, head: .None, additions: 1, deletions: 0 }
+    let anchor = raven.contract.Anchor { unit: "a.go#", path: "a.go", side: .Head, lines: raven.contract.Lines { start: 1, end: 1 }, quote: "one" }
+    raven.contract.ShareFile {
+        format: raven.contract.SHARE_FORMAT, version: raven.contract.SHARE_VERSION, id: "f1", key: "k1", title: "repo: main", by: "Ada", at_ms: 5, copied_by: .None,
+        change: raven.contract.Change {
+            version: raven.contract.VERSION, review_id: "k1", snapshot_id: "s1", root: "repo", branch: .None, base_note: .None, base: side.clone(), head: side, totals: raven.contract.Totals {},
+            files: [raven.contract.File {
+                path: "a.go", old_path: .None, status: .Modified, base_mode: "100644", head_mode: "100644", base_blob: .None, head_blob: .None,
+                additions: 1, deletions: 0, language: .None, skipped: .None, units: [unit],
+            }],
+        },
+        review: raven.contract.Review {
+            review_id: "k1", revision: 3, marks: [raven.contract.Mark { unit: "a.go#", fingerprint: "head:1", state: .Viewed }],
+            comments: [raven.contract.Comment { id: "k1.c1", revision: 1, anchor, body: "Why?", sent: false, outdated: false, at_ms: 1, author: .Some("Ada") }],
+            questions: [], inquiries: [], focus: raven.contract.Focus { folds: [], author: .None, view: .None, asked: 0 }, outgoing: [], at: .None,
+        },
+        page: .None,
+        contents: [raven.contract.FileContent { path: "a.go", base: .None, head: .Some("one\ntwo\n"), base_tokens: .None, head_tokens: .None, lossy: false, hunks: [] }],
+        known: [raven.contract.Known {
+            asked: raven.contract.asked_as(.LookUp { snapshot_id: "s1", from: raven.contract.Place { path: "a.go", side: .Head, line: 1 }, name: "one" }, "s1"),
+            answer: .Places { places: [], precise: false },
+        }],
+        excerpts: [raven.contract.Excerpt { path: "z.go", side: .Head, start: 10, lines: ["ten", "eleven", "twelve"], tokens: .None, total: 40, changed: false }],
+    }
+}
+
+priv fn opened(kept: Option<str>) -> raven.web.Offline fails { raven.web.NotShared } { raven.web.Offline.open(std.json.encode(shared()), SEED, .None, kept)? }
+
+priv fn say(mut o: raven.web.Offline, command: raven.contract.Command) -> raven.contract.Message fails { std.json.Bad } {
+    o.line(std.json.encode(raven.contract.Request { id: 1, command: command.clone() }), 9)
+    std.json.decode<raven.contract.Message>(o.out.remove(0) ?? "")?
+}
+
+priv fn anchor(line: u64) -> raven.contract.Anchor {
+    raven.contract.Anchor { unit: "a.go#", path: "a.go", side: .Head, lines: raven.contract.Lines { start: line, end: line }, quote: "made up" }
+}
+
+priv fn comment(line: u64, body: str) -> raven.contract.Command { .SaveComment { snapshot_id: "s1", id: .None, revision: .None, anchor: anchor(line), body: body.clone() } }
+
+priv fn refused(m: raven.contract.Message) -> bool { m is .Failed { .. } }
+
+test "what was asked is answered, and what wasn't is said in a sentence" {
+    let o = opened(.None)?
+    let from = raven.contract.Place { path: "a.go", side: .Head, line: 1 }
+    let .Answer { answer: .Opened { shared: .Some(by), .. }, .. } = say(mut o, .Open { base: .None, head: .None })? else { assert false; return }
+    assert by.by == "Ada" && by.mine == "r0011223344556677."
+    assert !refused(say(mut o, .LookUp { snapshot_id: "s1", from: from.clone(), name: "one" })?)
+    assert !refused(say(mut o, .LookEverywhere { snapshot_id: "s1", from: from.clone(), name: "one" })?)
+    assert refused(say(mut o, .LookUp { snapshot_id: "s1", from, name: "two" })?)
+    assert refused(say(mut o, .ReadFile { snapshot_id: "s1", path: "b.go" })?)
+    for command in [
+        raven.contract.Command.Prepare { snapshot_id: "s1", decision: .Comment, again: .None },
+        .Send { ticket: "t" }, .Ack { ticket: "t" }, .SetBase { base: .None }, .AllowTools { allow: true }, .Rules { snapshot_id: "s1" },
+    ] { assert refused(say(mut o, command)?) }
+    assert !o.changed
+}
+
+test "lines come from the change, or from what was shared of other files, and no further" {
+    let o = opened(.None)?
+    let .Answer { answer: .Excerpt { excerpt: own }, .. } = say(mut o, .ReadLines { snapshot_id: "s1", path: "a.go", side: .None, start: 2, end: 9 })? else { assert false; return }
+    assert own.lines == ["two"] && own.start == 2 && own.total == 2
+    let .Answer { answer: .Excerpt { excerpt: other }, .. } = say(mut o, .ReadLines { snapshot_id: "s1", path: "z.go", side: .None, start: 1, end: 11 })? else { assert false; return }
+    assert other.lines == ["ten", "eleven"] && other.start == 10
+    assert refused(say(mut o, .ReadLines { snapshot_id: "s1", path: "z.go", side: .None, start: 20, end: 30 })?)
+    assert refused(say(mut o, .ReadLines { snapshot_id: "s1", path: "z.go", side: .None, start: 11, end: 5 })?)
+}
+
+test "a reader's comment is signed, quoted from the file, theirs to change, and kept" {
+    let o = opened(.None)?
+    assert !refused(say(mut o, .SignAs { name: " Rae \n" })?)
+    assert o.renamed
+    let .Answer { answer: .Review { review }, .. } = say(mut o, comment(2, "And this?"))? else { assert false; return }
+    let c = review.comments[1].clone()
+    assert c.anchor.quote == "two" && c.author == .Some("Rae") && c.at_ms == 9 && !c.sent
+    // The author's isn't.
+    assert review.comments[0].sent
+    assert refused(say(mut o, .Delete { id: "k1.c1", revision: 1 })?)
+    assert refused(say(mut o, .SaveComment { snapshot_id: "s1", id: .Some("k1.c1"), revision: .Some(1), anchor: anchor(1), body: "Mine now" })?)
+    assert refused(say(mut o, comment(3, "No such line"))?)
+    assert refused(say(mut o, comment(1, "  "))?)
+    assert !refused(say(mut o, .SaveComment { snapshot_id: "s1", id: .Some(c.id), revision: .Some(1), anchor: anchor(2), body: "And this one?" })?)
+    let again = opened(.Some(o.to_keep()))?
+    assert again.review().comments.len() == 2
+    assert again.review().comments[1].body == "And this one?" && again.review().comments[1].revision == 2
+}
+
+test "what the browser kept is taken only where it is the reader's and fits the file" {
+    let o = opened(.None)?
+    let _ = say(mut o, comment(1, "Fine"))?
+    let good = o.kept.clone()
+    for change in ["id", "line", "path", "share", "body"] {
+        let k = good.clone()
+        match change {
+            "id" => { k.comments[0].id = "k1.c9" },
+            "line" => { k.comments[0].anchor.lines = raven.contract.Lines { start: 1, end: 9_999_999_999 } },
+            "path" => { k.comments[0].anchor.path = "../b" },
+            "share" => { k.share = "f2" },
+            _ => { k.comments[0].body = " " },
+        }
+        assert opened(.Some(std.json.encode(k)))?.kept.comments.is_empty()
+    }
+    assert opened(.Some("{"))?.kept.comments.is_empty()
+    assert opened(.Some(std.json.encode(good)))?.kept.comments.len() == 1
+}
+
+test "two pages of one file join what they kept, and a deleted comment stays away" {
+    let a = opened(.None)?
+    let b = raven.web.Offline.open(std.json.encode(shared()), "0011223344556677ffeeddccbbaa9988", .None, .None)?
+    let _ = say(mut a, comment(1, "From a"))?
+    let _ = say(mut b, comment(1, "From b"))?
+    b.bring(a.to_keep())
+    assert b.kept.comments.len() == 2
+    let first = b.kept.comments[0].id.clone()
+    let _ = say(mut b, .Delete { id: first.clone(), revision: 1 })?
+    a.bring(b.to_keep())
+    assert a.kept.comments.len() == 1
+    b.bring(a.to_keep())
+    assert b.kept.comments.len() == 1 && b.kept.comments[0].id != first
+}
+
+test "a copy has the reader's comments, says who saved it, and still finds its way home" {
+    let o = opened(.None)?
+    let _ = say(mut o, .SignAs { name: "Rae" })?
+    let _ = say(mut o, comment(1, "Look </script>"))?
+    let .Answer { answer: .Shared { name, data }, .. } = say(mut o, .Share { snapshot_id: "s1" })? else { assert false; return }
+    assert name == "repo-main-rae.raven.html"
+    let copy = std.json.decode<raven.contract.ShareFile>(data)?
+    assert copy.key == "k1" && copy.id != "f1" && copy.copied_by == .Some("Rae") && copy.by == "Ada"
+    assert copy.review.comments.len() == 2
+    // Its writer can go on with it in the copy. Somebody else can't.
+    let reader = std.json.encode(o.reader)
+    let mine = raven.web.Offline.open(data, OTHER, .Some(reader), .None)?
+    let id = copy.review.comments[1].id.clone()
+    let _ = say(mut mine, .SaveComment { snapshot_id: "s1", id: .Some(id.clone()), revision: .Some(1), anchor: anchor(1), body: "Look again" })?
+    assert mine.review().comments.len() == 2 && mine.review().comments[1].revision == 2
+    let theirs = raven.web.Offline.open(data, OTHER, .None, .None)?
+    assert refused(say(mut theirs, .Delete { id, revision: 1 })?)
+}
+
+test "a mark is the reader's own" {
+    let o = opened(.None)?
+    let .Answer { answer: .Review { review }, .. } = say(mut o, .SetViewed { snapshot_id: "s1", unit: "a.go#", fingerprint: "head:1", viewed: false })? else { assert false; return }
+    assert review.marks.is_empty()
+    assert refused(say(mut o, .SetViewed { snapshot_id: "s1", unit: "a.go#", fingerprint: "head:2", viewed: true })?)
+    assert opened(.Some(o.to_keep()))?.review().marks.is_empty()
+}
+
+test "only a shared review of this version opens" {
+    assert (try raven.web.Offline.open("{}", SEED, .None, .None)) is .Err(_)
+    assert (try raven.web.Offline.open(std.json.encode(raven.contract.ShareFile { version: 2, ..shared() }), SEED, .None, .None)) is .Err(_)
+    assert (try raven.web.Offline.open(std.json.encode(shared()), "short", .None, .None)) is .Err(_)
+}
+
+test "the bar says whose review it is, and whose copy" {
+    let by = raven.contract.SharedBy { title: "Widgets", by: "Ada", at_ms: 1_798_663_216_656, copied_by: .None, name: "", mine: "r." }
+    assert raven.web.shared_words(by, false) == "Widgets, reviewed by Ada, shared on 2026-12-30"
+    assert raven.web.shared_words(by, true) == "By Ada"
+    assert raven.web.shared_words(raven.contract.SharedBy { copied_by: .Some("Rae"), at_ms: 9_000_000_000_000_000_000, ..by }, false) == "Widgets, reviewed by Ada. A copy by Rae, saved"
+}

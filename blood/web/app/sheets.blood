@@ -1,0 +1,246 @@
+/// What is over the canvas: the review to send, and what is set up once. One at a time.
+namespace raven.web
+
+pub fn over_sheet(m: Model) -> Sheet {
+    let blocks: Vec<Block> = []
+    if !m.opened {
+        if m.fault.is_empty() { return .Over { key: "", blocks } }
+        blocks.push(.Title { id: "fault", text: "The change can’t be read", detail: m.fault.clone() })
+        blocks.push(.Actions { id: "again", actions: [Action { label: "Try again", message: .Refresh, main: true }] })
+        return .Over { key: "fault", blocks }
+    }
+    let key = match m.screen {
+        .File => return .Over { key: "", blocks },
+        .Review => { review_blocks(m, mut blocks); "review" },
+        .Prepared => { prepared_blocks(m, mut blocks); "prepared" },
+        .Help => { help_blocks(mut blocks); "help" },
+        .More => { more_blocks(m, mut blocks); "more" },
+        .Rules => { rules_blocks(m, mut blocks); "rules" },
+        .Servers => { servers_blocks(m, mut blocks); "servers" },
+        .Bases => { bases_blocks(m, mut blocks); "bases" },
+        .Share => { share_blocks(m, mut blocks); "share" },
+    }
+    .Over { key, blocks }
+}
+
+/// Who gets an answer, for a sentence.
+priv fn taker(m: Model) -> str { if m.around.who.is_empty() { "the agent" } else { m.around.who.clone() } }
+
+priv fn review_blocks(m: Model, mut out: Vec<Block>) {
+    let comments = unsent(m, false)
+    let questions = unsent(m, true)
+    let p = progress(m)
+    if m.shared is .Some(_) {
+        out.push(.Title { id: "title", text: "Comments", detail: "Yours are kept in this browser. To give them back, save a copy and send it." })
+    } else {
+        out.push(.Title { id: "title", text: "Your review", detail: "${p.seen} of ${p.total} viewed, ${count(comments, "comment", "comments")} and ${count(questions, "question", "questions")} not sent" })
+        for o in m.review.outgoing {
+            let what = match o.decision { .Comment => "Your comments", .Approve => "Your approval", .Ask => "Your questions" }
+            note_line(mut out, "out:${o.ticket}", if o.stale { "$what ${if o.decision is .Approve { "is" } else { "are" }} for files that have changed since, so nobody is given ${if o.decision is .Approve { "it" } else { "them" }}. Take it back, look again, and approve what is there." }
+                else if m.waits { "$what ${if o.decision is .Approve { "is" } else { "are" }} being taken." }
+                else { "$what ${if o.decision is .Approve { "waits" } else { "wait" }} for the next command or agent that asks for this review." }, o.stale)
+            out.push(.Actions { id: "back:${o.ticket}", actions: [Action { label: "Take it back", message: .Withdraw { ticket: o.ticket.clone() } }] })
+        }
+        let direct = m.around.answers
+        let verb = if direct { "Send" } else { "Prepare" }
+        out.push(.Actions { id: "send", actions: [
+            Action { label: "$verb comments", message: .Prepare { decision: .Comment }, main: comments > 0, off: comments == 0 || is_outgoing(m, .Comment) },
+            Action { label: "$verb questions", message: .Prepare { decision: .Ask }, main: comments == 0 && questions > 0, off: questions == 0 || is_outgoing(m, .Ask) },
+            Action { label: if direct { "Approve" } else { "Prepare approval" }, message: .Prepare { decision: .Approve }, off: comments > 0 || m.stale || opening(m) || is_outgoing(m, .Approve) },
+        ] })
+        if m.stale { note_line(mut out, "stale", "The files changed since this was read. Read them again before you approve.", true) }
+        let how = if direct { "You see the text, and agree to it, before ${taker(m)} gets it." } else if m.waits { "An agent is waiting for your answer. You see the text before it goes." } else { "Preparing shows the text first and sends nothing." }
+        note_line(mut out, "how", if comments > 0 { "$how You can approve once no comment is left unsent." } else { how }, false)
+    }
+    for d in m.drafts { if !(d.kind is .Note) { out.push(draft_block(m, d, true)) } }
+    for sent in [false, true] {
+        for c in m.review.comments { if c.sent == sent && !rewriting(m, c.id) { out.push(comment_block(m, c, true)) } }
+        for q in m.review.questions {
+            if q.sent != sent || rewriting(m, q.id) { continue }
+            if q.about is .Code { anchor } { out.push(question_block(m, q, anchor, true)) }
+            if q.about is .Note { on: o, was } && (!sent || q.reply is .None) {
+                let actions: Vec<Action> = []
+                if inquiry_at(m, o.inquiry) is .Some(_) { actions.push(Action { label: "Show", message: .Start { target: .Inquiry { id: o.inquiry.clone(), title: was.title.clone() } } }) }
+                if !q.sent && !is_outgoing(m, .Ask) { actions.push(Action { label: "Delete", message: .Delete { id: q.id.clone(), revision: q.revision } }) }
+                out.push(.Thread { id: "said:${q.id}", question: true, label: "Follow-up on “${short_of(was.title, 60)}”", tag: if q.sent { "Waiting for an answer" } else { "Not asked yet" }, quote: short_of(was.text, 200), body: q.body.clone(), at_ms: q.at_ms, reply: .None, actions })
+            }
+        }
+    }
+}
+
+priv fn prepared_blocks(m: Model, mut out: Vec<Block>) {
+    let .Some(p) = m.prepared else { return }
+    let approval = p.decision is .Approve
+    let old = is_old(m, p)
+    let (words, name) = match p.decision {
+        .Comment => ("Comments, ready to send", "review-comments.md"),
+        .Approve => (if old { "An old approval" } else { "Approval, ready to send" }, "review-approval.md"),
+        .Ask => ("Questions, ready to send", "review-questions.md"),
+    }
+    out.push(.Title { id: "title", text: words, detail: if !m.around.queue { "This page can’t deliver it. Copy or save the text, give it to the agent, then say that you did." }
+        else if m.waits { "An agent is waiting, and gets this as soon as you send it." }
+        else { "Nobody is waiting for it now. Sent, it goes to the next command or agent that asks for this review." } })
+    if old { note_line(mut out, "old", if approval {
+        "This approval is old: the files changed after it was prepared, and it doesn’t speak for them. Go back and prepare another. If you already delivered it, tell the agent which state it was for."
+    } else { "The files changed after this was prepared. It quotes them as they were." }, true) }
+    let unsaved: u64 = 0
+    for d in m.drafts { if !d.text.trim().is_empty() { unsaved += 1 } }
+    if unsaved > 0 { note_line(mut out, "drafts", "${count(unsaved, "draft isn’t", "drafts aren’t")} in it: not added to the review yet.", true) }
+    if m.around.queue {
+        out.push(.Actions { id: "send", actions: [
+            Action { label: if p.sending { "Sending…" } else { "Send" }, message: .Hand, main: true, off: p.sending || (old && approval) },
+            Action { label: "Back, nothing sent", message: .Show { screen: .Review }, off: p.sending },
+        ] })
+    }
+    out.push(.Text { id: "text:${p.ticket}", text: p.text.clone(), name, off: old && approval, save: m.around.downloads })
+    let by_hand: Vec<Action> = [Action { label: if p.sending { "Marking…" } else { "I delivered it: mark as sent" }, message: .Sent, main: p.exported && !m.around.queue, off: !p.exported || p.sending }]
+    if !m.around.queue { by_hand.push(Action { label: "Back, nothing sent", message: .Show { screen: .Review }, off: p.sending }) }
+    if m.around.queue { note_line(mut out, "hand", "Or give it to somebody yourself: copy it, then say that you did.", false) }
+    out.push(.Actions { id: "sent", actions: by_hand })
+}
+
+priv fn help_blocks(mut out: Vec<Block>) {
+    out.push(.Title { id: "title", text: "Keys", detail: "" })
+    let keys: Vec<KeyName> = []
+    for (k, does) in [
+        ("J  K", "Next and previous file"), ("N  P", "Next and previous change in the file"),
+        ("↓  ↑", "Next and previous line; with Shift, choose several"), ("/", "Find in the file"),
+        ("V", "Mark the file viewed, or take that back"), ("Shift V", "The same for the declaration the line is in"),
+        ("F", "The changes or every line"), ("B", "Show which commit last changed each line"),
+        ("C", "Comment on the chosen lines"), ("A", "Ask about them"), ("E", "Explain them: a note of your own"),
+        ("U", "Look up the chosen name"), ("I", "How the chosen lines came to be"),
+        ("H  L", "To the panel this was opened from, and on"), ("Shift J  Shift K", "The lane below and above"),
+        ("M", "The map of everything open"), ("W", "The next width"), ("X", "Close the panel; with Shift, what was opened from it too"),
+        ("S", "Your review: read it through and send it"), ("O", "Show or hide the files"), ("T", "Files by size of change or by folder"),
+        ("R", "Read the change again"), ("Esc", "Close what is open, then back to where you started"), ("?", "These keys"),
+    ] { keys.push(KeyName { key: k.clone(), does: does.clone() }) }
+    out.push(.Keys { id: "keys", keys })
+    note_line(mut out, "mouse", "Click a name to look it up beside the code. Click a line’s number to choose it, Shift-click for several, or select text. Where names aren’t coloured, Ctrl-click or Cmd-click looks one up.", false)
+}
+
+/// What a narrow page has no buttons for.
+priv fn more_blocks(m: Model, mut out: Vec<Block>) {
+    out.push(.Title { id: "title", text: "More", detail: "${side_name(m.change.head)} against ${side_name(m.change.base)}" })
+    let items: Vec<Item> = []
+    for (label, detail, message) in [
+        ("Compare with", "Another base", Msg.Show { screen: .Bases }), ("Rules", "What this review leaves out", .Show { screen: .Rules }),
+        ("Language servers", "How names are looked up", .Show { screen: .Servers }), ("Share", "One file for somebody else", .Show { screen: .Share }),
+        ("Refresh", "Read the change again", .Refresh), ("Keys", "", .Show { screen: .Help }),
+    ] { items.push(Item { label: label.clone(), detail: detail.clone(), message: .Some(message.clone()) }) }
+    out.push(.Places { id: "more", items })
+}
+
+priv fn scope_word(s: raven.contract.RuleScope) -> str { match s { .Mine => "yours, this repository", .Shared => "shared with everyone", .Global => "yours, every repository" } }
+
+priv fn rules_blocks(m: Model, mut out: Vec<Block>) {
+    out.push(.Title { id: "title", text: "Rules", detail: "What a review leaves out, by its path. The files stay in the list, and you can show any of them." })
+    let asked: raven.contract.Command = .Rules { snapshot_id: m.change.snapshot_id.clone() }
+    if !m.change.rules_would.is_empty() {
+        note_line(mut out, "would", "This change edits .gitattributes. Its new rules don’t apply to itself; they would alter ${count(m.change.rules_would.len(), "file", "files")}:", true)
+        let items: Vec<Item> = []
+        for e in m.change.rules_would { items.push(Item { label: e.path.clone(), tag: if e.shown { "would be shown" } else { "would be skipped" } }) }
+        out.push(.Places { id: "would-list", items })
+    }
+    let skipped: Vec<Item> = []
+    for f in m.change.files {
+        let mine = if f.decided is .Reviewer { .. } { true } else { false }
+        if !(f.skipped is .Some(.Rule)) && !mine { continue }
+        let is_skipped = f.skipped is .Some(_)
+        let actions: Vec<Action> = [Action { label: if is_skipped { "Show here" } else { "Skip here" }, message: .ShowFile { path: f.path.clone(), show: .Some(is_skipped) } }]
+        if mine { actions.push(Action { label: "As the rules say", message: .ShowFile { path: f.path.clone(), show: .None } }) }
+        skipped.push(Item { label: f.path.clone(), detail: decided_words(f), tag: "+${f.additions} −${f.deletions}", message: .Some(.Pick { path: f.path.clone() }), actions })
+    }
+    out.push(.Heading { id: "h:skipped", text: "In this change", count: count(skipped.len(), "file", "files") })
+    if skipped.is_empty() { note_line(mut out, "none", "No rule leaves anything out.", false) } else { out.push(.Places { id: "skipped", items: skipped }) }
+    out.push(.Heading { id: "h:rules", text: "The rules", count: "" })
+    if got(m, asked) is .Some(a) && a is .Rules { rules } {
+        let items: Vec<Item> = []
+        for r in rules {
+            let own = !(r.scope is .Shared)
+            items.push(Item { label: r.pattern.clone(), detail: "${if shows(r) { "show" } else { "skip" }}, ${scope_word(r.scope)}: ${r.file}, line ${r.line}", actions: if own { [Action { label: "Remove", message: .RemoveRule { rule: r.clone() } }] } else { [] } })
+        }
+        if items.is_empty() { note_line(mut out, "no-rules", "There are none yet. Lockfiles and files that say they are generated are skipped without one.", false) } else { out.push(.Places { id: "rules", items }) }
+    } else { note_line(mut out, "wait", refusal(m, asked) ?? "Reading the rules…", false) }
+    out.push(.Heading { id: "h:add", text: "Add one", count: "" })
+    out.push(.Field { id: "rule", field: "rule", label: "Files", hint: "*.gen.go, or docs/api/**", text: field(m, "rule"), submit: .AddRule })
+    out.push(.Choice { id: "rule-show", field: "rule-show", label: "Do what", options: [Option2 { value: "skip", label: "Skip them" }, Option2 { value: "show", label: "Show them" }], chosen: if field(m, "rule-show") == "show" { "show" } else { "skip" } })
+    out.push(.Choice { id: "rule-scope", field: "rule-scope", label: "Where", options: [Option2 { value: "mine", label: "In this repository, for me" }, Option2 { value: "global", label: "In every repository, for me" }], chosen: if field(m, "rule-scope") == "global" { "global" } else { "mine" } })
+    out.push(.Actions { id: "add", actions: [Action { label: "Add rule", message: .AddRule, main: true }] })
+    note_line(mut out, "where", "Neither changes a file of the repository. To share a rule with everyone, write it in .gitattributes and commit it.", false)
+}
+
+priv fn shows(r: raven.contract.Rule) -> bool { r.value == "show" || (r.attribute == "linguist-generated" && r.value != "set" && r.value != "true") }
+
+priv fn state_word(s: raven.contract.ServerState) -> str {
+    match s { .Idle => "not started", .Starting => "starting", .Loading => "reading the project", .Ready => "ready", .Missing => "not installed", .Failed => "stopped" }
+}
+
+priv fn memory_word(n: u64) -> str { if n >= 1_073_741_824 { "${n / 1_073_741_824}.${n % 1_073_741_824 * 10 / 1_073_741_824} GiB" } else { "${n / 1_048_576} MiB" } }
+
+priv fn servers_blocks(m: Model, mut out: Vec<Block>) {
+    out.push(.Title { id: "title", text: "Language servers", detail: "They say exactly what a name is. Without one, names are looked up by text." })
+    let .Some(s) = m.servers else { note_line(mut out, "wait", refusal(m, .Servers) ?? "Asking…", false); return }
+    if !s.enabled { note_line(mut out, "off", "They are turned off in the settings.", false) }
+    for i in 0..s.problems.len() { note_line(mut out, "problem:$i", s.problems[i], true) }
+    let items: Vec<Item> = []
+    let own: Vec<str> = []
+    for x in s.servers {
+        if x.own is .Some(o) && !own.contains(o) { own.push(o.clone()) }
+        let about = if x.product.is_empty() { x.command.clone() } else { x.product.clone() }
+        if !x.note.is_empty() { if !about.is_empty() { about.push(". ") }; about.push(x.note) }
+        items.push(Item { label: if x.folder.is_empty() { x.name.clone() } else { "${x.name}, in ${x.folder}" }, detail: about, tag: if x.memory > 0 { "${state_word(x.state)}, ${memory_word(x.memory)}" } else { state_word(x.state) } })
+    }
+    if items.is_empty() { note_line(mut out, "none", "No file of this change is in a language they know.", false) } else { out.push(.Places { id: "servers", items }) }
+    out.push(.Heading { id: "h:own", text: "This repository’s own tools", count: "" })
+    note_line(mut out, "own", match s.tools {
+        .NotAllowed => if own.is_empty() { "None are needed now. They would run code from this checkout, so they aren’t started unless you allow it." } else { "Its dependencies installed ${std.text.join(own, ", ")}. Running it runs code from this checkout, so it isn’t started unless you allow it. That holds for this repository and all its worktrees." },
+        .Allowed => "You allowed the tools this repository’s dependencies installed. That holds for all its worktrees.",
+        .AllowedBySettings => "Your settings trust this folder.",
+    }, false)
+    let actions: Vec<Action> = []
+    if s.tools is .NotAllowed { actions.push(Action { label: "Allow them", message: .AllowTools { allow: true }, main: !own.is_empty() }) }
+    if s.tools is .Allowed { actions.push(Action { label: "Don’t allow them any more", message: .AllowTools { allow: false } }) }
+    actions.push(Action { label: "Read the settings and try again", message: .RetryServers })
+    out.push(.Actions { id: "do", actions })
+    note_line(mut out, "settings", if s.settings_exist { "Settings: ${s.settings}" } else { "Settings would be in ${s.settings}. There are none yet." }, false)
+}
+
+priv fn bases_blocks(m: Model, mut out: Vec<Block>) {
+    out.push(.Title { id: "title", text: "Compare with", detail: "Now ${side_name(m.change.base)}${if m.change.base_why.is_empty() { "" } else { ", ${m.change.base_why}" }}. Your marks and comments stay when it changes." })
+    if m.change.base_note is .Some(n) { note_line(mut out, "note", n, true) }
+    if got(m, .Bases) is .Some(a) && a is .Bases { bases } {
+        let items: Vec<Item> = []
+        for b in bases {
+            items.push(Item {
+                label: b.rev.clone(), detail: "${b.why}${if b.on_default { "" } else { ". Its own work isn’t merged yet, and is left out" }}", tag: if b.current { "now" } else { "${count(b.files, "file", "files")}, +${b.additions} −${b.deletions}" },
+                on: b.current, message: if b.current { .None } else { .Some(.SetBase { base: .Some(b.rev.clone()) }) },
+            })
+        }
+        out.push(.Places { id: "bases", items })
+    } else { note_line(mut out, "wait", refusal(m, .Bases) ?? "Looking for others…", false) }
+    out.push(.Field { id: "base", field: "base", label: "Another", hint: "A branch, tag or commit", text: field(m, "base"), submit: .CompareWith })
+    out.push(.Actions { id: "do", actions: [Action { label: "Compare with it", message: .CompareWith, main: true }, Action { label: "Back to the usual one", message: .SetBase { base: .None } }] })
+    note_line(mut out, "how", "The comparison starts where your branch left it, so its later commits don’t show as yours undone.", false)
+}
+
+priv fn share_blocks(m: Model, mut out: Vec<Block>) {
+    let reading = m.shared is .Some(_)
+    out.push(.Title { id: "title", text: if reading { "Save a copy" } else { "Share this review" }, detail: if reading { "One file with this review and your comments in it, to send back." } else { "One file that opens in any browser, with no repository and no Raven. It has the code of this change." } })
+    if reading {
+        out.push(.Field { id: "name", field: "name", label: "Your name", hint: "To sign your comments", text: m.fields.get_cloned("name") ?? (if m.shared is .Some(s) { s.name.clone() } else { "" }), submit: .SignAs })
+        out.push(.Actions { id: "do", actions: [Action { label: "Sign with it", message: .SignAs }, Action { label: "Save the copy", message: .Share, main: true, off: !m.around.downloads }] })
+    } else {
+        let ask: raven.contract.Command = .PullRequest { number: .None }
+        if unsent(m, false) + unsent(m, true) > 0 { note_line(mut out, "unsent", "It has your comments and questions, also those not sent.", true) }
+        note_line(mut out, "what", "What is open on the canvas goes with it: close what isn’t worth their time.", false)
+        out.push(.Actions { id: "do", actions: [Action { label: "Save the file", message: .Share, main: true, off: !m.around.downloads }] })
+        if !m.around.downloads { note_line(mut out, "no", "This program’s page can’t save files. Run raven share in the repository instead.", true) }
+        out.push(.Heading { id: "h:pr", text: "Its pull request", count: "" })
+        if got(m, ask) is .Some(a) && a is .PullRequest { pull_request: x } {
+            if x is .Some(pr) {
+                out.push(.Markdown { id: "pr-link", text: Rich { plain: "", pieces: .Some([.Start { tag: .P }, .Link { url: pr.url.clone() }, .Text { text: "#${pr.number} ${pr.title}" }, .End, .Text { text: ", by ${pr.author}, ${std.text.ascii_lower_str(pr.state)}" }, .End]), diagrams: [] } })
+                if !pr.body.trim().is_empty() { out.push(.Markdown { id: "pr", text: rich(m, pr.body) }) }
+            } else { note_line(mut out, "no-pr", "This branch has none.", false) }
+        } else { out.push(.Actions { id: "ask-pr", actions: [Action { label: "Ask GitHub for it", message: .AskPullRequest }] }); if refusal(m, ask) is .Some(w) { note_line(mut out, "pr-fault", w, true) } }
+    }
+}

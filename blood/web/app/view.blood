@@ -1,17 +1,29 @@
-/// The page around the document pane: Blood lays it out, draws it and takes its clicks.
+/// The page around the canvas: Blood lays it out, draws it and takes its clicks.
 namespace raven.web
 
-/// The slot the browser puts the document pane in.
+/// The slot the browser puts the canvas in.
 pub const PANE: u32 = 1
 
-priv const ROW: f32 = 27.0
+priv const ROW: f32 = 26.0
 /// Files drawn at once. With more, those around the one on show, and the filter finds the rest.
 priv const FILES: u64 = 200
 
-priv struct Look {
+/// The page's colours, as the browser worked them out from its style (`browser/page.css`, or the look of the
+/// program around it), so that what Blood paints and what the browser lays out are the same. 0xRRGGBB.
+@derive(std.Json, Copy)
+pub struct Paint {
+    pub bg: u32 = 0x181b1a, pub raised: u32 = 0x1e2120, pub hover: u32 = 0x272a29, pub chosen: u32 = 0x2f3533, pub line: u32 = 0x303735
+    pub text: u32 = 0xfafafa, pub muted: u32 = 0xa1a5a4, pub accent: u32 = 0x20744a, pub on_accent: u32 = 0xffffff
+    pub added: u32 = 0x4ade80, pub removed: u32 = 0xf87171, pub warn: u32 = 0xe0ae57, pub note: u32 = 0xff9a4d
+    /// The size of text, as a part of its size where nobody asks for another.
+    pub scale: f32 = 1.0
+}
+
+pub struct Look {
     bg: ui.Color, raised: ui.Color, hover: ui.Color, chosen: ui.Color, line: ui.Color
     text: ui.Color, muted: ui.Color, accent: ui.Color, on_accent: ui.Color
-    added: ui.Color, removed: ui.Color, warn: ui.Color
+    added: ui.Color, removed: ui.Color, warn: ui.Color, note: ui.Color
+    k: f32
     theme: ui.tokens.Theme
     /// No room to name keys.
     narrow: bool = false
@@ -19,42 +31,44 @@ priv struct Look {
 
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
-/// The colours of `browser/page.css`, which draws the pane.
-priv fn look(dark: bool) -> Look {
-    if dark {
-        Look {
-            bg: rgb(0x181b1a), raised: rgb(0x1e2120), hover: rgb(0x272a29), chosen: rgb(0x2f3533), line: rgb(0x303735)
-            text: rgb(0xfafafa), muted: rgb(0xa1a5a4), accent: rgb(0x20744a), on_accent: rgb(0xffffff)
-            added: rgb(0x4ade80), removed: rgb(0xf87171), warn: rgb(0xe0ae57), theme: .Dark
-        }
-    } else {
-        Look {
-            bg: rgb(0xffffff), raised: rgb(0xf6f7f6), hover: rgb(0xeceeed), chosen: rgb(0xdfe5e2), line: rgb(0xd5dad8)
-            text: rgb(0x1a1e1c), muted: rgb(0x5a625f), accent: rgb(0x20744a), on_accent: rgb(0xffffff)
-            added: rgb(0x15803d), removed: rgb(0xb91c1c), warn: rgb(0x8a5a00), theme: .Light
-        }
+priv fn look(p: Paint, dark: bool, narrow: bool) -> Look {
+    Look {
+        bg: rgb(p.bg), raised: rgb(p.raised), hover: rgb(p.hover), chosen: rgb(p.chosen), line: rgb(p.line)
+        text: rgb(p.text), muted: rgb(p.muted), accent: rgb(p.accent), on_accent: rgb(p.on_accent)
+        added: rgb(p.added), removed: rgb(p.removed), warn: rgb(p.warn), note: rgb(p.note)
+        k: std.num.clamp(p.scale, 0.8, 1.6), theme: if dark { .Dark } else { .Light }, narrow
     }
 }
 
-priv fn ink(mut v: ui.View<Msg>, color: ui.Color, pt: f32, face: u8) -> ui.StyleId {
+/// A height that goes with the text in it.
+priv fn tall(l: Look, pt: f32) -> ui.Sizing { .Fixed { pt: std.f32.ceil(pt * l.k) } }
+
+pub fn ink(mut v: ui.View<Msg>, color: ui.Color, pt: f32, face: u8) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
 }
 
+priv fn say_in(mut v: ui.View<Msg>, l: Look, id: str, text: str, color: ui.Color, pt: f32, face: u8) { v.text(id, text, ink(mut v, color, pt * l.k, face)) }
+
+/// Text that takes what is left, and is cut there.
+priv fn fill_in(mut v: ui.View<Msg>, l: Look, id: str, text: str, color: ui.Color, pt: f32, face: u8) {
+    v.text_box(id, text, .Fill, .Fixed { pt: std.f32.ceil((pt + 4.5) * l.k) }, ink(mut v, color, pt * l.k, face))
+}
+
 @derive(Copy, Eq)
-priv enum Tone { Plain, Main, On }
+pub enum Tone { Plain, Main, On }
 
 /// A button with its key beside its words. Off, it can't be pressed and says so.
-priv fn press(mut v: ui.View<Msg>, l: Look, id: str, full: str, tone: Tone, off: bool, move msg: Msg) {
+pub fn press(mut v: ui.View<Msg>, l: Look, id: str, full: str, tone: Tone, off: bool, move msg: Msg) {
     let label: view str = if l.narrow { keyless(full) } else { full[..] }
     let (bg, fg, border) = match tone {
         .Main => (l.accent, l.on_accent, l.accent),
         .On => (l.chosen, l.text, l.line),
         .Plain => (l.raised, l.text, l.line),
     }
-    let font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-    let base = ui.Style { font, bg: .Some(bg), color: .Some(fg), border_w: 1.0, border: .Some(border), radius: 6.0, pad: ui.Insets.xy(10.0, 5.0) }
+    let font = ui.Font.aligned(12.5 * l.k, ui.FACE_MEDIUM, .Center)
+    let base = ui.Style { font, bg: .Some(bg), color: .Some(fg), border_w: 1.0, border: .Some(border), radius: 6.0, pad: ui.Insets.xy(9.0, 5.0) }
     if off {
-        v.row(id, ui.Box { style: v.style(ui.Style { opacity: 0.45, ..base }), w: .Hug, h: .Fixed { pt: 27.0 }, align: .Center }) { mut v =>
+        v.row(id, ui.Box { style: v.style(ui.Style { opacity: 0.45, ..base }), w: .Hug, h: tall(l, 27.0), align: .Center }) { mut v =>
             v.describe(ui.DISABLED, "")
             v.text("label", label, v.style(ui.Style { font, color: .Some(fg) }))
         }
@@ -62,7 +76,7 @@ priv fn press(mut v: ui.View<Msg>, l: Look, id: str, full: str, tone: Tone, off:
     }
     let hover = if tone is .Main { ui.Color.over_srgb(bg, l.on_accent, 0.12) } else { l.hover }
     let st = v.style(ui.Style { hover_bg: .Some(hover), pressed_bg: .Some(hover), focus_for: v.scope_id().child(id), ..base })
-    v.button_box(id, label, .Hug, .Fixed { pt: 27.0 }, st, move msg)
+    v.button_box(id, label, .Hug, tall(l, 27.0), st, move msg)
 }
 
 /// `Comment  C` without its key.
@@ -72,10 +86,12 @@ priv fn keyless(label: str) -> view str {
 }
 
 pub fn draw(m: Model, mut v: ui.View<Msg>) {
-    let l = Look { narrow: m.narrow, ..look(m.dark) }
+    let l = look(m.paint, m.dark, m.narrow)
     v.col("page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg) }) }) { mut v =>
         header(m, l, mut v)
         ui.kit.divider_h(mut v, "under-header", l.theme)
+        if m.shared is .Some(_) { shared_bar(m, l, mut v) }
+        bars(m, l, mut v)
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             if m.outline && m.opened {
                 outline(m, l, mut v)
@@ -83,14 +99,12 @@ pub fn draw(m: Model, mut v: ui.View<Msg>) {
                 ui.kit.divider_v(mut v, "beside-outline", l.theme)
             }
             v.col("main", ui.Box { h: .Fill }) { mut v =>
-                if m.opened && m.screen is .File && !m.path.is_empty() {
-                    file_bar(m, l, mut v)
-                    ui.kit.divider_h(mut v, "under-file", l.theme)
+                if m.opened && m.screen is .File && m.canvas.panels.len() > 1 {
+                    trail(m, l, mut v)
+                    ui.kit.divider_h(mut v, "under-trail", l.theme)
                 }
-                bars(m, l, mut v)
                 v.surface("pane", PANE, .Fill, .Fill)
-                if m.found is .Some(f) { places(f, l, mut v) }
-                if m.opened && m.screen is .File && !m.path.is_empty() {
+                if m.opened && m.screen is .File && !m.map && !m.canvas.panels.is_empty() {
                     ui.kit.divider_h(mut v, "over-foot", l.theme)
                     foot(m, l, mut v)
                 }
@@ -99,57 +113,118 @@ pub fn draw(m: Model, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn screen_tone(m: Model, s: Screen) -> Tone { if m.screen == s { .On } else { .Plain } }
+
+priv fn toggle(m: Model, s: Screen) -> Msg { .Show { screen: if m.screen == s { .File } else { s } } }
+
 priv fn header(m: Model, l: Look, mut v: ui.View<Msg>) {
-    v.row("header", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-        if m.opened { press(mut v, l, "outline", "Files  O", if m.outline { .On } else { .Plain }, false, .Outline) }
+    let wide = v.width() >= 1180.0 * l.k
+    v.row("header", ui.Box { h: tall(l, 46.0), align: .Center, gap: 9.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        if !m.opened { say_in(mut v, l, "name", "raven", l.text, 15.0, ui.FACE_SEMIBOLD); v.space(); press(mut v, l, "refresh", if opening(m) { "Reading…" } else { "Try again  R" }, .Plain, opening(m), .Refresh); return }
+        press(mut v, l, "outline", "Files  O", if m.outline { .On } else { .Plain }, false, .Outline)
         if !m.narrow {
-            v.text("name", "raven", ink(mut v, l.text, 15.0, ui.FACE_SEMIBOLD))
-            if m.opened { v.text("sides", "${short(m.change.base)} → ${short(m.change.head)}", ink(mut v, l.muted, 12.5, ui.FACE_REGULAR)) }
+            say_in(mut v, l, "name", if m.change.branch is .Some(b) { short_of(b, 40) } else { "raven" }, l.text, 14.0, ui.FACE_SEMIBOLD)
+            let sides = "${short(m.change.head)} against ${short(m.change.base)}"
+            if m.shared is .None { press(mut v, l, "sides", sides, screen_tone(m, .Bases), false, toggle(m, .Bases)) } else { say_in(mut v, l, "sides", sides, l.muted, 12.5, ui.FACE_REGULAR) }
         }
         v.space()
-        if m.opened {
-            let total = m.change.totals.units
-            let seen = seen_units(m)
-            if !m.narrow { ui.kit.meter(mut v, "progress", if total == 0 { 1.0 } else { seen.to_f32() / total.to_f32() }, 2.0, 3.0, 110.0, l.theme) }
-            v.text("count", if m.narrow { "$seen / $total" } else { "$seen of $total viewed" }, ink(mut v, l.muted, 12.5, ui.FACE_REGULAR))
-            let waiting = unsent(m, false) + unsent(m, true)
-            press(mut v, l, "review", if waiting == 0 { "Review  S" } else { "Review ($waiting)  S" }, if m.screen is .Review | .Prepared { .On } else if waiting > 0 { .Main } else { .Plain }, false,
-                .Show { screen: if m.screen is .Review | .Prepared { .File } else { .Review } })
+        let p = progress(m)
+        if !m.narrow { ui.kit.meter(mut v, "progress", if p.total == 0 { 1.0 } else { p.seen.to_f32() / p.total.to_f32() }, 2.0, 3.0, 90.0, l.theme) }
+        say_in(mut v, l, "count", if m.narrow { "${p.seen} / ${p.total}" } else if p.folded > 0 && wide { "${p.seen} of ${p.total} viewed, ${count(p.folded, "line", "lines")} folded away" } else { "${p.seen} of ${p.total} viewed" }, l.muted, 12.5, ui.FACE_REGULAR)
+        let waiting = unsent(m, false) + unsent(m, true)
+        press(mut v, l, "review", if m.shared is .Some(_) { "Comments  S" } else if waiting == 0 { "Review  S" } else { "Review ($waiting)  S" }, if m.screen is .Review | .Prepared { .On } else if waiting > 0 && m.shared is .None { .Main } else { .Plain }, false,
+            .Show { screen: if m.screen is .Review | .Prepared { .File } else { .Review } })
+        if wide && m.shared is .None {
+            press(mut v, l, "servers", servers_word(m), screen_tone(m, .Servers), false, toggle(m, .Servers))
+            press(mut v, l, "rules", "Rules", screen_tone(m, .Rules), false, toggle(m, .Rules))
+            press(mut v, l, "share", "Share", screen_tone(m, .Share), false, toggle(m, .Share))
         }
-        press(mut v, l, "refresh", if opening(m) { "Reading…" } else { "Refresh  R" }, .Plain, opening(m), .Refresh)
-        if !m.narrow { press(mut v, l, "help", "?", if m.screen is .Help { .On } else { .Plain }, false, .Show { screen: if m.screen is .Help { .File } else { .Help } }) }
+        if m.shared is .None && !m.narrow { press(mut v, l, "refresh", if opening(m) { "Reading…" } else { "Refresh  R" }, .Plain, opening(m), .Refresh) }
+        if wide || m.shared is .Some(_) { press(mut v, l, "help", "?", screen_tone(m, .Help), false, toggle(m, .Help)) } else { press(mut v, l, "more", "More", screen_tone(m, .More), false, toggle(m, .More)) }
     }
+}
+
+/// How names are looked up now, in a word or two.
+priv fn servers_word(m: Model) -> str {
+    let .Some(s) = m.servers else { return "Lookups" }
+    let ready = false
+    let moving = false
+    let bad = false
+    for x in s.servers { match x.state { .Ready | .Idle => { ready = true }, .Starting | .Loading => { moving = true }, .Missing | .Failed => { bad = true } } }
+    if moving { "Lookups: loading" } else if ready && !bad { "Lookups: exact" } else if ready { "Lookups: partly exact" } else { "Lookups: by name" }
 }
 
 /// A side as it was asked for, and its commit when that says more.
 priv fn short(side: raven.contract.Side) -> str {
-    if side.rev == "worktree" { return "working files" }
-    if side.commit is .Some(c) && c != side.rev && c.len() >= 8 { return "${side.rev} (${c[0..8]})" }
-    if side.rev.len() == 40 { return side.rev[0..8] }
-    side.rev.clone()
+    match side.rev { "worktree" => return "working files", "staged" => return "staged", _ => () }
+    if side.rev.len() == 40 { return side.rev[0..8].clone() }
+    short_of(side.rev, 36)
 }
 
 priv fn outline(m: Model, l: Look, mut v: ui.View<Msg>) {
     v.col("outline", ui.Box { w: if m.narrow { .Fill } else { .Fixed { pt: 300.0 } }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.raised) }) }) { mut v =>
-        v.row("filter-row", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
-            let st = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 6.0, color: .Some(l.text), font: ui.Font.sized(12.5, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 4.0) })
-            v.field("filter", "Filter files", m.filter, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }) { move text => Msg.Filter { text } }
+        v.row("filter-row", ui.Box { pad: ui.Insets.all(8.0), gap: 6.0, align: .Center }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(l.bg), border_w: 1.0, border: .Some(l.line), radius: 6.0, color: .Some(l.text), font: ui.Font.sized(12.5 * l.k, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 4.0) })
+            v.field("filter", "Filter files", m.filter, ui.FieldSpec { h: tall(l, 28.0), style: st }) { move text => Msg.Filter { text } }
+            press(mut v, l, "order", if m.by_folder { "A–Z" } else { "Largest" }, .Plain, false, .ByFolder)
+            v.describe_label(if m.by_folder { "By folder. Press for the largest changes first" } else { "Largest changes first. Press for by folder" })
         }
-        let shown: Vec<u64> = []
-        let here: u64 = 0
-        for i in 0..m.change.files.len() {
-            if !matches_filter(m, m.change.files[i].path) { continue }
-            if m.change.files[i].path == m.path { here = shown.len() }
-            shown.push(i)
-        }
-        let first = if shown.len() <= FILES || here < FILES / 2 { 0 } else if here + FILES / 2 > shown.len() { shown.len() - FILES } else { here - FILES / 2 }
-        let end = if first + FILES < shown.len() { first + FILES } else { shown.len() }
         v.scroll("files", ui.Box { h: .Fill, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 10.0 }, gap: 1.0 }) { mut v =>
-            let dim = ink(mut v, l.muted, 12.0, ui.FACE_REGULAR)
-            if shown.is_empty() { v.text("none", if m.change.files.is_empty() { "  Nothing changed" } else { "  No file has that in its path" }, dim) }
-            if first > 0 { v.text("before", "  ${count(first, "file", "files")} before these", dim) }
-            for n in first..end { file_row(m, l, m.change.files[shown[n]], mut v) }
-            if end < shown.len() { v.text("after", "  ${count(shown.len() - end, "file", "files")} after these", dim) }
+            if !m.review.inquiries.is_empty() && m.filter.is_empty() { inquiries(m, l, mut v) }
+            let all = groups(m)
+            let here = marked(m)
+            let n: u64 = 0
+            let at: u64 = 0
+            for g in all { for i in g.files { if m.change.files[i].path == here { at = n }; n += 1 } }
+            let first = if n <= FILES || at < FILES / 2 { 0 } else if at + FILES / 2 > n { n - FILES } else { at - FILES / 2 }
+            let end = std.num.min(n, first + FILES)
+            if n == 0 { say_in(mut v, l, "none", if m.change.files.is_empty() { "  Nothing changed" } else if m.filter.is_empty() { "  Every file is skipped" } else { "  No file has that in its path" }, l.muted, 12.0, ui.FACE_REGULAR) }
+            if first > 0 { say_in(mut v, l, "before", "  ${count(first, "file", "files")} before these", l.muted, 12.0, ui.FACE_REGULAR) }
+            let row: u64 = 0
+            for g in all {
+                let headed = false
+                for i in g.files {
+                    if row >= first && row < end {
+                        if !headed && !g.dir.is_empty() { heading(mut v, l, "dir:${g.dir}", g.dir, ""); headed = true }
+                        file_row(m, l, m.change.files[i], here, mut v)
+                    }
+                    row += 1
+                }
+            }
+            if end < n { say_in(mut v, l, "after", "  ${count(n - end, "file", "files")} after these", l.muted, 12.0, ui.FACE_REGULAR) }
+            let skipped = skipped_files(m)
+            if !skipped.is_empty() {
+                heading(mut v, l, "skipped", "Skipped by rules", "${skipped.len()}")
+                for s in 0..std.num.min(skipped.len(), 50) { file_row(m, l, m.change.files[skipped[s]], here, mut v) }
+                if skipped.len() > 50 { say_in(mut v, l, "more-skipped", "  ${skipped.len() - 50} more, in Rules", l.muted, 12.0, ui.FACE_REGULAR) }
+            }
+        }
+    }
+}
+
+priv fn heading(mut v: ui.View<Msg>, l: Look, id: str, text: str, tally: str) {
+    v.row(id, ui.Box { h: tall(l, 24.0), align: .End, gap: 6.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 3.0 } }) { mut v =>
+        fill_in(mut v, l, "text", text, l.muted, 11.0, ui.FACE_REGULAR)
+        if !tally.is_empty() { say_in(mut v, l, "tally", tally, l.muted, 11.0, ui.FACE_REGULAR) }
+    }
+}
+
+priv fn row_style(mut v: ui.View<Msg>, l: Look, on: bool, id: ui.Id) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(if on { l.chosen } else { l.raised }), hover_bg: .Some(l.hover), pressed_bg: .Some(l.hover), radius: 5.0, clip_children: true, focus_for: id })
+}
+
+priv fn inquiries(m: Model, l: Look, mut v: ui.View<Msg>) {
+    heading(mut v, l, "inquiries", "Lines of inquiry", "")
+    let place = m.canvas.place()
+    for q in m.review.inquiries {
+        let on = m.canvas.at(place) is .Some(i) && m.canvas.panels[i].target is .Inquiry { id, .. } && id == q.id
+        let key = "inquiry:${q.id}"
+        let st = row_style(mut v, l, on, v.scope_id().child(key))
+        v.row(key, ui.Box { h: tall(l, ROW), align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+            v.on_click(.Walk { inquiry: q.id.clone(), stop: .None })
+            v.describe_label("Walk ${q.title}, ${count(q.stops.len(), "stop", "stops")}")
+            fill_in(mut v, l, "title", q.title, l.note, 12.5, ui.FACE_MEDIUM)
+            say_in(mut v, l, "stops", "${q.stops.len()}", l.muted, 11.0, ui.FACE_REGULAR)
         }
     }
 }
@@ -158,43 +233,38 @@ priv fn mark_of(status: raven.contract.Status) -> str {
     match status { .Added => "A", .Modified => "M", .Deleted => "D", .Renamed => "R", .TypeChanged => "T" }
 }
 
-priv fn file_row(m: Model, l: Look, f: raven.contract.File, mut v: ui.View<Msg>) {
-    let here = f.path == m.path
+priv fn file_row(m: Model, l: Look, f: raven.contract.File, marked_path: str, mut v: ui.View<Msg>) {
+    let here = f.path == marked_path
     let seen = file_seen(m, f)
-    let cut = name_at(f.path)
-    let name: view str = f.path[cut..]
-    let folder: view str = f.path[..cut]
+    let name: view str = f.path[name_at(f.path)..]
     v.col(f.path, ui.Box { gap: 1.0 }) { mut v =>
-        let id = v.scope_id().child("row")
-        let st = v.style(ui.Style { bg: .Some(if here { l.chosen } else { l.raised }), hover_bg: .Some(l.hover), pressed_bg: .Some(l.hover), radius: 5.0, clip_children: true, focus_for: id })
-        v.row("row", ui.Box { h: .Fixed { pt: ROW }, align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+        let st = row_style(mut v, l, here, v.scope_id().child("row"))
+        v.row("row", ui.Box { h: tall(l, ROW), align: .Center, gap: 7.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
             v.on_click(.Pick { path: f.path.clone() })
-            v.describe_label("${f.path}, ${mark_word(f.status)}${seen_word(seen)}")
+            v.describe_label("${f.path}, ${mark_word(f.status)}${if is_skipped(f) { ", skipped" } else { "" }}${seen_word(seen)}")
             if here { v.describe(ui.SELECTED | ui.SELECTABLE, "") }
             let color = match f.status { .Added => l.added, .Deleted => l.removed, _ => l.muted }
-            v.text_box("mark", mark_of(f.status), .Fixed { pt: 12.0 }, .Hug, ink(mut v, color, 11.5, ui.FACE_MONO))
-            v.text("name", name, ink(mut v, if seen is .Yes { l.muted } else { l.text }, 12.5, if seen is .Yes { ui.FACE_REGULAR } else { ui.FACE_MEDIUM }))
-            v.text_box("folder", folder, .Fill, .Fixed { pt: 16.0 }, ink(mut v, l.muted, 11.5, ui.FACE_REGULAR))
+            v.text_box("mark", mark_of(f.status), .Fixed { pt: 12.0 * l.k }, .Hug, ink(mut v, color, 11.5 * l.k, ui.FACE_MONO))
+            fill_in(mut v, l, "name", name, if seen is .Yes || is_skipped(f) { l.muted } else { l.text }, 12.5, if seen is .Yes { ui.FACE_REGULAR } else { ui.FACE_MEDIUM })
             let talk = said_in(m, f.path)
-            if talk > 0 { v.text("talk", "“$talk", ink(mut v, l.warn, 12.0, ui.FACE_SEMIBOLD)) }
+            if talk > 0 { say_in(mut v, l, "talk", "“$talk", l.warn, 12.0, ui.FACE_SEMIBOLD) }
             match seen {
-                .Yes => v.text("seen", "viewed", ink(mut v, l.added, 11.0, ui.FACE_MEDIUM)),
-                .Changed => v.text("seen", "changed", ink(mut v, l.warn, 11.0, ui.FACE_MEDIUM)),
-                .No => (),
+                .Yes => say_in(mut v, l, "seen", "viewed", l.added, 11.0, ui.FACE_MEDIUM),
+                .Changed => say_in(mut v, l, "seen", "changed", l.warn, 11.0, ui.FACE_MEDIUM),
+                .No => say_in(mut v, l, "size", "${f.additions + f.deletions}", l.muted, 11.0, ui.FACE_REGULAR),
             }
         }
         if here && split(f) {
             for unit in f.units {
-                let part = v.scope_id().child(unit.key)
-                let ust = v.style(ui.Style { bg: .Some(l.raised), hover_bg: .Some(l.hover), pressed_bg: .Some(l.hover), radius: 5.0, clip_children: true, focus_for: part })
-                v.row(unit.key, ui.Box { h: .Fixed { pt: 23.0 }, align: .Center, gap: 7.0, pad: ui.Insets { left: 28.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: ust }) { mut v =>
+                let ust = row_style(mut v, l, false, v.scope_id().child(unit.key))
+                v.row(unit.key, ui.Box { h: tall(l, 23.0), align: .Center, gap: 7.0, pad: ui.Insets { left: 28.0, top: 0.0, right: 8.0, bottom: 0.0 }, style: ust }) { mut v =>
                     v.on_click(.Unit { key: unit.key.clone() })
                     let useen = unit_seen(m, unit.key)
                     v.describe_label("${unit_name(unit)}${seen_word(useen)}")
-                    v.text_box("name", unit_name(unit), .Fill, .Fixed { pt: 16.0 }, ink(mut v, if useen is .Yes { l.muted } else { l.text }, 11.5, if unit.kind is .Rest { ui.FACE_REGULAR } else { ui.FACE_MONO }))
+                    fill_in(mut v, l, "name", unit_name(unit), if useen is .Yes { l.muted } else { l.text }, 11.5, if unit.kind is .Rest { ui.FACE_REGULAR } else { ui.FACE_MONO })
                     match useen {
-                        .Yes => v.text("seen", "viewed", ink(mut v, l.added, 11.0, ui.FACE_MEDIUM)),
-                        .Changed => v.text("seen", "changed", ink(mut v, l.warn, 11.0, ui.FACE_MEDIUM)),
+                        .Yes => say_in(mut v, l, "seen", "viewed", l.added, 11.0, ui.FACE_MEDIUM),
+                        .Changed => say_in(mut v, l, "seen", "changed", l.warn, 11.0, ui.FACE_MEDIUM),
                         .No => (),
                     }
                 }
@@ -209,93 +279,75 @@ priv fn mark_word(status: raven.contract.Status) -> str {
 
 priv fn seen_word(seen: Seen) -> str { match seen { .Yes => ", viewed", .Changed => ", changed since you viewed it", .No => "" } }
 
-/// Where the file's own name starts in its path.
-pub fn name_at(path: str) -> u64 {
-    let at: u64 = 0
-    for i in 0..path.len() { if path.byte(i) == '/' { at = i + 1 } }
-    at
-}
-
 priv fn said_in(m: Model, path: str) -> u64 {
     let n: u64 = 0
     for c in m.review.comments { if c.anchor.path == path && !c.sent { n += 1 } }
-    for q in m.review.questions { if q.anchor.path == path && !(q.sent && q.replies.is_empty()) { n += 1 } }
-    for d in m.drafts { if d.anchor.path == path && d.id is .None { n += 1 } }
+    for q in m.review.questions { if q.about is .Code { anchor: a } && a.path == path && !(q.sent && q.reply is .None) { n += 1 } }
+    for d in m.drafts { if d.on is .None && d.anchor.path == path && d.id is .None { n += 1 } }
     n
-}
-
-priv fn file_bar(m: Model, l: Look, mut v: ui.View<Msg>) {
-    let .Some(i) = file_index(m, m.path) else { return }
-    let f: view raven.contract.File = m.change.files[i]
-    let seen = file_seen(m, f)
-    v.row("file-bar", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-        let path: view str = if m.narrow { f.path[name_at(f.path)..] } else { f.path[..] }
-        v.text_box("path", path, .Fill, .Fixed { pt: 18.0 }, ink(mut v, l.text, 13.0, ui.FACE_MONO))
-        if f.skipped is .None {
-            v.text("added", "+${f.additions}", ink(mut v, l.added, 12.5, ui.FACE_MONO))
-            v.text("removed", "−${f.deletions}", ink(mut v, l.removed, 12.5, ui.FACE_MONO))
-            press(mut v, l, "whole", if m.whole { "Diff only  F" } else { "Whole file  F" }, .Plain, false, .Whole)
-        }
-        press(mut v, l, "viewed", match seen { .Yes => "Viewed  V", .Changed => "Viewed again  V", .No => "Mark viewed  V" }, if seen is .Yes { .On } else { .Main }, false, .Viewed)
-    }
 }
 
 /// What the reviewer has to know now, each with its way out.
 priv fn bars(m: Model, l: Look, mut v: ui.View<Msg>) {
     if m.stale { bar(mut v, l, "stale", "The files changed since this was read.", l.warn, .Some(("Read again  R", .Refresh)), false) }
     if m.pointed is .Some(p) { bar(mut v, l, "pointed", "The agent points to ${p.path}, line ${p.line}.", l.text, .Some(("Go there", .Go { place: p.clone() })), true) }
+    if m.waits && m.review.outgoing.is_empty() && m.screen is .File {
+        let n = unsent(m, false) + unsent(m, true)
+        bar(mut v, l, "waits", if n > 0 { "An agent is waiting for your answer. You have $n to send." } else { "An agent is waiting for your answer: comments, or approval with none." }, l.text, .Some(("Review  S", .Show { screen: .Review })), false)
+    }
     if m.notice is .Some(n) { bar(mut v, l, "notice", n.text, if n.bad { l.removed } else { l.text }, .None, true) }
 }
 
 priv fn bar(mut v: ui.View<Msg>, l: Look, id: str, text: str, color: ui.Color, offer: Option<(str, Msg)>, closes: bool) {
-    v.row(id, ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.hover) }) }) { mut v =>
-        v.text_box("text", text, .Fill, .Fixed { pt: 17.0 }, ink(mut v, color, 12.5, ui.FACE_MEDIUM))
+    v.row(id, ui.Box { h: tall(l, 38.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.hover) }) }) { mut v =>
+        fill_in(mut v, l, "text", text, color, 12.5, ui.FACE_MEDIUM)
         v.describe_live_polite()
         if offer is .Some((label, msg)) { press(mut v, l, "offer", label, .Main, false, msg.clone()) }
         if closes { press(mut v, l, "close", "Dismiss", .Plain, false, .Dismiss) }
     }
 }
 
-/// What can be done with the chosen lines.
-priv fn foot(m: Model, l: Look, mut v: ui.View<Msg>) {
-    v.row("foot", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-        let (lo, hi) = selection(m)
-        let anchor = anchor_of(m, lo, hi)
-        let place = if anchor is .Some(a) { lines_label(a) } else { "" }
-        v.text_box("place", place, .Fill, .Fixed { pt: 17.0 }, ink(mut v, l.muted, 12.5, ui.FACE_REGULAR))
-        if !m.word.is_empty() {
-            let word = if m.word.len() <= 28 { m.word.clone() } else { "this name" }
-            press(mut v, l, "look-up", "Look up $word  U", .Plain, false, .LookUp)
+/// The lane in view as a row of names, each a way back to its panel.
+priv fn trail(m: Model, l: Look, mut v: ui.View<Msg>) {
+    v.row("trail", ui.Box { h: tall(l, 36.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let trees = m.canvas.trees().len()
+        let lines = lines_open(m.canvas)
+        press(mut v, l, "map", "Map  M", if m.map { .On } else { .Plain }, false, .Map)
+        if !m.narrow { say_in(mut v, l, "tally", "${count(lines, "lane", "lanes")}${if trees > 1 { " in $trees trees" } else { "" }}", l.muted, 12.0, ui.FACE_REGULAR) }
+        if m.map { return }
+        let p = plan(m.canvas, m.room, false)
+        let line = line_in_view(p, lane_of(p, m.room))
+        for n in 0..line.len() {
+            let .Some(i) = m.canvas.at(line[n]) else { continue }
+            let on = line[n] == m.canvas.focus
+            let id = "chip:${line[n]}"
+            if n > 0 { say_in(mut v, l, "sep:$n", "›", l.muted, 12.0, ui.FACE_REGULAR) }
+            let st = v.style(ui.Style { bg: .Some(if on { l.chosen } else { l.bg }), hover_bg: .Some(l.hover), pressed_bg: .Some(l.hover), color: .Some(if on { l.text } else { l.muted }), radius: 10.0, pad: ui.Insets.xy(8.0, 3.0), font: ui.Font.sized(11.5 * l.k, ui.FACE_MONO), focus_for: v.scope_id().child(id) })
+            v.button_box(id, short_of(title(m.canvas.panels[i].target), 28), .Hug, tall(l, 22.0), st, .Reveal { panel: line[n] })
         }
-        press(mut v, l, "comment", "Comment  C", .Plain, anchor is .None, .Write { question: false })
-        press(mut v, l, "ask", "Ask  A", .Plain, anchor is .None, .Write { question: true })
+        v.space()
+        if !m.narrow && m.canvas.opened_from(m.canvas.place()).len() > 0 { press(mut v, l, "close-trips", "Close side trips", .Plain, false, .CloseTrips) }
     }
 }
 
-priv fn places(f: Found, l: Look, mut v: ui.View<Msg>) {
-    v.col("places", ui.Box { h: .Fixed { pt: 210.0 }, style: v.style(ui.Style { bg: .Some(l.raised) }) }) { mut v =>
-        ui.kit.divider_h(mut v, "over-places", l.theme)
-        v.row("title", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            v.text("name", f.name, ink(mut v, l.text, 12.5, ui.FACE_MONO))
-            let how = if f.precise { "" } else { ", by name only: some may be other things" }
-            v.text_box("how", "${count(f.places.len(), "place", "places")}$how", .Fill, .Fixed { pt: 17.0 }, ink(mut v, l.muted, 12.0, ui.FACE_REGULAR))
-            press(mut v, l, "close", "Close  Esc", .Plain, false, .ClosePlaces)
+/// What can be done with the chosen lines of the panel in focus.
+priv fn foot(m: Model, l: Look, mut v: ui.View<Msg>) {
+    v.row("foot", ui.Box { h: tall(l, 42.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        let .Some((p, s)) = here(m) else { return }
+        let path = path_of(m.canvas.panels[p].target)
+        if path.is_empty() { fill_in(mut v, l, "place", title(m.canvas.panels[p].target), l.muted, 12.5, ui.FACE_REGULAR); return }
+        let code: view Code = m.shown[s].code
+        let (lo, hi) = selection(code)
+        let anchor = anchor_in(m, path, code.rows, lo, hi)
+        let place = if anchor is .Some(a) { lines_label(a) } else if lines_in(code.rows, lo, hi) is .Some((_, at)) { span(at) } else { "" }
+        fill_in(mut v, l, "place", if m.narrow { place } else { "${path[name_at(path)..]}, $place" }, l.muted, 12.5, ui.FACE_REGULAR)
+        if !code.word.is_empty() { press(mut v, l, "look-up", "Look up ${if code.word.len() <= 28 { code.word.clone() } else { "this name" }}  U", .Plain, false, .LookUp) }
+        if !m.narrow && m.shared is .None {
+            if anchor is .Some(_) { press(mut v, l, "history", "History  I", .Plain, false, .Key { key: "history" }) }
+            press(mut v, l, "note", "Note  E", .Plain, false, .Write { kind: .Note })
         }
-        v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 8.0 } }) { mut v =>
-            for i in 0..f.places.len() {
-                if i == FILES { v.text("more", "  ${f.places.len() - i} more", ink(mut v, l.muted, 12.0, ui.FACE_REGULAR)); break }
-                let at: view raven.contract.FoundPlace = f.places[i]
-                let st = v.style(ui.Style { bg: .Some(l.raised), hover_bg: .Some(l.hover), pressed_bg: .Some(l.hover), radius: 5.0, clip_children: true, focus_for: v.scope_id().index(i) })
-                v.row_ix(i, ui.Box { h: .Fixed { pt: 25.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
-                    v.on_click(.Go { place: at.place.clone() })
-                    let where_at = "${at.place.path[name_at(at.place.path)..]}:${at.place.line}"
-                    v.describe_label("${at.place.path}, line ${at.place.line}: ${at.text.trim()}")
-                    v.text("where", where_at, ink(mut v, l.muted, 12.0, ui.FACE_MONO))
-                    if at.definition { v.text("def", "defined", ink(mut v, l.added, 11.5, ui.FACE_MEDIUM)) }
-                    v.text_box("text", at.text.trim(), .Fill, .Fixed { pt: 16.0 }, ink(mut v, l.text, 12.0, ui.FACE_MONO))
-                }
-            }
-        }
+        if m.shared is .None { press(mut v, l, "ask", "Ask  A", .Plain, anchor is .None, .Write { kind: .Question }) }
+        press(mut v, l, "comment", "Comment  C", .Plain, anchor is .None, .Write { kind: .Comment })
     }
 }
 

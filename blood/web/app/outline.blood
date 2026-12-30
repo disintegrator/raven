@@ -1,0 +1,71 @@
+/// The files as they are listed: in what order, under which headings, and how far the review has come.
+namespace raven.web
+
+pub struct Group { pub dir: str, pub lines: u64, pub files: Vec<u64> }
+
+pub fn name_at(path: str) -> u64 {
+    let at: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { at = i + 1 } }
+    at
+}
+
+/// Left out by a rule, and not only without text: it isn't there to be reviewed.
+pub fn is_skipped(f: raven.contract.File) -> bool { if f.skipped is .Some(s) { s is .Rule } else { false } }
+
+/// Code first, then what is neither code nor test, then tests: a test is read after what it tests.
+priv fn rank(f: raven.contract.File) -> u64 { match f.class { .Source | .Sql => 0, .Test | .Snapshot => 2, _ => 1 } }
+
+/// Folders by name with their files by name, or both with the largest change first.
+pub fn groups(m: Model) -> Vec<Group> {
+    let out: Vec<Group> = []
+    let at: Map<str, u64> = Map.new()
+    for i in 0..m.change.files.len() {
+        let f: view raven.contract.File = m.change.files[i]
+        if is_skipped(f) || !matches_filter(m, f.path) { continue }
+        let dir = f.path[..name_at(f.path)].clone()
+        let g = at.lookup(dir) ?? out.len()
+        if g == out.len() {
+            at.insert(dir.clone(), g)
+            out.push(Group { dir, lines: 0, files: [] })
+        }
+        out[g].lines += f.additions + f.deletions
+        out[g].files.push(i)
+    }
+    if m.by_folder {
+        for g in mut out { g.files.sort_by { (a: u64, b: u64) -> Ordering => m.change.files[a].path.cmp(m.change.files[b].path) } }
+        out.sort_by { (a: Group, b: Group) -> Ordering => a.dir.cmp(b.dir) }
+        return out
+    }
+    for g in mut out {
+        g.files.sort_by { (a: u64, b: u64) -> Ordering =>
+            let x: view raven.contract.File = m.change.files[a]
+            let y: view raven.contract.File = m.change.files[b]
+            if rank(x) != rank(y) { rank(x).cmp(rank(y)) } else { (y.additions + y.deletions).cmp(x.additions + x.deletions) }
+        }
+    }
+    out.sort_by { (a: Group, b: Group) -> Ordering => b.lines.cmp(a.lines) }
+    out
+}
+
+pub fn skipped_files(m: Model) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..m.change.files.len() { if is_skipped(m.change.files[i]) && matches_filter(m, m.change.files[i].path) { out.push(i) } }
+    out
+}
+
+/// Units to view and those viewed, and changed lines an agent folded away: those are never counted as read.
+@derive(Copy)
+pub struct Progress { pub seen: u64, pub total: u64, pub folded: u64 }
+
+pub fn progress(m: Model) -> Progress {
+    let p = Progress { seen: 0, total: 0, folded: 0 }
+    for f in m.change.files {
+        if is_skipped(f) { continue }
+        for unit in f.units {
+            p.total += 1
+            if unit_seen(m, unit.key) is .Yes { p.seen += 1 }
+        }
+    }
+    for f in m.review.focus.folds { p.folded += f.lines.end + 1 - f.lines.start }
+    p
+}

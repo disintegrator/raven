@@ -3,12 +3,14 @@
 // The page's packages are staged in dist/stage with copies of the contract and of Blood's UI, so neither
 // this checkout's workspace nor Blood's changes. --check also runs the types, the tests and the linter.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 const VERSION = '0.0.28';
 const here = import.meta.dir;
-const dist = join(here, 'dist');
+/** Elsewhere, for somebody who builds it beside others. */
+const dist = resolve(process.env.RAVEN_WEB_DIST ?? join(here, 'dist'));
 const stage = join(dist, 'stage');
 const src = process.env.BLOOD_SRC ?? '';
 const blood = process.env.BLOOD ?? 'blood';
@@ -18,7 +20,7 @@ function stop(why: string): never {
   process.exit(1);
 }
 if (!existsSync(join(src, 'pkg/ui/web/js/host.js'))) stop(`set BLOOD_SRC to a checkout of github.com/anomalyco/blood at v${VERSION}`);
-if (!execFileSync(blood, ['--version']).toString().includes(VERSION)) stop(`needs Blood ${VERSION}`);
+if (!execFileSync(blood, ['--version']).toString().trim().split(/\s+/).includes(VERSION)) stop(`needs Blood ${VERSION}`);
 
 const kept = new Set<string>();
 /** Writes only what changed, so that Blood checks and builds only that again. */
@@ -76,6 +78,9 @@ const js = join(dist, 'js');
 cpSync(join(src, 'pkg/ui/web/js'), js, { recursive: true, filter: (f) => statSync(f).isDirectory() || /\/(abi|editor|host|render|trap|window)\.js$/.test(f) });
 put(join(js, 'render.js'), adapt(upstream('pkg/ui/web/js/render.js'), 'render.js', [
   [`await (await load(new URL('ui.wgsl', import.meta.url))).text()`, JSON.stringify(upstream('pkg/ui/linux/shaders.wgsl.inc'))],
+  // The fonts are the page's, and may be those of the program around it.
+  ['const FACES = {', 'export const FONTS = { ui: \'system-ui,sans-serif\', mono: \'ui-monospace,SFMono-Regular,Menlo,monospace\' }\nconst FACES = {'],
+  [`.replace('{s}', String(size))`, `.replace('{s}', String(size)).replace('ui-monospace,SFMono-Regular,Menlo,monospace', () => FONTS.mono).replace('system-ui,sans-serif', () => FONTS.ui)`],
 ]));
 put(join(js, 'window.js'), adapt(upstream('pkg/ui/web/js/window.js'), 'window.js', [
   ['    get dead() { return dead },\n', `    get dead() { return dead },
@@ -106,15 +111,22 @@ put(join(js, 'host.js'), adapt(upstream('pkg/ui/web/js/host.js'), 'host.js', [
   // The page starts it, once it has somebody to talk to.
   [`if (typeof document !== 'undefined' && document.getElementById('surface')) {\n  start().catch(fail)\n}`, ''],
 ]));
-const built = await Bun.build({ entrypoints: [join(here, 'browser/page.js')], target: 'browser', format: 'iife', minify: true });
+const built = await Bun.build({ entrypoints: [join(here, 'browser/page.js')], target: 'browser', format: 'iife', minify: true, plugins: [{ name: 'built', setup(b) { b.onResolve({ filter: /^built:/ }, (a) => ({ path: join(dist, a.path.slice(6)) })); } }] });
 if (!built.success) stop(built.logs.join('\n'));
-const script = (await built.outputs[0]!.text()).replace(/<\/script/gi, '<\\/script');
+const script = (await built.outputs[0]!.text()).replace(/<\/script/gi, '<\\/script').replace(/<!--/g, '\\x3C!--');
 const wasm = readFileSync(join(stage, 'page.wasm'));
-const notices = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt'].map((file) => upstream(file).trim()).join('\n\n');
-if (!notices.startsWith('MIT License') || !notices.includes('Copyright') || /--!?>|<!--/.test(notices)) stop('Unexpected licence notices in BLOOD_SRC');
+// The file has no server to say this when somebody opens it from a disk: it may run its own script and
+// nothing else, and reach nothing. A program that frames it says as much again, and may say more.
+const policy = `default-src 'none'; script-src 'sha256-${createHash('sha256').update(script).digest('base64')}' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'`;
+// The page carries Blood's code, compiled and as it is, and what that was made from: their licences go along,
+// in every copy somebody saves of it. They stand past the first kilobyte, where a browser looks for the charset.
+const notices = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt'].map((file) => upstream(file).trim());
+if (!notices[0]!.startsWith('MIT License') || !notices[0]!.includes('Copyright') || !notices[1]!.includes('Third-Party') || !/UNICODE LICENSE V3/i.test(notices[2]!)) stop('the licences in BLOOD_SRC are not the ones expected');
+const licence = notices.join('\n\n----\n\n');
+if (/<!--|--!?>/.test(licence)) stop('a licence in BLOOD_SRC would end the comment it stands in');
 const html = readFileSync(join(here, 'browser/page.html'), 'utf8')
-  // Keep Blood's notices with the page, including those for code compiled into the Wasm.
-  .replace('<head>', () => `<head>\n<!--\nParts of this page are Blood (github.com/anomalyco/blood, v${VERSION}):\n\n${notices}\n-->`)
+  .replace('/*licence*/', () => `Parts of this page are Blood (github.com/anomalyco/blood, v${VERSION}):\n\n${licence}`)
+  .replace('/*policy*/', () => policy)
   .replace('/*css*/', () => readFileSync(join(here, 'browser/page.css'), 'utf8'))
   .replace('/*wasm*/', () => wasm.toString('base64'))
   .replace('/*js*/', () => script);

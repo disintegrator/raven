@@ -1,0 +1,101 @@
+namespace raven.web
+
+priv fn file_at(path: str) -> Target { .File { path: path.clone() } }
+
+priv fn name(n: str) -> Target { .Name { name: n.clone(), from: raven.contract.Place { path: "a/b.go", side: .Head, line: 1 } } }
+
+priv const WIDE: Room = Room { w: 1200.0, h: 700.0 }
+
+priv fn lane(p: Plan, id: u64) -> u64 { if p.spot(id) is .Some(s) { s.lane } else { 99 } }
+
+test "the first panel goes on along the lane, later ones start lanes below what grew from the ones before" {
+    let c = Canvas {}
+    let a = c.start(file_at("a.go"))
+    let one = c.open(name("one"), a)
+    let deep = c.open(name("deep"), one)
+    let fork = c.open(name("fork"), one)
+    let two = c.open(name("two"), a)
+    let p = plan(c, WIDE, false)
+    assert lane(p, a) == 0 && lane(p, one) == 0 && lane(p, deep) == 0 && lane(p, fork) == 1 && lane(p, two) == 2
+    assert p.spot(a) is .Some(s) && s.lanes == 3
+    assert p.lanes == 3 && p.links.len() == 4
+    // Both start at one place, one below the other.
+    assert p.spot(one) is .Some(x) && p.spot(two) is .Some(y) && x.x == y.x
+    assert line_in_view(p, 1) == [a, one, fork]
+    assert lines_open(c) == 3
+}
+
+test "what is open is gone back to, a file nothing was opened from is taken over" {
+    let c = Canvas {}
+    let a = c.start(file_at("a.go"))
+    assert c.start(file_at("b.go")) == a
+    let n = c.open(name("x"), a)
+    assert c.open(name("x"), a) == n && c.panels.len() == 2
+    let d = c.start(file_at("d.go"))
+    assert d != a && c.trees() == [a, d]
+    assert c.start(file_at("b.go")) == a
+    // Another panel goes just below the tree in hand, and takes over nothing.
+    let q = c.start(.Inquiry { id: "q" })
+    assert c.trees() == [a, q, d]
+}
+
+test "a panel closes alone and leaves what it led to, or with its branch" {
+    let c = Canvas {}
+    let a = c.start(file_at("a.go"))
+    let one = c.open(name("one"), a)
+    let deep = c.open(name("deep"), one)
+    let fork = c.open(name("fork"), one)
+    c.focus = one
+    assert c.close(one, false) == 1
+    assert c.focus == deep && c.opened_from(a) == [deep, fork]
+    let two = c.open(name("two"), deep)
+    assert c.close(deep, true) == 2 && c.at(two) is .None
+    assert c.focus == a && c.opened_from(a) == [fork]
+}
+
+test "every tree closes, down to none, and closing one elsewhere moves nobody" {
+    let c = Canvas {}
+    let a = c.start(file_at("a.go"))
+    let n = c.open(name("x"), a)
+    let b = c.start(file_at("b.go"))
+    assert c.close(a, false) == 2 && c.focus == b && c.at(n) is .None
+    assert c.close(b, false) == 1 && c.focus == 0 && c.panels.is_empty()
+    assert c.start(file_at("a.go")) > b
+}
+
+test "the view moves only as far as it has to" {
+    let c = Canvas {}
+    let a = c.start(file_at("a.go"))
+    let one = c.open(name("one"), a)
+    let deep = c.open(name("deep"), one)
+    let p = plan(c, WIDE, false)
+    assert reveal(p, WIDE, one) == (0.0, 0.0)
+    let (x, y) = reveal(p, WIDE, deep)
+    assert y == 0.0 && p.spot(deep) is .Some(s) && x == s.x + s.w - WIDE.w
+    // The one it was opened from is still whole beside it.
+    assert p.spot(one) is .Some(o) && o.x >= x
+}
+
+test "the map holds everything, and never looks like full size" {
+    let c = Canvas {}
+    let a = c.start(file_at("a.go"))
+    assert plan(c, WIDE, true).scale == MAP_MOST
+    for i in 0..30u64 { let _ = c.open(name("n$i"), a) }
+    let p = plan(c, WIDE, true)
+    assert p.h <= WIDE.h + 1.0 || p.scale == 0.05
+}
+
+test "a record somebody else wrote makes trees or nothing" {
+    let c = Canvas { focus: 9, panels: [
+        Panel { id: 1, tree: 1, from: 0, target: file_at("a.go") },
+        Panel { id: 2, tree: 1, from: 1, target: name("x") },
+        Panel { id: 2, tree: 1, from: 1, target: name("again") },
+        Panel { id: 3, tree: 3, from: 4, target: name("loop") },
+        Panel { id: 4, tree: 3, from: 3, target: name("loop") },
+        Panel { id: 5, tree: 7, from: 1, target: name("elsewhere") },
+        Panel { id: std.u64.MAX, tree: std.u64.MAX, from: 0, target: file_at("b.go") },
+    ] }
+    let m = c.mended()
+    assert m.panels.len() == 2 && m.focus == 1 && m.next == 3
+    assert (Canvas { version: 9, ..c }).mended().panels.is_empty()
+}

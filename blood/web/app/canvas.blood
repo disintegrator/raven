@@ -1,0 +1,408 @@
+/// The canvas as plain data: trees of panels, and where each lies (decisions 0005, 0018, 0022, 0023).
+/// A tree starts from any panel. What is opened from a panel hangs from it: the first goes on along its
+/// lane, every later one starts a lane below. Nothing is arranged by hand, so nothing here is a position
+/// anybody chose.
+namespace raven.web
+
+/// What a panel shows.
+@derive(std.Json)
+@std.Json(tag: "kind", rename_all: "snake_case")
+pub enum Target {
+    /// A file of the change, as its diff or whole.
+    File { path: str }
+    /// A name looked up where it stands. `qualifier` is the name before its dot.
+    Name { name: str, qualifier: str = "", from: raven.contract.Place }
+    /// Lines of any file. `end` is 0 for the lines around `line`. `inquiry` is the walk that opened it.
+    Lines { path: str, side: raven.contract.SideName, line: u64, end: u64 = 0, inquiry: str = "" }
+    /// How lines came to be. `name` is what they are called.
+    History { path: str, start: u64, end: u64, name: str }
+    Commit { sha: str, name: str = "" }
+    Inquiry { id: str, title: str = "" }
+    /// What a unit reads now against what it read when it was viewed.
+    Since { unit: str, path: str, name: str }
+}
+
+@derive(std.Json, Eq, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum Width { Half, TwoThirds, Whole }
+
+@derive(std.Json)
+pub struct Panel {
+    /// From 1, and never used again.
+    pub id: u64
+    /// The panel its tree starts from. Its own id for that one.
+    pub tree: u64
+    /// The panel it was opened from. 0 for the start of a tree.
+    pub from: u64
+    pub target: Target
+    pub width: Width = .Half
+    /// How a file's code is shown.
+    pub view: raven.contract.View = .Focus
+}
+
+/// A tree's panels follow each other, each after the one it was opened from; what was opened from one
+/// panel is in its order.
+@derive(std.Json)
+pub struct Canvas {
+    /// The record's own version: one of another is passed over.
+    pub version: u64 = CANVAS_VERSION
+    pub panels: Vec<Panel> = []
+    /// 0 when nothing is open.
+    pub focus: u64 = 0
+    pub next: u64 = 1
+}
+
+pub const CANVAS_VERSION: u64 = 1
+/// More than anybody reads, and a bound on a record somebody else wrote.
+pub const MOST_PANELS: u64 = 200
+
+/// Each panel has a gutter at its left, where the line from the one it was opened from arrives.
+priv const GUTTER: f32 = 24.0
+priv const LANE_GAP: f32 = 24.0
+/// Where a line meets a panel: the middle of its head.
+priv const LINK: f32 = 18.0
+priv const MAP_MOST: f32 = 0.6
+priv const MAP_PAD: f32 = 20.0
+
+pub fn Canvas.at(c: Canvas, id: u64) -> Option<u64> {
+    for i in 0..c.panels.len() { if c.panels[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Canvas.trees(c: Canvas) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in c.panels { if p.from == 0 { out.push(p.id) } }
+    out
+}
+
+/// The tree of the panel in focus: the reviewer's place.
+pub fn Canvas.place(c: Canvas) -> u64 { if c.at(c.focus) is .Some(i) { c.panels[i].tree } else { 0 } }
+
+/// The tree a file or another panel starts.
+pub fn Canvas.tree_of(c: Canvas, target: Target) -> Option<u64> {
+    for p in c.panels { if p.from == 0 && same(p.target, target) { return .Some(p.id) } }
+    .None
+}
+
+pub fn Canvas.opened_from(c: Canvas, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in c.panels { if p.from == id { out.push(p.id) } }
+    out
+}
+
+/// A name is the same wherever it was clicked: written after the same qualifier, in the same folder.
+/// Lines are the same when they start at the same one.
+pub fn same(a: Target, b: Target) -> bool {
+    match (a, b) {
+        (.Name { name, qualifier, from }, .Name { name: name2, qualifier: qualifier2, from: from2 }) =>
+            name == name2 && qualifier == qualifier2 && from.path[..name_at(from.path)] == from2.path[..name_at(from2.path)],
+        (.Lines { path, line, side, .. }, .Lines { path: path2, line: line2, side: side2, .. }) => path == path2 && line == line2 && side == side2,
+        (.Commit { sha, .. }, .Commit { sha: sha2, .. }) => sha == sha2,
+        (.Inquiry { id, .. }, .Inquiry { id: id2, .. }) => id == id2,
+        (.File { path }, .File { path: path2 }) => path == path2,
+        (.History { path, start, end, .. }, .History { path: path2, start: start2, end: end2, .. }) => path == path2 && start == start2 && end == end2,
+        (.Since { unit, .. }, .Since { unit: unit2, .. }) => unit == unit2,
+        _ => false,
+    }
+}
+
+/// Starts a tree, or finds it. A file takes over the tree of a file nothing was opened from, so that
+/// walking the files leaves no trail; any other panel goes below the tree the reviewer is in.
+pub fn Canvas.start(mut c: Canvas, target: Target) -> u64 {
+    if c.tree_of(target) is .Some(id) {
+        c.focus = id
+        return id
+    }
+    let place = c.place()
+    let file = target is .File { .. }
+    if file && c.at(place) is .Some(i) && c.panels[i].target is .File { .. } && c.opened_from(place).is_empty() {
+        c.panels[i].target = target.clone()
+        c.focus = place
+        return place
+    }
+    let id = c.next
+    c.next += 1
+    let panel = Panel { id, tree: id, from: 0, target: target.clone() }
+    let at = c.panels.len()
+    if !file && place != 0 { for i in 0..c.panels.len() { if c.panels[i].tree == place { at = i + 1 } } }
+    put(mut c.panels, at, panel)
+    c.focus = id
+    id
+}
+
+/// Opens a panel from another, or finds it in that tree. It takes the focus.
+pub fn Canvas.open(mut c: Canvas, target: Target, from: u64) -> u64 {
+    let .Some(origin) = c.at(from) else { return c.start(target) }
+    let tree = c.panels[origin].tree
+    for p in mut c.panels {
+        if p.tree == tree && same(p.target, target) {
+            // A walk written again may reach further.
+            if target is .Lines { .. } { p.target = target.clone() }
+            c.focus = p.id
+            return p.id
+        }
+    }
+    let id = c.next
+    c.next += 1
+    let at = origin + 1
+    for i in origin + 1..c.panels.len() { if c.panels[i].tree == tree && c.within(c.panels[i].id, from) { at = i + 1 } }
+    put(mut c.panels, at, Panel { id, tree, from, target: target.clone() })
+    c.focus = id
+    id
+}
+
+/// `at` is never past the end.
+priv fn put(mut panels: Vec<Panel>, at: u64, move p: Panel) {
+    let after: Vec<Panel> = []
+    while panels.len() > at { if (try panels.pop()).ok() is .Some(x) { after.push(x) } }
+    panels.push(move p)
+    while (try after.pop()).ok() is .Some(x) { panels.push(x) }
+}
+
+/// Whether `id` is `top` or was opened from it, however far on.
+pub fn Canvas.within(c: Canvas, id: u64, top: u64) -> bool {
+    let at = id
+    for _ in 0..c.panels.len() + 1 {
+        if at == top { return true }
+        let .Some(i) = c.at(at) else { return false }
+        if c.panels[i].from == 0 { return false }
+        at = c.panels[i].from
+    }
+    false
+}
+
+/// Closes one panel, and with `branch` all that was opened from it. On its own, those hang from the
+/// panel it was opened from, in its place. The start of a tree takes its tree along. Says how many went.
+pub fn Canvas.close(mut c: Canvas, id: u64, branch: bool) -> u64 {
+    let .Some(i) = c.at(id) else { return 0 }
+    let from = c.panels[i].from
+    let tree = c.panels[i].tree
+    let place = c.place()
+    let gone: Vec<u64> = []
+    let next: u64 = 0
+    if from == 0 {
+        for p in c.panels { if p.tree == tree { gone.push(p.id) } }
+        // To the tree above, else the one below.
+        let trees = c.trees()
+        for t in 0..trees.len() {
+            if trees[t] != tree { continue }
+            next = if t > 0 { trees[t - 1] } else if t + 1 < trees.len() { trees[t + 1] } else { 0 }
+        }
+    } else if branch {
+        for p in c.panels { if c.within(p.id, id) { gone.push(p.id) } }
+        next = from
+    } else {
+        gone.push(id)
+        next = from
+        let kids = c.opened_from(id)
+        if !kids.is_empty() { next = kids[0] }
+        for p in mut c.panels { if p.from == id { p.from = from } }
+    }
+    c.panels.retain { p => !gone.contains(p.id) }
+    // Closing something elsewhere, on the map, doesn't move the reviewer.
+    if gone.contains(c.focus) { c.focus = if from == 0 && tree != place { place } else { next } }
+    gone.len()
+}
+
+/// What a record may hold: panels that make trees. One whose origin isn't before it, or that says it is
+/// elsewhere, is left out with what hangs from it.
+pub fn Canvas.mended(c: Canvas) -> Canvas {
+    let out = Canvas {}
+    if c.version != CANVAS_VERSION { return out }
+    for p in c.panels {
+        if out.panels.len() == MOST_PANELS || p.id == 0 || out.at(p.id) is .Some(_) { continue }
+        if p.from == 0 { if p.tree != p.id { continue } } else {
+            let .Some(o) = out.at(p.from) else { continue }
+            if out.panels[o].tree != p.tree { continue }
+        }
+        // An id at the top would leave no room for the next.
+        if p.id > MOST_ID { continue }
+        out.panels.push(p.clone())
+        if p.id >= out.next { out.next = p.id + 1 }
+    }
+    out.focus = if out.at(c.focus) is .Some(_) { c.focus } else if out.panels.is_empty() { 0 } else { out.panels[0].id }
+    out
+}
+
+priv const MOST_ID: u64 = 1_000_000_000
+
+/// The room the canvas has, and where it is scrolled to.
+@derive(std.Json, Copy, Eq)
+pub struct Room { pub w: f32 = 0.0, pub h: f32 = 0.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
+/// A panel's box. It reaches down all the lanes that grow from it; the panel itself is one lane tall.
+@derive(std.Json, Copy)
+pub struct Spot { pub id: u64, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub lane: u64, pub lanes: u64 }
+
+@derive(std.Json)
+pub struct Link { pub to: u64, pub d: str, pub on: bool }
+
+pub struct Plan {
+    pub spots: Vec<Spot>
+    pub links: Vec<Link>
+    pub lane: f32
+    pub lanes: u64
+    /// How many halves fit beside each other. With one there are no widths to choose from.
+    pub columns: u64
+    pub w: f32
+    pub h: f32
+    /// 1 at full size.
+    pub scale: f32
+    pub left: f32
+    pub top: f32
+}
+
+pub fn Plan.spot(p: Plan, id: u64) -> Option<Spot> {
+    for s in p.spots { if s.id == id { return .Some(s) } }
+    .None
+}
+
+@derive(Copy)
+priv struct Grown { lane: u64, lanes: u64 }
+
+/// How many lanes grow from a panel, itself included.
+priv fn lanes_from(c: Canvas, i: u64, mut at: Map<u64, Grown>, lane: u64) -> u64 {
+    let last = lane
+    let first = true
+    let id = c.panels[i].id
+    for k in 0..c.panels.len() {
+        if c.panels[k].from != id { continue }
+        last = lanes_from(c, k, mut at, if first { lane } else { last + 1 })
+        first = false
+    }
+    at.insert(id, Grown { lane, lanes: last - lane + 1 })
+    last
+}
+
+pub fn plan(c: Canvas, room: Room, map: bool) -> Plan {
+    let tall = if room.h > 200.0 { room.h } else { 200.0 }
+    let columns: u64 = if room.w >= 2100.0 { 3 } else if room.w >= 1080.0 { 2 } else { 1 }
+    let unit = room.w / columns.to_f32()
+    // A tenth of the panel before it stays in sight.
+    let widest = room.w * 0.9 - GUTTER
+    let step = tall + LANE_GAP
+    let spots: Vec<Spot> = []
+    let links: Vec<Link> = []
+    let on = path_to(c, c.focus)
+    let lanes: u64 = 0
+    let grown: Map<u64, Grown> = Map.new()
+    for i in 0..c.panels.len() {
+        if c.panels[i].from == 0 { lanes = lanes_from(c, i, mut grown, lanes) + 1 }
+    }
+    for i in 0..c.panels.len() {
+        let p: view Panel = c.panels[i]
+        let at = grown.lookup(p.id) ?? Grown { lane: 0, lanes: 1 }
+        let share: f32 = if columns == 1 { 1.0 } else { match p.width { .Half => 1.0, .TwoThirds => 1.3333, .Whole => 2.0 } }
+        let w = std.num.min(widest, unit * share - GUTTER)
+        let y = at.lane.to_f32() * step
+        let x = GUTTER
+        if p.from != 0 {
+            // Its origin comes before it.
+            for s in spots { if s.id == p.from { x = s.x + s.w + GUTTER } }
+            let d = "M${px(x - GUTTER)} ${px(y + LINK)}H${px(x)}"
+            // A fork hangs from the one before it, down the gutter.
+            for k in 0..i { if c.panels[k].from == p.from { d = "M${px(x - GUTTER)} ${px(y + LINK)}H${px(x)}M${px(x - GUTTER / 2.0)} ${px((grown.lookup(c.panels[k].id) ?? at).lane.to_f32() * step + LINK)}V${px(y + LINK)}" } }
+            links.push(Link { to: p.id, d, on: on.contains(p.id) })
+        }
+        spots.push(Spot { id: p.id, x, y, w, h: at.lanes.to_f32() * step - LANE_GAP, lane: at.lane, lanes: at.lanes })
+    }
+    if lanes == 0 { lanes = 1 }
+    let right: f32 = 0.0
+    for s in spots { right = std.num.max(right, s.x + s.w) }
+    let h = lanes.to_f32() * step - LANE_GAP
+    if !map { return Plan { spots, links, lane: tall, lanes, columns, w: std.num.max(room.w, right), h, scale: 1.0, left: 0.0, top: 0.0 } }
+    let fit = right + GUTTER
+    let scale = std.num.max(0.05, std.num.min(MAP_MOST, std.num.min((room.w - 2.0 * MAP_PAD) / fit, (tall - 2.0 * MAP_PAD) / h)))
+    Plan {
+        spots, links, lane: tall, lanes, columns, w: std.num.max(room.w, fit * scale + 2.0 * MAP_PAD), h: std.num.max(tall, h * scale + 2.0 * MAP_PAD), scale,
+        left: std.num.max(0.0, (room.w - fit * scale) / 2.0), top: std.num.max(0.0, (tall - h * scale) / 2.0),
+    }
+}
+
+/// Whole points: a line drawn between two pixels is a blur.
+priv fn px(n: f32) -> str { "${n.to_i64()}" }
+
+/// From the start of its tree down to a panel.
+pub fn path_to(c: Canvas, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = id
+    for _ in 0..c.panels.len() {
+        let .Some(i) = c.at(at) else { break }
+        out.push(at)
+        at = c.panels[i].from
+    }
+    out.reverse()
+    out
+}
+
+/// Where the view goes to show a panel: down only when none of its lanes is in view, across only when
+/// it isn't wholly there. Its right edge then rests at the view's, so what it was opened from is beside it.
+pub fn reveal(p: Plan, room: Room, id: u64) -> (f32, f32) {
+    let .Some(s) = p.spot(id) else { return (room.x, room.y) }
+    let step = p.lane + LANE_GAP
+    let lane = lane_of(p, room)
+    let y = if lane >= s.lane && lane < s.lane + s.lanes { lane.to_f32() * step } else { s.lane.to_f32() * step }
+    let out = s.x < room.x || s.x + s.w > room.x + room.w + 0.5
+    (if out { std.num.max(0.0, s.x + s.w - room.w) } else { room.x }, y)
+}
+
+/// The view shows `id` first, with the panel after it beside it where both fit.
+pub fn lead(p: Plan, room: Room, id: u64, next: u64) -> (f32, f32) {
+    let .Some(a) = p.spot(id) else { return (room.x, room.y) }
+    let y = a.lane.to_f32() * (p.lane + LANE_GAP)
+    if p.spot(next) is .Some(b) && b.x + b.w - a.x <= room.w { return (std.num.max(0.0, a.x - GUTTER), y) }
+    (std.num.max(0.0, a.x + a.w - room.w), y)
+}
+
+/// The lane in view.
+pub fn lane_of(p: Plan, room: Room) -> u64 {
+    let step = p.lane + LANE_GAP
+    let n = ((if room.y > 0.0 { room.y } else { 0.0 }) / step + 0.5).to_u64()
+    if n >= p.lanes { p.lanes - 1 } else { n }
+}
+
+/// The panel on a lane nearest across to another.
+pub fn nearest_on(p: Plan, lane: u64, id: u64) -> Option<u64> {
+    let .Some(from) = p.spot(id) else { return .None }
+    let best: Option<u64> = .None
+    let off: f32 = 0.0
+    for s in p.spots {
+        if lane < s.lane || lane >= s.lane + s.lanes { continue }
+        let d = if s.x > from.x { s.x - from.x } else { from.x - s.x }
+        if best is .None || d < off { best = .Some(s.id); off = d }
+    }
+    best
+}
+
+/// One thing after another across the lane in view, from the start of its tree.
+pub fn line_in_view(p: Plan, lane: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in p.spots { if lane >= s.lane && lane < s.lane + s.lanes { out.push(s.id) } }
+    out
+}
+
+/// How many lines there are: one for each panel nothing was opened from.
+pub fn lines_open(c: Canvas) -> u64 {
+    let n: u64 = 0
+    for p in c.panels { if c.opened_from(p.id).is_empty() { n += 1 } }
+    n
+}
+
+pub fn title(t: Target) -> str {
+    match t {
+        .File { path } => path[name_at(path)..].clone(),
+        .Name { name, qualifier, .. } => if qualifier.is_empty() { name.clone() } else { "$qualifier.$name" },
+        .Lines { path, line, .. } => "${path[name_at(path)..]}:$line",
+        .History { name, .. } => "$name, history",
+        .Commit { sha, name } => if name.is_empty() { sha[..std.num.min(sha.len(), 8)].clone() } else { name.clone() },
+        .Inquiry { title, .. } => if title.is_empty() { "Line of inquiry" } else { title.clone() },
+        .Since { name, .. } => "$name, since viewed",
+    }
+}
+
+pub fn kind_word(t: Target) -> str {
+    match t {
+        .File { .. } => "file", .Name { .. } => "name", .Lines { .. } => "place", .History { .. } => "history",
+        .Commit { .. } => "commit", .Inquiry { .. } => "inquiry", .Since { .. } => "since viewed",
+    }
+}

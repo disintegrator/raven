@@ -1,0 +1,74 @@
+namespace raven.web
+
+/// Twenty lines, the tenth changed.
+priv fn twenty() -> raven.contract.FileContent {
+    let base = ""
+    let head = ""
+    let rows: Vec<raven.contract.Row> = []
+    for i in 1..21u64 {
+        base.push("line $i\n")
+        head.push(if i == 10 { "changed\n" } else { "line $i\n" })
+        if i == 10 {
+            rows.push(raven.contract.Row { kind: .Delete, base: .Some(10), head: .None, text: "line 10" })
+            rows.push(raven.contract.Row { kind: .Add, base: .None, head: .Some(10), text: "changed" })
+        } else if i > 6 && i < 14 { rows.push(raven.contract.Row { kind: .Context, base: .Some(i), head: .Some(i), text: "line $i" }) }
+    }
+    raven.contract.FileContent {
+        path: "a.go", base: .Some(base), head: .Some(head), lossy: false, base_tokens: .None, head_tokens: .None
+        hunks: [raven.contract.Hunk { section: "func A()", base_start: 7, base_count: 7, head_start: 7, head_count: 7, rows }]
+    }
+}
+
+priv fn at(start: u64, end: u64) -> raven.contract.Lines { raven.contract.Lines { start, end } }
+
+priv fn fold(id: str, side: raven.contract.SideName, why: str) -> raven.contract.Fold { raven.contract.Fold { id: id.clone(), path: "a.go", side, lines: at(10, 10), why: why.clone() } }
+
+test "the diff leaves out what is far from a change, and says how much and where" {
+    let rows = view_rows(twenty(), .Diff, [], [], Code {})
+    assert rows[0].head == .Some(7) && rows[0].gap is .Some(g) && g.from == 1 && g.to == 6 && g.section == "func A()"
+    assert rows[rows.len() - 1].head is .None && rows[rows.len() - 1].gap is .Some(h) && h.from == 14 && h.to == 20
+    assert view_rows(twenty(), .File, [], [], Code {}).len() == 21
+}
+
+test "a line something is said about is kept, with those around it" {
+    let rows = view_rows(twenty(), .Diff, [], [at(18, 18)], Code {})
+    let kept = false
+    for r in rows { if r.head == .Some(18) { kept = true } }
+    assert kept
+    assert next_change(rows, 0, true) == .Some(3)
+}
+
+test "folds for the same reason are one row, which opens, and only in the Focus view" {
+    let folds: Vec<raven.contract.Fold> = [fold("f1", .Base, "same"), fold("f2", .Head, "same")]
+    let rows = view_rows(twenty(), .Focus, folds, [], Code {})
+    let found: Vec<Folded> = []
+    for r in rows { if r.fold is .Some(f) { found.push(f.clone()) } }
+    assert found.len() == 1 && found[0].ids == ["f1", "f2"] && found[0].added == 1 && found[0].removed == 1
+    for r in view_rows(twenty(), .Diff, folds, [], Code {}) { assert r.fold is .None }
+    for r in view_rows(twenty(), .Focus, folds, [], Code { opened: ["f1", "f2"] }) { assert r.fold is .None }
+    // With different reasons they are two.
+    let two: u64 = 0
+    for r in view_rows(twenty(), .Focus, [fold("f1", .Base, "one"), fold("f2", .Head, "two")], [], Code {}) { if r.fold is .Some(_) { two += 1 } }
+    assert two == 2
+}
+
+test "some lines of a file come with the removed ones that touch them" {
+    let rows = between(all_rows(twenty()), .Head, 10, 11)
+    assert rows.len() == 3 && rows[0].kind is .Delete && rows[1].kind is .Add && rows[2].head == .Some(11)
+}
+
+priv fn stop(path: str, start: u64, end: u64) -> raven.contract.Note {
+    raven.contract.Note { id: "n", path: path.clone(), lines: if start == 0 { .None } else { .Some(at(start, end)) }, body: "", author: raven.contract.Author { by: .Agent, name: "A" }, quote: "", outdated: false }
+}
+
+test "stops that go on down a file share a panel, others have their own" {
+    let all = legs([stop("a", 1, 61), stop("a", 70, 72), stop("a", 20, 21), stop("b", 1, 2), stop("b", 60, 61), stop("b", 0, 0)])
+    assert all.len() == 4
+    assert all[0].stops == [0, 1] && all[0].line == 1 && all[0].end == 72
+    assert all[1].stops == [2] && all[2].stops == [3] && all[3].stops == [4, 5]
+}
+
+test "finding looks at every row, whatever the case" {
+    let rows = all_rows(twenty())
+    assert hits(rows, "CHANGED").len() == 1 && hits(rows, "").is_empty() && hits(rows, "line 1").len() == 11
+}

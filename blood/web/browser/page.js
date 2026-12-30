@@ -1,28 +1,38 @@
-// The browser's part of the page. Blood decides everything; here text becomes elements, never markup,
-// and what the person does with them becomes messages Blood wrote or knows (`Msg` in app/model.blood).
-import { start } from '../dist/js/host.js';
+// The browser's part of the page. Blood decides everything; here is what only a browser can do: elements,
+// scrolling, keys and clicks, and a way to whoever runs the host.
+import * as offline from './offline.js';
+import * as live from './live.js';
+import * as dev from './dev.js';
+import * as pi from './pi.js';
+import { FONTS } from 'built:js/render.js';
+import { start } from 'built:js/host.js';
+import { Blocks, blocks } from './blocks.js';
+import { Plane } from './plane.js';
+
+const adapters = [offline, live, dev, pi];
+offline.keepSource();
 
 const PANE = 1; // view.blood
 const pane = document.getElementById('pane');
+const over = document.getElementById('over');
 const root = document.documentElement;
 const light = matchMedia('(prefers-color-scheme: light)');
-const narrow = matchMedia('(max-width: 819px)');
-const el = (tag, className = '', text = '') => {
-  const e = document.createElement(tag);
-  if (className) e.className = className;
-  if (text) e.textContent = text;
-  return e;
-};
-const fail = (error) => {
+const NARROW = 820;
+
+const fail = (error, bar) => {
   const e = document.getElementById('error');
   e.hidden = false;
-  e.textContent = error?.message ?? String(error);
+  e.className = bar ? 'bar' : '';
+  let text = error?.message ?? String(error);
+  if (/WebAssembly/.test(text) && /Content Security Policy|unsafe-eval|blocked/i.test(text)) text = 'This program’s page doesn’t allow WebAssembly here. Update its Raven plugin.';
+  e.textContent = text;
 };
 
 let ui;
 let draw = () => {};
-let port;
+let link;
 let pending = false;
+let keeping = 0;
 
 /** One frame for however many messages come at once. */
 function soon() {
@@ -30,261 +40,124 @@ function soon() {
   pending = true;
   queueMicrotask(() => { pending = false; draw(); });
 }
-function tell(message) {
+function tell(message, quiet) {
   if (!ui || ui.dead) return;
+  if (!quiet) plane.sync();
+  // The program around the page shows what is sent, asks and sends it itself.
+  if (message.type === 'prepare' && link?.answer) { void answer(message); return; }
   ui.call('raven_do', JSON.stringify(message));
+  if (quiet) return;
+  soon();
+  // Where the reviewer is, is kept as they go, and at most twice a second.
+  keeping ||= setTimeout(keep, Math.max(0, kept + 500 - performance.now()));
+}
+let kept = 0;
+const keep = () => { keeping = 0; kept = performance.now(); if (ui && !ui.dead) { plane.sync(); ui.call('raven_do', '{"type":"keep"}'); soon(); } };
+addEventListener('pagehide', () => { keep(); if (ui && !ui.dead) draw(); });
+
+let snapshot = '';
+let answering = false;
+async function answer({ decision, again }) {
+  if (answering) return;
+  answering = true;
+  try {
+    const review = await link.answer({ decision, snapshot_id: snapshot, ...(again?.length ? { ids: again } : {}) });
+    if (review) hear(JSON.stringify({ type: 'event', event: { type: 'review_changed', review } }));
+    tell({ type: 'answered' });
+  } catch (error) {
+    tell({ type: 'answered', fault: error?.message ?? String(error) });
+  } finally {
+    answering = false;
+  }
+}
+
+function hear(line) {
+  if (!ui || ui.dead) return;
+  if (!ui.call('raven_receive', line)) console.warn('raven: not a message of this version', line.slice(0, 200));
   soon();
 }
 
-// The document pane
+// The canvas, and what is over it
 
-const elements = new Map(); // a block's id to { block (as JSON), el }
-const drawn = { key: '', reveal: 0, from: -1, to: -1, unsaved: false };
-const scrolls = new Map();
-let rowOf = new Map(); // a row's number to its element
+const parts = blocks(tell, { take: (e) => e.closest('.scroller')?.focus({ preventScroll: true }) });
+const plane = new Plane(pane, parts, tell);
+const sheet = new Blocks(over, parts.make);
 
-function button(action) {
-  const b = el('button', action.main ? 'act main' : 'act', action.label);
-  b.type = 'button';
-  b.disabled = action.off;
-  b.onclick = () => tell(action.message);
-  return b;
-}
-const actions = (list, className = 'acts') => {
-  const e = el('div', className);
-  e.append(...list.map(button));
-  return e;
-};
-const when = (ms) => {
-  const t = el('time', '', new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
-  t.dateTime = new Date(ms).toISOString();
-  return t;
-};
-const card = (label, tag) => {
-  const e = el('article', 'card');
-  const head = el('header');
-  head.append(el('strong', '', label));
-  if (tag) head.append(el('span', 'tag', tag));
-  e.append(head);
-  return e;
-};
-
-const make = {
-  code(b) {
-    const e = el('div', 'code');
-    e.style.containIntrinsicHeight = `auto ${b.rows.length * 20}px`;
-    b.rows.forEach((r, i) => {
-      const row = el('div', `row ${r.kind}`);
-      row.dataset.row = b.first + i;
-      row.append(el('span', 'n', r.base ?? ''), el('span', 'n', r.head ?? ''), el('span', 'sign', { add: '+', delete: '−' }[r.kind] ?? ''), el('span', 't', r.text));
-      e.append(row);
-    });
-    return e;
-  },
-  gap: (b) => el('div', 'gap', b.text || '…'),
-  unit(b) {
-    const e = el('div', 'unit');
-    e.append(el('h2', '', b.name), el('span', 'plus', `+${b.additions}`), el('span', 'minus', `−${b.deletions}`));
-    if (b.seen === 'changed') e.append(el('span', 'tag warn', 'changed since you viewed it'));
-    const mark = button(b.action);
-    mark.ariaPressed = String(b.seen === 'viewed');
-    e.append(mark);
-    return e;
-  },
-  thread(b) {
-    const e = card(b.label, b.tag);
-    e.classList.add(b.question ? 'question' : 'comment');
-    e.firstChild.append(when(b.at_ms));
-    if (b.quote) e.append(el('pre', 'quote', b.quote));
-    e.append(el('p', 'body', b.body));
-    for (const r of b.replies) {
-      const reply = el('div', 'reply');
-      reply.append(el('b', '', 'The agent'), el('p', 'body', r.body));
-      e.append(reply);
-    }
-    if (b.actions.length) e.append(actions(b.actions));
-    return e;
-  },
-  draft(b) {
-    const e = card(b.label);
-    e.classList.add('draft');
-    const quote = el('pre', 'quote');
-    e.append(quote);
-    const box = el('textarea');
-    box.value = b.text;
-    box.placeholder = b.hint;
-    box.ariaLabel = b.label;
-    box.oninput = () => tell({ type: 'typed', draft: b.draft, text: box.value });
-    box.onkeydown = (k) => {
-      if (k.isComposing) return;
-      if (k.key === 'Enter' && (k.ctrlKey || k.metaKey)) { k.preventDefault(); e.save.click(); }
-      if (k.key === 'Escape') { k.stopPropagation(); pane.focus({ preventScroll: true }); }
-    };
-    e.append(box);
-    e.update = (now) => {
-      while (box.nextSibling) box.nextSibling.remove();
-      e.querySelector('strong').textContent = box.ariaLabel = now.label;
-      quote.textContent = now.quote;
-      quote.hidden = !now.quote;
-      box.readOnly = now.saving;
-      if (now.fault) { const p = el('p', 'body bad', now.fault); p.setAttribute('role', 'alert'); e.append(p); }
-      const row = actions([now.save, ...now.others]);
-      row.append(el('span', 'tag', 'Ctrl or Cmd + Enter'));
-      e.save = row.firstChild;
-      e.append(row);
-    };
-    e.update(b);
-    e.fresh = () => { e.scrollIntoView({ block: 'nearest' }); box.focus({ preventScroll: true }); box.setSelectionRange(box.value.length, box.value.length); };
-    return e;
-  },
-  title(b) {
-    const e = el('div', 'title');
-    e.append(el('h1', '', b.text));
-    if (b.detail) e.append(el('p', '', b.detail));
-    return e;
-  },
-  say: (b) => el('p', b.bad ? 'say bad' : 'say', b.text),
-  keys(b) {
-    const e = el('dl', 'keys');
-    for (const k of b.keys) e.append(el('dt', '', k.key), el('dd', '', k.does));
-    return e;
-  },
-  text(b) {
-    const e = el('div', 'text');
-    const pre = el('pre', '', b.text);
-    const said = el('span', 'tag');
-    said.setAttribute('role', 'status');
-    const row = el('div', 'acts');
-    const copy = el('button', 'act main', 'Copy');
-    const save = el('button', 'act', 'Save as a file');
-    copy.disabled = save.disabled = b.off;
-    const done = (what) => { said.textContent = what; tell({ type: 'exported' }); };
-    copy.onclick = () => {
-      // A frame without an origin has no clipboard of its own; the old way works on a press.
-      const range = document.createRange();
-      range.selectNodeContents(pre);
-      const chosen = getSelection();
-      chosen.removeAllRanges();
-      chosen.addRange(range);
-      let copied = false;
-      const put = (event) => { event.clipboardData.setData('text/plain', b.text); event.preventDefault(); copied = true; };
-      document.addEventListener('copy', put, { once: true });
-      const ok = document.execCommand('copy');
-      document.removeEventListener('copy', put);
-      if (ok && copied) done('Copied');
-      else said.textContent = 'This browser didn’t allow it. The text is selected: copy it with Ctrl or Cmd + C.';
-    };
-    // Copied by hand, whole.
-    pre.addEventListener('copy', () => { if (getSelection().toString().trim() === b.text.trim()) done('Copied'); });
-    save.onclick = () => {
-      const a = el('a');
-      a.href = URL.createObjectURL(new Blob([b.text], { type: 'text/markdown' }));
-      a.download = b.name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-      done('Handed to the browser to save');
-    };
-    row.append(copy, save, said);
-    e.append(pre, row);
-    return e;
-  },
-  actions: (b) => actions(b.actions, 'acts wide'),
-};
-
-function showPane(next) {
-  const other = next.key !== drawn.key;
-  if (other) scrolls.set(drawn.key, pane.scrollTop);
-  const kept = new Set();
-  const fresh = [];
-  let at = pane.firstChild;
-  for (const b of next.blocks) {
-    const json = JSON.stringify(b);
-    kept.add(b.id);
-    let have = elements.get(b.id);
-    if (have && have.json !== json) {
-      if (have.el.update) have.el.update(b);
-      else {
-        const e = make[b.type](b);
-        have.el.replaceWith(e);
-        if (have.el === at) at = e;
-        have.el = e;
-      }
-      have.json = json;
-    }
-    if (!have) {
-      have = { json, el: make[b.type](b) };
-      elements.set(b.id, have);
-      if (have.el.fresh) fresh.push(have.el);
-    }
-    if (have.el === at) at = at.nextSibling;
-    else pane.insertBefore(have.el, at);
-  }
-  for (const [id, { el: e }] of elements) if (!kept.has(id)) { e.remove(); elements.delete(id); }
-  rowOf = new Map([...pane.querySelectorAll('.row')].map((e) => [Number(e.dataset.row), e]));
-  drawn.key = next.key;
-  drawn.unsaved = next.unsaved;
-  drawn.from = -1;
-  if (other) pane.scrollTop = scrolls.get(next.key) ?? 0;
-  // A box that just opened takes the keys; the ones that came back with their file don't.
-  if (!other && fresh.length) fresh.at(-1).fresh();
-}
-
-function showCursor(c) {
-  if (c.from !== drawn.from || c.to !== drawn.to) {
-    for (const e of pane.querySelectorAll('.chosen')) e.classList.remove('chosen');
-    for (let r = c.from; r <= c.to; r++) rowOf.get(r)?.classList.add('chosen');
-    drawn.from = c.from;
-    drawn.to = c.to;
-  }
-  if (c.reveal !== drawn.reveal && rowOf.has(c.at)) {
-    drawn.reveal = c.reveal;
-    const row = rowOf.get(c.at);
-    // Twice: rows out of sight have a guessed height until they are near.
-    for (let i = 0; i < 2; i++) {
-      const box = row.getBoundingClientRect(), view = pane.getBoundingClientRect();
-      if (box.top < view.top + 48) pane.scrollTop += box.top - view.top - 90;
-      else if (box.bottom > view.bottom - 24) pane.scrollTop += box.bottom - view.bottom + Math.min(160, view.height / 3);
-    }
-  }
-  mark(c.word ? rowOf.get(c.at) : null, c.word);
+function showNext(next) {
+  if (next.is === 'canvas') plane.show(next.canvas);
+  else if (next.is === 'over') {
+    const was = !over.hidden;
+    over.hidden = !next.blocks.length;
+    pane.inert = !over.hidden;
+    if (over.hidden) { sheet.show('', []); if (was) plane.panels.get(plane.focus)?.scroller.focus({ preventScroll: true }); return; }
+    const other = sheet.key !== next.key;
+    sheet.show(next.key, next.blocks);
+    if (other) over.focus({ preventScroll: true });
+  } else plane.panels.get(next.id)?.blocks.show(next.key, next.blocks);
 }
 
 /** Underlays the chosen name wherever it is in its line, without touching the text. */
-function mark(row, word) {
+function underlay(cursors) {
   if (!globalThis.CSS?.highlights) return;
   CSS.highlights.delete('word');
-  const text = row?.lastChild.firstChild;
-  if (!text) return;
   const ranges = [];
-  for (const m of text.data.matchAll(NAME)) {
-    if (m[0] !== word) continue;
-    const r = new Range();
-    r.setStart(text, m.index);
-    r.setEnd(text, m.index + word.length);
-    ranges.push(r);
+  for (const c of cursors) {
+    if (!c.word) continue;
+    const text = plane.panels.get(c.id)?.blocks.rows.get(c.at)?.querySelector('.t');
+    if (!text) continue;
+    for (const m of text.textContent.matchAll(NAME)) {
+      if (m[0] !== c.word) continue;
+      const r = new Range();
+      if (place(r, 'setStart', text, m.index) && place(r, 'setEnd', text, m.index + c.word.length)) ranges.push(r);
+    }
   }
   if (ranges.length) CSS.highlights.set('word', new Highlight(...ranges));
 }
+/** An end of a range, so many characters into an element's text. */
+function place(range, end, within, offset) {
+  const walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
+  for (let node; (node = walk.nextNode()); offset -= node.data.length) {
+    if (offset <= node.data.length) { range[end](node, offset); return true; }
+  }
+  return false;
+}
 const NAME = /[\p{L}_$][\p{L}\p{N}_$]*/gu;
+/** The name before a dot: `bufio` in `bufio.NewScanner`. */
+const QUALIFIER = /([\p{L}_$][\p{L}\p{N}_$]*)\s*\??\.\s*$/u;
 
-function nameAt(event, row) {
+/** The name under the pointer, and where it is in its line. */
+function nameAt(event, text) {
   const at = document.caretPositionFromPoint?.(event.clientX, event.clientY) ?? null;
   const range = at ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
   const node = at?.offsetNode ?? range?.startContainer;
-  const offset = at?.offset ?? range?.startOffset;
-  if (!node || node !== row.lastChild.firstChild) return null;
-  for (const m of node.data.matchAll(NAME)) {
-    if (m.index <= offset && offset <= m.index + m[0].length) {
-      return { name: m[0], column: new TextEncoder().encode(node.data.slice(0, m.index)).length };
-    }
+  if (!node || !text.contains(node)) return null;
+  const before = new Range();
+  before.setStart(text, 0);
+  before.setEnd(node, at?.offset ?? range.startOffset);
+  const offset = before.toString().length;
+  const line = text.textContent;
+  for (const m of line.matchAll(NAME)) {
+    if (m.index > offset || offset > m.index + m[0].length) continue;
+    const start = line.slice(0, m.index);
+    return { name: m[0], qualifier: QUALIFIER.exec(start)?.[1] ?? '', column: new TextEncoder().encode(start).length };
   }
   return null;
 }
 const rowAt = (node) => (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.('.row');
+/** A panel's own code has places in the review; a diff of a commit has none (`FAR`, trips.blood). */
+const isOwn = (row) => row && Number(row.dataset.row) < 1e9;
 
+pane.addEventListener('pointerdown', (event) => {
+  const panel = event.target.closest?.('.panel');
+  if (panel && !event.target.closest('.card-of')) tell({ type: 'focus', panel: Number(panel.dataset.panel) });
+}, { capture: true });
+pane.addEventListener('focusin', (event) => {
+  const panel = event.target.closest?.('.panel');
+  if (panel && Number(panel.dataset.panel) !== plane.focus && !pane.classList.contains('map')) tell({ type: 'focus', panel: Number(panel.dataset.panel) });
+});
 pane.addEventListener('click', (event) => {
   const row = rowAt(event.target);
-  if (!row) return;
+  if (!isOwn(row) || event.target.closest('button')) return;
   const n = Number(row.dataset.row);
   const chosen = getSelection();
   if (event.shiftKey) {
@@ -294,88 +167,175 @@ pane.addEventListener('click', (event) => {
   }
   if (!chosen.isCollapsed) {
     const a = rowAt(chosen.anchorNode), z = rowAt(chosen.focusNode);
-    if (a && z && a !== z) { tell({ type: 'rows', from: Number(a.dataset.row), to: Number(z.dataset.row) }); return; }
+    if (isOwn(a) && isOwn(z) && a !== z && a.closest('.panel') === z.closest('.panel')) { tell({ type: 'rows', from: Number(a.dataset.row), to: Number(z.dataset.row) }); return; }
   }
-  const name = event.target.classList.contains('t') ? nameAt(event, row) : null;
-  tell(name ? { type: 'word', row: n, ...name, open: event.ctrlKey || event.metaKey } : { type: 'row', row: n, extend: false });
+  const text = event.target.closest('.t');
+  const name = text ? nameAt(event, text) : null;
+  // A name the engine knows for one opens at a click. The second click of two, which selects it, opens nothing more.
+  const known = event.target.tagName === 'A' && event.detail === 1 && chosen.isCollapsed;
+  tell(name ? { type: 'word', row: n, ...name, open: known || event.ctrlKey || event.metaKey } : { type: 'row', row: n, extend: false });
 });
 // Shift-click chooses lines; the browser would select text for it.
-pane.addEventListener('mousedown', (event) => { if (event.shiftKey && rowAt(event.target)) event.preventDefault(); });
+pane.addEventListener('mousedown', (event) => { if (event.shiftKey && isOwn(rowAt(event.target))) event.preventDefault(); });
 
-const KEYS = new Set(['j', 'k', 'n', 'p', 'v', 'V', 'f', 'o', 'r', 'c', 'a', 'u', 's', '?', 'Escape', 'ArrowDown', 'ArrowUp']);
+const KEYS = new Set([...'jknpvVfborcauteimhlJKxXws?/', 'Escape', 'ArrowDown', 'ArrowUp', 'Enter']);
 addEventListener('keydown', (event) => {
   if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-  if (/^(INPUT|TEXTAREA)$/.test(event.target.tagName) || !KEYS.has(event.key)) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || !KEYS.has(event.key)) return;
+  // Enter presses what has the focus. Only the map, with nothing pressed, takes it.
+  if (event.key === 'Enter' && (event.target.closest?.('button, a') || !pane.classList.contains('map'))) return;
+  // What is over the canvas scrolls by the arrows, as any text.
+  if (event.key.startsWith('Arrow') && !over.hidden) return;
   event.preventDefault();
   event.stopImmediatePropagation();
   if (event.repeat && !/^[jknp]$|^Arrow/.test(event.key)) return;
   tell({ type: 'key', key: event.shiftKey && event.key.startsWith('Arrow') ? `Shift+${event.key}` : event.key });
 }, { capture: true });
-addEventListener('beforeunload', (event) => { if (drawn.unsaved) event.preventDefault(); });
 
 // Blood's frame
 
 /** How wide each character is in each of Blood's faces, as a part of the font's size (`ui.web.Measured`). */
+const ink = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
 function widths() {
-  const ink = document.createElement('canvas').getContext('2d');
-  const mono = 'ui-monospace,SFMono-Regular,Menlo,monospace';
-  const faces = ['400 100px system-ui,sans-serif', '500 100px system-ui,sans-serif', '600 100px system-ui,sans-serif', '700 100px system-ui,sans-serif', `400 100px ${mono}`, '300 100px system-ui,sans-serif', `400 100px ${mono}`];
-  return faces.flatMap((face) => {
+  const { ui: words, mono } = FONTS;
+  return [`400 100px ${words}`, `500 100px ${words}`, `600 100px ${words}`, `700 100px ${words}`, `400 100px ${mono}`, `300 100px ${words}`, `400 100px ${mono}`].flatMap((face) => {
     ink.font = face;
     return Array.from({ length: 95 }, (_, i) => Math.round(ink.measureText(String.fromCharCode(32 + i)).width * 100) / 10_000);
   });
 }
-
-function framed(frame) {
-  const slot = frame.surfaces.find((s) => s.slotId === PANE);
-  pane.hidden = !slot?.visible;
-  if (slot?.visible) {
-    const [x, y, w, h] = slot.rect.map(Math.round);
-    Object.assign(pane.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-  }
-  for (let line; (line = ui.take(0)); ) port.postMessage(line);
-  const next = ui.take(1);
-  if (next) showPane(JSON.parse(next));
-  showCursor(JSON.parse(ui.take(2)));
-  if (ui.call('raven_settle', undefined, BigInt(Math.round(performance.now() * 1e6)))) soon();
-}
-
-function look() {
-  root.dataset.look = light.matches ? 'light' : 'dark';
-  if (!ui) return;
-  ui.call('raven_look', JSON.stringify({ dark: !light.matches, narrow: narrow.matches }));
-  soon();
-}
-light.addEventListener('change', look);
-narrow.addEventListener('change', look);
-look();
-
-async function begin(settings) {
-  const encoded = document.getElementById('wasm');
-  const wasm = Uint8Array.from(atob(encoded.textContent), (c) => c.charCodeAt(0));
-  encoded.remove();
-  await start({
-    wasm,
-    opened(opened, again) {
-      ui = opened;
-      draw = again;
-      const ok = ui.call('raven_start', JSON.stringify({ dark: !light.matches, narrow: narrow.matches, base: settings.base ?? null, head: settings.head ?? null, widths: widths() }));
-      if (!ok) throw Error('The page couldn’t start');
-    },
-    framed,
-  });
-  port.onmessage = ({ data }) => {
-    if (data?.closed) { document.getElementById('error').className = 'bar'; fail(data.closed); return; }
-    if (!ui.call('raven_receive', String(data))) console.warn('raven: not a message of this version', String(data).slice(0, 200));
-    soon();
+/** What Blood paints with, from the page's own style: any CSS colour comes out as 0xRRGGBB, over the page's ground. */
+function paint() {
+  const style = getComputedStyle(root);
+  const read = (name) => {
+    ink.fillStyle = '#000';
+    ink.fillStyle = style.getPropertyValue('--bg');
+    ink.fillRect(0, 0, 1, 1);
+    ink.fillStyle = style.getPropertyValue(name);
+    ink.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ink.getImageData(0, 0, 1, 1).data;
+    return (r << 16) | (g << 8) | b;
+  };
+  return {
+    bg: read('--bg'), raised: read('--raised'), hover: read('--hover'), chosen: read('--held'), line: read('--line'), text: read('--text'), muted: read('--muted'),
+    accent: read('--accent'), on_accent: read('--on-accent'), added: read('--added'), removed: read('--removed'), warn: read('--warn'), note: read('--note'),
+    scale: (parseFloat(style.getPropertyValue('--font-size')) || 13) / 13,
   };
 }
 
-// Whoever holds the frame gives it one port, and the revisions to compare (docs: README.md, "The frame").
-addEventListener('message', (event) => {
-  if (port || event.source !== parent || event.data?.raven !== 1 || !event.ports[0]) return;
-  port = event.ports[0];
-  begin(event.data).catch(fail);
-});
-if (parent === window) fail('This page needs a program around it that talks to `raven host`: bun blood/web/serve.ts');
-else parent.postMessage({ raven: 1, ready: true }, '*');
+/** The look of the program around the page, whole each time (`pi.js` says which names). */
+let given;
+const VARS = {
+  surface0: '--bg', surface1: '--raised', surface2: '--hover', border: '--line', foreground: '--text', foregroundMuted: '--muted', accent: '--accent', accentForeground: '--on-accent',
+  statusSuccess: '--added', statusWarning: '--warn', statusDanger: '--removed', fontUi: '--ui', fontMono: '--mono', shadow: '--shadow',
+  uiFontSize: '--font-size', smallFontSize: '--small', codeFontSize: '--code-size', codeLineHeight: '--row', controlHeight: '--control', smallControlHeight: '--small-control',
+  controlRadius: '--radius', panelRadius: '--panel-radius', controlGap: '--gap', controlPadding: '--pad', contentGap: '--inset',
+};
+const isDark = () => given?.dark ?? !light.matches;
+const isNarrow = () => innerWidth < NARROW;
+function wear() {
+  root.dataset.look = isDark() ? 'dark' : 'light';
+  for (const [name, own] of Object.entries(VARS)) {
+    const value = given?.vars?.[name];
+    if (value === undefined) root.style.removeProperty(own);
+    else root.style.setProperty(own, typeof value === 'number' ? `${value}px` : value);
+  }
+  const style = getComputedStyle(root);
+  FONTS.ui = style.getPropertyValue('--ui').trim();
+  FONTS.mono = style.getPropertyValue('--mono').trim();
+}
+const looks = () => ({ dark: isDark(), narrow: isNarrow(), paint: paint(), widths: widths() });
+function look() {
+  wear();
+  if (!ui || ui.dead) return;
+  ui.call('raven_look', JSON.stringify(looks()));
+  soon();
+}
+light.addEventListener('change', look);
+let wasNarrow = isNarrow();
+addEventListener('resize', () => { if (isNarrow() !== wasNarrow) { wasNarrow = isNarrow(); look(); } });
+
+let size = '';
+function framed(frame) {
+  const slot = frame.surfaces.find((s) => s.slotId === PANE);
+  const box = document.getElementById('box');
+  box.hidden = !slot?.visible;
+  if (slot?.visible) {
+    const [x, y, w, h] = slot.rect.map(Math.round);
+    Object.assign(box.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    const now = `${w} ${h}`;
+    if (now !== size) { size = now; tell({ type: 'sized', w, h }); }
+  }
+  for (let line; (line = ui.take(0)); ) link.send(line);
+  for (let next; (next = ui.take(1)); ) showNext(JSON.parse(next));
+  const cursors = JSON.parse(ui.take(2));
+  for (const c of cursors) plane.panels.get(c.id)?.blocks.choose(c);
+  underlay(cursors);
+  const file = ui.take(3);
+  if (file) {
+    try { offline.saveShared(file, ui.take(4)); tell({ type: 'told', text: 'Handed to the browser to save' }); } catch (error) { tell({ type: 'told', text: error.message, bad: true }); }
+  }
+  if (ui.call('raven_settle', undefined, BigInt(Math.round(performance.now() * 1e6)))) soon();
+}
+
+// Whoever runs the host
+
+const encoded = document.getElementById('wasm');
+const bytes = Uint8Array.from(atob(encoded.textContent), (c) => c.charCodeAt(0));
+encoded.remove();
+let ready;
+const wasm = new Promise((resolve, reject) => { ready = { resolve, reject }; });
+
+const waiting = [];
+const page = {
+  line(text) {
+    // The program around the page is asked about a snapshot by its name.
+    if (link?.answer && text.includes('"opened"')) snapshot = JSON.parse(text).answer?.change?.snapshot_id ?? snapshot;
+    if (ui) hear(text); else waiting.push(text);
+  },
+  closed(why, { again } = {}) {
+    fail(why, true);
+    if (!again) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'act';
+    b.textContent = 'Load again';
+    b.onclick = again;
+    document.getElementById('error').append(b);
+  },
+  look(next) { given = next; look(); },
+  /** The page's own module, for a host in it. */
+  wasm: () => wasm,
+};
+
+async function begin() {
+  const adapter = adapters.find((a) => a.here());
+  if (!adapter) throw new Error('This page needs a program around it that runs `raven host`: open it with `raven serve`.');
+  wear();
+  const module = await WebAssembly.compile(bytes);
+  // A host in this module has one of its own: a fault in it is not the page's.
+  if (adapter.name === 'offline') ready.resolve({ exports: (await WebAssembly.instantiate(module, {})).exports });
+  link = await adapter.connect(page);
+  const { settings = {} } = link;
+  if (settings.look) given = settings.look;
+  await document.fonts?.ready;
+  wear();
+  document.title = settings.title ?? 'Raven';
+  await start({
+    wasm: bytes,
+    opened(opened, again) {
+      ui = opened;
+      draw = again;
+      const ok = ui.call('raven_start', JSON.stringify({
+        looks: looks(), base: settings.base ?? null, head: settings.head ?? null,
+        around: { queue: !!settings.queue, answers: !!link.answer, downloads: !!settings.downloads, who: settings.who ?? '' },
+      }));
+      if (!ok) throw new Error('The page couldn’t start');
+    },
+    framed,
+  });
+  if (settings.modals) addEventListener('beforeunload', (event) => { if (plane.unsaved) event.preventDefault(); });
+  for (const line of waiting.splice(0)) hear(line);
+  link.focus?.();
+}
+begin().catch((error) => { ready.reject(error); fail(error); });
+wasm.catch(() => {});

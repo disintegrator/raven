@@ -1,0 +1,469 @@
+/// The host of a shared file: it answers the page from what the file holds, with no checkout behind it.
+/// What a reader does is theirs, kept apart from the file, and never changes it. Decision 0009. The browser
+/// gives it bytes and keeps bytes for it (`browser/offline.js`), and decides nothing.
+namespace raven.web
+
+priv const KEPT_VERSION: u64 = 1
+/// Browsers keep about 5 MB for all local files together.
+priv const MAX_KEPT: u64 = 2_097_152
+priv const MAX_OWN: u64 = 2000
+priv const MAX_PAGE: u64 = 262_144
+
+priv const FIXED: str = "A shared review is a copy of what its author saw: this can’t be changed in it."
+
+/// What a reader did with the file. The browser keeps it, where other local pages may write too, so none
+/// of it is taken unchecked.
+@derive(std.Json)
+pub struct Kept {
+    pub version: u64
+    pub share: str
+    pub comments: Vec<raven.contract.Comment> = []
+    /// Comments of theirs that they deleted.
+    pub gone: Vec<str> = []
+    pub read: Vec<Read> = []
+    @std.Json(omit_empty) pub at: Option<raven.contract.Place> = .None
+    @std.Json(omit_empty) pub page: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Read { pub unit: str, pub viewed: bool }
+
+/// The reader, in every file this browser opens.
+@derive(std.Json)
+pub struct Reader { pub id: str, pub name: str = "" }
+
+pub struct Offline {
+    pub file: raven.contract.ShareFile
+    pub reader: Reader
+    /// Random, for this visit: two pages of one file never give the same id.
+    priv visit: str
+    priv next: u64 = 1
+    priv copies: u64 = 0
+    /// Goes up with every change to the reader's words, and how far they were told of.
+    priv words: u64 = 0
+    priv told: u64 = 0
+    pub kept: Kept
+    priv revision: u64
+    /// Paths and questions to their places in the file.
+    priv texts: Map<str, u64>
+    priv known: Map<str, u64>
+    /// Lines for the page, and what the browser should keep.
+    pub out: Vec<str> = []
+    pub changed: bool = false
+    pub renamed: bool = false
+}
+
+/// `seed` is random, and at least 32 hexadecimal digits.
+pub fn Offline.open(json: str, seed: str, reader: Option<str>, kept: Option<str>) -> Offline fails { NotShared } {
+    if seed.len() < 32 { fail NotShared { message: "The browser gave no random number." } }
+    let file = std.json.decode<raven.contract.ShareFile>(json) catch { std.json.Bad { .. } => fail NotShared { message: "This shared review is damaged, or was made by another version of Raven." } }
+    if file.format != raven.contract.SHARE_FORMAT || file.version != raven.contract.SHARE_VERSION { fail NotShared { message: "This review was shared by another version of Raven." } }
+    let who = Reader { id: "r${seed[..16]}" }
+    if reader is .Some(text) && (try std.json.decode<Reader>(text)) is .Ok(r) && r.id.len() == 17 && r.id.starts_with("r") && plain(r.id) {
+        who = Reader { id: r.id.clone(), name: raven.contract.clean_name(r.name) }
+    }
+    let texts: Map<str, u64> = Map.new()
+    for i in 0..file.contents.len() { texts.insert(file.contents[i].path.clone(), i) }
+    let known: Map<str, u64> = Map.new()
+    for i in 0..file.known.len() { known.insert(file.known[i].asked.clone(), i) }
+    let o = Offline { kept: Kept { version: KEPT_VERSION, share: file.id.clone() }, revision: file.review.revision + 1, file, reader: who, visit: seed[16..32].clone(), texts, known }
+    if kept is .Some(text) { o.bring(text) }
+    o.changed = false
+    o
+}
+
+@derive(std.Eq, std.Show)
+pub struct NotShared { pub message: str }
+
+priv fn plain(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z')) { return false } }
+    true
+}
+
+pub fn Offline.mine(o: Offline) -> str { "${o.reader.id}." }
+
+/// Joins what the browser kept to what is here: from the last visit, or from another page of the same file.
+pub fn Offline.bring(mut o: Offline, text: str) {
+    if text.len() > MAX_KEPT { return }
+    let .Ok(k) = try std.json.decode<Kept>(text) else { return }
+    if k.version != KEPT_VERSION || k.share != o.file.id { return }
+    for id in k.gone {
+        if o.kept.gone.len() < MAX_OWN && id.starts_with(o.mine()) && !o.kept.gone.contains(id) { o.kept.gone.push(id.clone()) }
+    }
+    for c in k.comments {
+        if !c.id.starts_with(o.mine()) || c.id.len() > 128 || !body_fits(c.body) { continue }
+        let .Ok(anchor) = try o.settle(c.anchor) else { continue }
+        let now = raven.contract.Comment { id: c.id.clone(), revision: c.revision, anchor, body: c.body.clone(), sent: false, outdated: false, at_ms: c.at_ms, author: .None }
+        if o.kept.comments.find_index({ h => h.id == c.id }) is .Some(i) {
+            if c.revision > o.kept.comments[i].revision { o.kept.comments[i] = now }
+        } else if o.kept.comments.len() < MAX_OWN { o.kept.comments.push(now) }
+    }
+    let gone = o.kept.gone.clone()
+    o.kept.comments.retain { c => !gone.contains(c.id) }
+    for r in k.read {
+        if o.has_unit(r.unit) && o.kept.read.find_index({ h => h.unit == r.unit }) is .None { o.kept.read.push(r.clone()) }
+    }
+    if o.kept.at is .None && k.at is .Some(p) && o.has_file(p.path) { o.kept.at = .Some(p.clone()) }
+    if o.kept.page is .None && k.page is .Some(p) && p.len() <= MAX_PAGE { o.kept.page = .Some(p.clone()) }
+    o.revision += 1
+    o.changed = true
+}
+
+/// What the browser should keep, or nothing when it is more than one should.
+pub fn Offline.to_keep(o: Offline) -> str {
+    let text = std.json.encode(o.kept)
+    if text.len() > MAX_KEPT { "" } else { text }
+}
+
+priv fn Offline.has_file(o: Offline, path: str) -> bool {
+    for f in o.file.change.files { if f.path == path { return true } }
+    false
+}
+
+priv fn Offline.unit(o: Offline, key: str) -> Option<raven.contract.Unit> {
+    for f in o.file.change.files { for u in f.units { if u.key == key { return .Some(u.clone()) } } }
+    .None
+}
+
+priv fn Offline.has_unit(o: Offline, key: str) -> bool { o.unit(key) is .Some(_) }
+
+priv fn body_fits(body: str) -> bool { !body.trim().is_empty() && body.len() <= LONGEST }
+
+@derive(std.Eq, std.Show)
+priv struct No { code: raven.contract.FailureCode, message: str }
+
+priv fn no(code: raven.contract.FailureCode, message: str) -> No { No { code, message: message.clone() } }
+
+/// The anchor with its lines quoted from the file.
+priv fn Offline.settle(o: Offline, a: raven.contract.Anchor) -> raven.contract.Anchor fails { No } {
+    for f in o.file.change.files {
+        if f.path != a.path { continue }
+        let there = false
+        for u in f.units { if u.key == a.unit { there = true } }
+        if !there { fail no(.NotFound, "The change has no such part of ${a.path}.") }
+        let out = a.clone()
+        out.quote = ""
+        let .Some(i) = o.texts.lookup(a.path) else {
+            if a.lines.start != 0 || a.lines.end != 0 { fail no(.BadRequest, "${a.path} has no lines to show.") }
+            return out
+        }
+        let lines = lines_of((if a.side is .Head { o.file.contents[i].head.clone() } else { o.file.contents[i].base.clone() }) ?? "")
+        if a.lines.start == 0 || a.lines.end < a.lines.start || a.lines.end > lines.len() { fail no(.BadRequest, "${a.path} has no such lines on that side.") }
+        for n in a.lines.start..a.lines.end + 1 {
+            if n > a.lines.start { out.quote.push("\n") }
+            out.quote.push(lines[n - 1])
+            if out.quote.len() > LONGEST { fail no(.BadRequest, "That is too much code for one comment. Choose fewer lines.") }
+        }
+        return out
+    }
+    fail no(.NotFound, "${a.path} isn’t in the change.")
+}
+
+/// The author's comments, which are sent and stay as they are, and the reader's.
+priv fn Offline.comments(o: Offline) -> Vec<raven.contract.Comment> {
+    let out: Vec<raven.contract.Comment> = []
+    let signed = if o.reader.name.is_empty() { "A reader" } else { o.reader.name.clone() }
+    for c in o.file.review.comments {
+        let own = c.id.starts_with(o.mine())
+        if own && (o.kept.gone.contains(c.id) || o.kept.comments.find_index({ k => k.id == c.id }) is .Some(_)) { continue }
+        let shown = c.clone()
+        shown.sent = !own
+        if own && !o.reader.name.is_empty() { shown.author = .Some(signed.clone()) }
+        out.push(shown)
+    }
+    for c in o.kept.comments {
+        let shown = c.clone()
+        shown.author = .Some(signed.clone())
+        out.push(shown)
+    }
+    out
+}
+
+pub fn Offline.review(o: Offline) -> raven.contract.Review {
+    let marks: Vec<raven.contract.Mark> = []
+    for m in o.file.review.marks { if o.kept.read.find_index({ r => r.unit == m.unit }) is .None { marks.push(m.clone()) } }
+    for r in o.kept.read {
+        if r.viewed && o.unit(r.unit) is .Some(u) { marks.push(raven.contract.Mark { unit: r.unit.clone(), fingerprint: u.fingerprint.clone(), state: .Viewed }) }
+    }
+    raven.contract.Review {
+        revision: o.revision, marks, comments: o.comments(), outgoing: [],
+        at: if o.kept.at is .Some(p) { .Some(p.clone()) } else { o.file.review.at.clone() },
+        ..o.file.review.clone()
+    }
+}
+
+/// One line of the page's, answered with one line. `now_ms` is the browser's clock.
+pub fn Offline.line(mut o: Offline, text: str, now_ms: u64) {
+    let .Ok(request) = try std.json.decode<raven.contract.Request>(text) else { return }
+    let message: raven.contract.Message = match try o.answer(request.command, now_ms) {
+        .Ok(answer) => .Answer { id: request.id, answer },
+        .Err(why) => .Failed { id: request.id, code: why.code, message: why.message },
+    }
+    o.out.push(std.json.encode(message))
+}
+
+/// When the browser refused to keep something. Says it to the reader once for each thing they wrote.
+pub fn Offline.not_kept(mut o: Offline) {
+    if o.told == o.words { return }
+    o.told = o.words
+    o.out.push(std.json.encode(raven.contract.Message.Failed { id: 0, code: .Failed, message: "This browser keeps nothing for this file. Save a copy before you close it, or what you wrote is lost." }))
+}
+
+priv fn Offline.touch(mut o: Offline) -> raven.contract.Answer {
+    o.revision += 1
+    o.changed = true
+    .Review { review: o.review() }
+}
+
+priv fn Offline.find(o: Offline, command: raven.contract.Command) -> Option<raven.contract.Answer> {
+    let .Some(i) = o.known.lookup(raven.contract.asked_as(command, o.file.change.snapshot_id)) else { return .None }
+    .Some(o.file.known[i].answer.clone())
+}
+
+priv fn Offline.answer(mut o: Offline, command: raven.contract.Command, now_ms: u64) -> raven.contract.Answer fails { No } {
+    match command {
+        .Open { .. } => .Opened {
+            change: o.file.change.clone(), review: o.review(),
+            page: if o.kept.page is .Some(p) { .Some(p.clone()) } else { o.file.page.clone() },
+            shared: .Some(raven.contract.SharedBy { title: o.file.title.clone(), by: o.file.by.clone(), at_ms: o.file.at_ms, copied_by: o.file.copied_by.clone(), name: o.reader.name.clone(), mine: o.mine() }),
+        },
+        .ReadFile { path, .. } => {
+            let .Some(i) = o.texts.lookup(path) else { fail no(.Unavailable, if o.has_file(path) { "$path has no text to show." } else { "$path wasn’t part of the review that was shared." }) }
+            .File { snapshot_id: o.file.change.snapshot_id.clone(), file: o.file.contents[i].clone() }
+        },
+        .SetViewed { unit, fingerprint, viewed, .. } => {
+            let .Some(u) = o.unit(unit) else { fail no(.NotFound, "The change has no such part.") }
+            if u.fingerprint != fingerprint { fail no(.Conflict, "It reads otherwise than what was marked.") }
+            o.kept.read.retain { r => r.unit != unit }
+            o.kept.read.push(Read { unit: unit.clone(), viewed })
+            o.touch()
+        },
+        .SaveComment { id, revision, anchor, body, .. } => {
+            if !body_fits(body) { fail no(.BadRequest, "A comment has some text, and at most 64 KiB.") }
+            let settled = o.settle(anchor)?
+            let comment = raven.contract.Comment { id: "", revision: 1, anchor: settled, body: body.clone(), sent: false, outdated: false, at_ms: now_ms, author: .None }
+            if id is .Some(which) {
+                let was = o.own(which, revision)?
+                comment.id = which.clone()
+                comment.revision = was + 1
+                o.kept.comments.retain { c => c.id != which }
+            } else {
+                comment.id = "${o.mine()}${o.visit}.${o.next}"
+                o.next += 1
+            }
+            if o.kept.comments.len() >= MAX_OWN { fail no(.BadRequest, "That is as many comments as one reader’s copy holds.") }
+            o.kept.comments.push(comment)
+            o.words += 1
+            o.touch()
+        },
+        .Delete { id, revision } => {
+            let _ = o.own(id, .Some(revision))?
+            o.kept.comments.retain { c => c.id != id }
+            o.kept.gone.push(id.clone())
+            o.words += 1
+            o.touch()
+        },
+        .GoTo { place, .. } => {
+            if !o.has_file(place.path) { fail no(.NotFound, "${place.path} wasn’t part of the review that was shared.") }
+            o.kept.at = .Some(place.clone())
+            o.touch()
+        },
+        .SavePage { page } => {
+            if page.len() > MAX_PAGE { fail no(.BadRequest, "That is more than the page may keep.") }
+            o.kept.page = .Some(page.clone())
+            o.changed = true
+            .Done
+        },
+        .SignAs { name } => {
+            o.reader.name = raven.contract.clean_name(name)
+            o.renamed = true
+            o.touch()
+        },
+        .Share { .. } => o.saved_copy(now_ms)?,
+        .ReadLines { path, side, start, end, .. } => o.lines(path, side ?? .Head, start, end)?,
+        .LookEverywhere { snapshot_id, from, name } => {
+            if o.find(command) is .Some(answer) { return answer }
+            o.find(.LookUp { snapshot_id: snapshot_id.clone(), from: from.clone(), name: name.clone() }) ?? fail no(.Unavailable, "$name wasn’t looked up in the review that was shared, so there is nothing to show for it here.")
+        },
+        .LookUp { name, .. } => o.find(command) ?? fail no(.Unavailable, "$name wasn’t looked up in the review that was shared, so there is nothing to show for it here."),
+        .LookUpPrecisely { .. } => o.find(command) ?? raven.contract.Answer.Precise { precise: .NoServer { why: raven.contract.NoServer { message: "A shared review holds what its author looked up, and no language server.", own: .None, fault: false } } },
+        .Cancel { .. } => .Done,
+        // The reader's own words weren't there to be drawn: they show as they were typed.
+        .Render { text } => o.find(command) ?? raven.contract.Answer.Rendered { markdown: typed(text) },
+        .Draw { .. } => o.find(command) ?? fail no(.Unavailable, "This diagram wasn’t drawn when the review was shared."),
+        .Blame { .. } | .History { .. } => o.find(command) ?? fail no(.Unavailable, "This history wasn’t part of the review that was shared."),
+        .Commit { .. } | .CommitFile { .. } => o.find(command) ?? fail no(.Unavailable, "This commit wasn’t opened in the review that was shared."),
+        .PullRequest { .. } => o.find(command) ?? raven.contract.Answer.PullRequest { pull_request: .None },
+        .SinceViewed { .. } => o.find(command) ?? fail no(.Unavailable, "What was seen before wasn’t part of the review that was shared."),
+        _ => fail no(.Unavailable, FIXED),
+    }
+}
+
+/// The revision of a comment that is the reader's to change.
+priv fn Offline.own(o: Offline, id: str, revision: Option<u64>) -> u64 fails { No } {
+    if !id.starts_with(o.mine()) { fail no(.Unavailable, "That comment is its writer’s: it can’t be changed in a copy.") }
+    for c in o.comments() {
+        if c.id != id { continue }
+        if revision != .Some(c.revision) { fail no(.Conflict, "It was changed somewhere else since.") }
+        return c.revision
+    }
+    fail no(.NotFound, "That comment is gone.")
+}
+
+/// Lines of a file of the change, or those that were shared of another.
+priv fn Offline.lines(o: Offline, path: str, side: raven.contract.SideName, start: u64, end: u64) -> raven.contract.Answer fails { No } {
+    if o.texts.lookup(path) is .Some(i) {
+        let c: view raven.contract.FileContent = o.file.contents[i]
+        if side is .Head { if c.head is .None { fail no(.NotFound, "$path isn’t there on that side.") } } else if c.base is .None { fail no(.NotFound, "$path isn’t there on that side.") }
+        let all = lines_of((if side is .Head { c.head.clone() } else { c.base.clone() }) ?? "")
+        return .Excerpt { excerpt: cut(path, side, 1, all, if side is .Head { c.head_tokens.clone() } else { c.base_tokens.clone() }, all.len(), true, start, end) }
+    }
+    // The one that has most of what was asked for.
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    for i in 0..o.file.excerpts.len() {
+        let e: view raven.contract.Excerpt = o.file.excerpts[i]
+        if e.path != path || !(e.side == side) { continue }
+        let from = std.num.max(e.start, start)
+        let to = std.num.min(e.start + e.lines.len(), std.num.min(end, 1_000_000_000) + 1)
+        if to > from && to - from > most { most = to - from; best = .Some(i) }
+    }
+    let .Some(i) = best else { fail no(.Unavailable, "These lines weren’t part of the review that was shared.") }
+    let e: view raven.contract.Excerpt = o.file.excerpts[i]
+    .Excerpt { excerpt: cut(path, side, e.start, e.lines, e.tokens, e.total, e.changed, start, end) }
+}
+
+/// Lines `start` to `end` out of `lines`, which begin at line `first`.
+priv fn cut(path: str, side: raven.contract.SideName, first: u64, lines: Vec<str>, tokens: Option<raven.contract.Tokens>, total: u64, changed: bool, start: u64, end: u64) -> raven.contract.Excerpt {
+    let from = std.num.max(std.num.max(start, 1), first)
+    let out: Vec<str> = []
+    let runs: Vec<Vec<u32>> = []
+    for i in 0..lines.len() {
+        let n = first + i
+        if n < from { continue }
+        if n > end { break }
+        out.push(lines[i].clone())
+        if tokens is .Some(t) { runs.push(if i < t.lines.len() { t.lines[i].clone() } else { [] }) }
+    }
+    raven.contract.Excerpt { path: path.clone(), side, start: from, lines: out, tokens: if tokens is .Some(_) { .Some(raven.contract.Tokens { lines: runs }) } else { .None }, total, changed }
+}
+
+/// Text as it was typed, in paragraphs.
+priv fn typed(text: str) -> raven.contract.Markdown {
+    let pieces: Vec<raven.contract.Piece> = [.Start { tag: .P }]
+    let fresh = true
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !fresh { pieces.push(.End); pieces.push(.Start { tag: .P }) }
+            fresh = true
+            continue
+        }
+        if !fresh { pieces.push(.Break) }
+        pieces.push(.Text { text: line.clone() })
+        fresh = false
+    }
+    pieces.push(.End)
+    raven.contract.Markdown { pieces }
+}
+
+/// The file again, with the reader's comments among the author's: what they send back. It is a file of its
+/// own, and still says which review it came from.
+priv fn Offline.saved_copy(mut o: Offline, now_ms: u64) -> raven.contract.Answer fails { No } {
+    o.copies += 1
+    let file = o.file.clone()
+    let name = o.reader.name.clone()
+    file.id = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("${file.id}/${o.reader.id}/${o.visit}/${o.copies}")))[..32].clone()
+    file.copied_by = .Some(if name.is_empty() { "A reader" } else { name.clone() })
+    file.at_ms = now_ms
+    file.review.comments = o.comments()
+    let data = std.json.encode(file)
+    if data.len() > raven.contract.MAX_SHARE_BYTES { fail no(.BadRequest, "With your comments this is more than one file may hold. Delete some of them.") }
+    .Shared { name: raven.contract.share_name("${file.title} $name"), data }
+}
+
+// What the browser calls. Each handle is one file.
+
+@derive(std.Json)
+priv struct Beginning { seed: str, reader: Option<str>, kept: Option<str> }
+
+priv struct Desk { host: Option<Offline> = .None, data: str = "", giving: str = "" }
+
+/// Takes the file's data. The handle is good for `raven_offline_begin`.
+@export("raven_offline_open")
+pub fn raven_offline_open(bytes: [u8]) -> u64 {
+    let text = std.text.from_utf8_slice(bytes) ?? return 0
+    std.hot.box_new<Desk>(Desk { data: text.clone() })
+}
+
+/// 0 when the page can start. Otherwise the bytes of the reason, for `raven_offline_copy`.
+@export("raven_offline_begin")
+pub fn raven_offline_begin(handle: u64, bytes: [u8]) -> u32 {
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    let given = std.json.decode_bytes<Beginning>(bytes) catch { std.json.Bad { .. } => Beginning { seed: "", reader: .None, kept: .None } }
+    let data = std.mem.take(mut d.data)
+    d.giving = ""
+    match try Offline.open(data, given.seed, given.reader, given.kept) {
+        .Ok(o) => { d.host = .Some(o) },
+        .Err(why) => { d.giving = why.message },
+    }
+    d.giving.len().to_u32()
+}
+
+/// A line of the page's.
+@export("raven_offline_line")
+pub fn raven_offline_line(handle: u64, now_ms: u64, bytes: [u8]) {
+    let text = std.text.from_utf8_slice(bytes) ?? return
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    if std.mem.take(mut d.host) is .Some(now) {
+        now.line(text, now_ms)
+        d.host = .Some(now)
+    }
+}
+
+/// What another page of the same file kept since.
+@export("raven_offline_bring")
+pub fn raven_offline_bring(handle: u64, bytes: [u8]) {
+    let text = std.text.from_utf8_slice(bytes) ?? return
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    if std.mem.take(mut d.host) is .Some(now) {
+        now.bring(text)
+        d.host = .Some(now)
+    }
+}
+
+/// Readies something to be copied out, and says how many bytes it is: 0 a line for the page, 1 what to
+/// keep for this file, 2 the reader, both when they changed, 3 what this file is kept under. With 4 the
+/// browser says that it couldn't keep it: the page is told, and `1` comes back if words would be lost. 5 is what to call the page.
+@export("raven_offline_take")
+pub fn raven_offline_take(handle: u64, what: u32) -> u32 {
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    d.giving = ""
+    if std.mem.take(mut d.host) is .Some(now) {
+        if what == 0 { d.giving = now.out.remove(0) ?? "" }
+        if what == 1 && now.changed {
+            now.changed = false
+            d.giving = now.to_keep()
+            if d.giving.is_empty() { now.not_kept() }
+        }
+        if what == 2 && now.renamed { now.renamed = false; d.giving = std.json.encode(now.reader) }
+        if what == 3 { d.giving = "raven.share.${now.file.id}" }
+        if what == 5 { d.giving = "${now.file.title}, reviewed by ${now.file.by}" }
+        if what == 4 { now.not_kept(); if now.words > 0 { d.giving = "1" } }
+        d.host = .Some(now)
+    }
+    d.giving.len().to_u32()
+}
+
+@export("raven_offline_copy")
+pub fn raven_offline_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    let n = d.giving.len()
+    if out.len() < n { return 0u32 }
+    for i in 0..n { out[i] = d.giving.byte(i) }
+    n.to_u32()
+}

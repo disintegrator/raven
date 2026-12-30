@@ -1,0 +1,156 @@
+/// What people and agents say of the code, as blocks: comments, questions, notes, and what is being written.
+namespace raven.web
+
+pub fn lines_label(a: raven.contract.Anchor) -> str {
+    let was = if a.side is .Base { " before the change" } else { "" }
+    if a.lines.start == 0 { "the file" } else { "${span(a.lines)}$was" }
+}
+
+/// `An agent` starts a sentence; in one it doesn’t.
+pub fn in_sentence(who: str) -> str { if who.starts_with("An ") { "an ${who[3..]}" } else { who.clone() } }
+
+pub fn span(l: raven.contract.Lines) -> str { if l.start == l.end { "line ${l.start}" } else { "lines ${l.start}–${l.end}" } }
+
+/// `elsewhere` when it doesn't stand under its lines: then it says which they are, and how they read.
+priv fn show_action(m: Model, a: raven.contract.Anchor, outdated: bool) -> Option<Action> {
+    if m.screen is .File || outdated || a.lines.start == 0 || file_index(m, a.path) is .None { return .None }
+    .Some(Action { label: "Show", message: .Go { place: raven.contract.Place { path: a.path.clone(), side: a.side, line: a.lines.end } } })
+}
+
+priv fn where_said(m: Model, whose: str, a: raven.contract.Anchor) -> str {
+    if m.screen is .File { "$whose on ${lines_label(a)}" } else { "$whose on ${a.path}, ${lines_label(a)}" }
+}
+
+pub fn comment_block(m: Model, c: raven.contract.Comment, elsewhere: bool) -> Block {
+    let actions: Vec<Action> = []
+    if elsewhere && show_action(m, c.anchor, c.outdated) is .Some(a) { actions.push(a) }
+    let held = is_outgoing(m, .Comment)
+    if !c.sent && is_mine(m, c) && !held {
+        actions.push(Action { label: "Edit", message: .Rewrite { question: false, id: c.id.clone() } })
+        actions.push(Action { label: "Delete", message: .Delete { id: c.id.clone(), revision: c.revision } })
+    }
+    let whose = if c.author is .Some(by) { "$by’s comment" } else { "Comment" }
+    Block.Thread {
+        id: "said:${c.id}", question: false, label: where_said(m, whose, c.anchor),
+        tag: if c.outdated { "Outdated" } else if m.shared is .Some(_) { "" } else if c.sent { "Sent" } else if held { "Waiting to be taken" } else { "Not sent" },
+        quote: if elsewhere { c.anchor.quote.clone() } else { "" }, body: c.body.clone(), at_ms: c.at_ms, reply: .None, actions,
+    }
+}
+
+priv fn asked_state(m: Model, q: raven.contract.Question) -> str {
+    if q.reply is .Some(_) { "" } else if q.sent { "Waiting for an answer" } else if is_outgoing(m, .Ask) { "Waiting to be taken" } else if m.shared is .Some(_) { "" } else { "Not asked yet" }
+}
+
+priv fn asked_actions(m: Model, q: raven.contract.Question) -> Vec<Action> {
+    let actions: Vec<Action> = []
+    if m.shared is .Some(_) { return actions }
+    if !q.sent && !is_outgoing(m, .Ask) {
+        actions.push(Action { label: "Edit", message: .Rewrite { question: true, id: q.id.clone() } })
+        actions.push(Action { label: "Delete", message: .Delete { id: q.id.clone(), revision: q.revision } })
+    }
+    if q.sent && q.reply is .None { actions.push(Action { label: "Ask again", message: .Prepare { decision: .Ask, again: [q.id.clone()] }, title: "For when whoever had it is gone" }) }
+    actions
+}
+
+priv fn reply_of(m: Model, q: raven.contract.Question) -> Option<Said> {
+    if q.reply is .Some(r) { .Some(Said { text: rich(m, r.body), author: if r.author.name.is_empty() { "The agent" } else { r.author.name.clone() }, at_ms: r.at_ms }) } else { .None }
+}
+
+pub fn question_block(m: Model, q: raven.contract.Question, a: raven.contract.Anchor, elsewhere: bool) -> Block {
+    let actions: Vec<Action> = []
+    if elsewhere && show_action(m, a, q.outdated) is .Some(go) { actions.push(go) }
+    for x in asked_actions(m, q) { actions.push(x.clone()) }
+    let state = asked_state(m, q)
+    Block.Thread {
+        id: "said:${q.id}", question: true, label: where_said(m, "Question", a), tag: if q.outdated { "Outdated" } else { state },
+        quote: if elsewhere { a.quote.clone() } else { "" }, body: q.body.clone(), at_ms: q.at_ms, reply: reply_of(m, q), actions,
+    }
+}
+
+/// The questions under a note or a summary.
+priv fn talk(m: Model, on: raven.contract.NoteRef) -> Vec<Asked> {
+    let out: Vec<Asked> = []
+    for i in thread_on(m, on) {
+        let q: view raven.contract.Question = m.review.questions[i]
+        if q.outdated || rewriting(m, q.id) { continue }
+        out.push(Asked { body: q.body.clone(), state: asked_state(m, q), reply: reply_of(m, q), actions: asked_actions(m, q) })
+    }
+    out
+}
+
+pub fn draft_block(m: Model, d: Draft, elsewhere: bool) -> Block {
+    let whose = match d.kind { .Comment => "Comment on", .Question => "Ask about", .Note => "Note on" }
+    let place = if d.on is .Some(_) { "" } else { lines_label(d.anchor) }
+    let others: Vec<Action> = []
+    if d.lost { others.push(Action { label: "Put it on the chosen lines", message: .Aim { draft: d.n } }) }
+    others.push(Action { label: if d.id is .Some(_) { "Cancel" } else { "Discard" }, message: .Discard { draft: d.n }, off: d.saving })
+    Block.Draft {
+        id: "draft:${d.n}", draft: d.n,
+        label: if d.on is .Some(o) { if o.note is .Some(_) { "Follow up on this note" } else { "Follow up on this explanation" } } else if m.screen is .File { "$whose $place" } else { "$whose ${d.anchor.path}, $place" },
+        quote: if elsewhere { d.anchor.quote.clone() } else { "" },
+        text: d.text.clone(),
+        hint: match d.kind { .Comment => "What should change, or what did you notice?", .Question => "What do you want to know?", .Note => "What is worth knowing here? `code` in backticks." },
+        saving: d.saving, fault: d.fault.clone(),
+        save: Action { label: if d.id is .Some(_) { "Save" } else { match d.kind { .Comment => "Add comment", .Question => "Add question", .Note => "Add note" } }, message: .Save { draft: d.n }, main: true, off: d.saving },
+        others,
+    }
+}
+
+/// A note, wherever its lines are shown.
+pub fn note_block(m: Model, q: raven.contract.Inquiry, n: u64) -> Block {
+    let s: view raven.contract.Note = q.stops[n]
+    let ref_to = raven.contract.NoteRef { inquiry: q.id.clone(), note: .Some(s.id.clone()) }
+    let actions: Vec<Action> = []
+    if takes_question(m, ref_to) { actions.push(Action { label: "Follow up", message: .FollowUp { on: ref_to.clone() } }) }
+    if n + 1 < q.stops.len() { actions.push(Action { label: "Next stop", message: .Walk { inquiry: q.id.clone(), stop: .Some(n + 1) }, main: m.walking == q.id }) } else if q.stops.len() > 1 { actions.push(Action { label: "Back to the start", message: .Walk { inquiry: q.id.clone(), stop: .None } }) }
+    if m.shared is .None && s.author.by is .Reviewer { actions.push(Action { label: "Remove", message: .RemoveNote { inquiry: q.id.clone(), note: s.id.clone() } }) }
+    let at = if s.lines is .Some(l) { span(l) } else { "this file" }
+    Block.Note {
+        id: "note:${q.id}:${s.id}",
+        label: if q.stops.len() == 1 { "${q.title}: $at" } else { "${q.title}, ${n + 1} of ${q.stops.len()}: $at" },
+        author: s.author.name.clone(),
+        stale: if !s.outdated { "" } else if s.lines is .Some(_) { "These lines have changed since this was written. They read:\n${s.quote}" } else { "This file has gone since this was written." },
+        body: s.body.clone(), thread: talk(m, ref_to), actions,
+    }
+}
+
+/// The panel a line of inquiry opens with.
+pub fn inquiry_blocks(m: Model, id: str, mut out: Vec<Block>) {
+    let .Some(i) = inquiry_at(m, id) else { note_line(mut out, "gone", "This line of inquiry is no longer in the review.", false); return }
+    let q: view raven.contract.Inquiry = m.review.inquiries[i]
+    out.push(.Title { id: "title", text: q.title.clone(), detail: "Written by ${in_sentence(q.author.name)}. It explains, and asks nothing of you." })
+    let summary = q.summary.clone() ?? ""
+    if !summary.is_empty() { out.push(.Markdown { id: "summary", text: rich(m, summary) }) }
+    let on = raven.contract.NoteRef { inquiry: q.id.clone(), note: .None }
+    let said = talk(m, on)
+    let ask: Vec<Action> = if takes_question(m, on) && q.summary is .Some(_) { [Action { label: "Follow up on this", message: .FollowUp { on: on.clone() } }] } else { [] }
+    if !said.is_empty() || !ask.is_empty() { out.push(.Talk { id: "talk", label: "", was: "", thread: said, actions: ask }) }
+    for d in m.drafts { if d.on is .Some(o) && o.inquiry == q.id && o.note is .None { out.push(draft_block(m, d, false)) } }
+    // A thread outlives its note, which it keeps as it read.
+    for x in m.review.questions {
+        if !x.outdated || rewriting(m, x.id) { continue }
+        if x.about is .Note { on: o, was } && o.inquiry == q.id {
+            let at = if was.path is .Some(p) { if was.lines is .Some(l) { " on $p, ${span(l)}" } else { " on $p" } } else { "" }
+            out.push(.Talk { id: "gone:${x.id}", label: "Asked under a note$at that has since been taken out or written anew. It read:", was: was.text.clone(), thread: [Asked { body: x.body.clone(), state: asked_state(m, x), reply: reply_of(m, x), actions: asked_actions(m, x) }], actions: [] })
+        }
+    }
+    out.push(.Heading { id: "stops", text: if q.numbered { "Walk it in this order" } else { "Where it goes" }, count: count(q.stops.len(), "stop", "stops") })
+    let items: Vec<Item> = []
+    for n in 0..q.stops.len() {
+        let s: view raven.contract.Note = q.stops[n]
+        let at = if s.lines is .Some(l) { ", ${span(l)}" } else { "" }
+        items.push(Item { label: if q.numbered { "${n + 1}. ${s.path}$at" } else { "${s.path}$at" }, detail: short_of(s.body, 160), tag: if s.outdated { "changed since" } else { "" }, message: .Some(.Walk { inquiry: q.id.clone(), stop: .Some(n) }) })
+    }
+    out.push(.Places { id: "places", items })
+    let actions: Vec<Action> = []
+    if !q.stops.is_empty() { actions.push(Action { label: "Go to the first stop", message: .Walk { inquiry: q.id.clone(), stop: .Some(0) }, main: true }) }
+    if m.shared is .None { actions.push(Action { label: "Remove it from this review", message: .RemoveInquiry { id: q.id.clone() } }) }
+    out.push(.Actions { id: "do", actions })
+}
+
+/// A follow-up being written stands under its note.
+pub fn follow_ups(m: Model, inquiry: str, note: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for d in m.drafts { if d.on is .Some(o) && o.inquiry == inquiry && o.note == .Some(note.clone()) { out.push(draft_block(m, d, false)) } }
+    out
+}

@@ -12,16 +12,16 @@ const { values: args } = parseArgs({
   options: { repo: { type: 'string', default: '.' }, base: { type: 'string' }, head: { type: 'string' }, state: { type: 'string' }, port: { type: 'string', default: '0' } },
 });
 // Fixed when this starts. Nothing a page says is a path to run, or to read a checkout from.
-const raven = join(import.meta.dir, '../out/raven');
-const page = join(import.meta.dir, 'dist/page.html');
+const raven = process.env.RAVEN_BIN ?? join(import.meta.dir, '../out/raven');
+const page = process.env.RAVEN_PAGE ?? join(import.meta.dir, 'dist/page.html');
 for (const [file, make] of [[raven, 'blood/check.sh'], [page, 'bun blood/web/build.ts']] as const) {
   if (!existsSync(file)) { console.error(`${file} isn't built: ${make}`); process.exit(1); }
 }
 const repo = realpathSync(args.repo);
 const token = randomBytes(24).toString('hex');
 const LIMIT = 1 << 20; // a request, by the host's own rule
-/** What the reviewer's page may ask. `reply` is an agent's. */
-const COMMANDS = new Set(['open', 'read_file', 'set_viewed', 'save_comment', 'ask', 'delete', 'look_up', 'go_to', 'prepare', 'ack']);
+/** What only an agent may say. The host refuses it from here too. */
+const AGENTS = new Set(['take', 'took', 'reply', 'put_inquiry', 'fold', 'show_as']);
 
 const nonce = () => randomBytes(16).toString('base64');
 const common = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' };
@@ -47,7 +47,7 @@ addEventListener('message', e => {
   socket.onopen = () => { for (const line of waiting) socket.send(line) }
   socket.onmessage = ({ data }) => port1.postMessage(data)
   socket.onclose = ({ reason }) => port1.postMessage({ closed: reason || 'Raven stopped. Start it again and reload; copy what you were writing first.' })
-  frame.contentWindow.postMessage({ raven: 1, ...settings }, '*', [port2])
+  frame.contentWindow.postMessage({ raven: 1, settings }, '*', [port2])
   frame.focus()
 })
 </script>`;
@@ -57,7 +57,9 @@ addEventListener('message', e => {
 /** The page has no origin and can reach nothing: only the port it is given. */
 function inner(): Response {
   const n = nonce();
-  const html = readFileSync(page, 'utf8').replace('<script>', () => `<script nonce="${n}">`);
+  const html = readFileSync(page, 'utf8')
+    .replace('<!--raven:data-->', () => '<script type="application/json" id="raven-data">{"dev":true}</script>')
+    .replace('<script>', () => `<script nonce="${n}">`);
   return new Response(html, { headers: { ...common, 'content-security-policy': `sandbox ${SANDBOX}; default-src 'none'; script-src 'nonce-${n}' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; frame-ancestors http://${host()}; base-uri 'none'; form-action 'none'` } });
 }
 
@@ -117,7 +119,7 @@ const server = Bun.serve<Data>({
     message(ws, data) {
       try {
         const { id, command } = JSON.parse(String(data));
-        if (!Number.isSafeInteger(id) || !COMMANDS.has(command?.type)) throw new Error('not a request of the page');
+        if (!Number.isSafeInteger(id) || typeof command?.type !== 'string' || AGENTS.has(command.type)) throw new Error('not a request of the page');
         // What is compared was settled when this started.
         if (command.type === 'open') Object.assign(command, { base: args.base ?? null, head: args.head ?? null });
         ws.data.child?.stdin?.write(`${JSON.stringify({ id, command })}\n`);

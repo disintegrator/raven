@@ -1,0 +1,263 @@
+/// The code of a panel as rows: Git's own lines, what is left out between them, and what an agent folded.
+namespace raven.web
+
+/// A line of code, or a row that stands for some.
+pub struct Line {
+    pub kind: raven.contract.RowKind
+    pub base: Option<u64>
+    pub head: Option<u64>
+    pub text: str
+    /// Stands above it: lines left out.
+    pub gap: Option<Gap> = .None
+    /// It is no line, but changed lines an agent folded away.
+    pub fold: Option<Folded> = .None
+}
+
+/// Lines left out, `from` to `to` at head (at base for a file that is gone).
+@derive(std.Json)
+pub struct Gap { pub from: u64, pub to: u64, pub section: str }
+
+/// Folds side by side for the same reason are one row: a line removed, and the one in its place.
+@derive(std.Json)
+pub struct Folded {
+    pub ids: Vec<str>
+    pub added: u64
+    pub removed: u64
+    pub why: str
+    /// The first line that is folded.
+    pub base: Option<u64>
+    pub head: Option<u64>
+}
+
+/// A panel's code: what is chosen in it, and what the reviewer opened.
+pub struct Code {
+    pub rows: Vec<Line> = []
+    /// The lines chosen: the end that moves, and the one that stays.
+    pub at: u64 = 0
+    pub from: u64 = 0
+    /// Goes up when the browser has to bring `at` into view.
+    pub reveal: u64 = 0
+    /// Where to go once the text is here.
+    pub goal: Option<raven.contract.Place> = .None
+    pub word: str = ""
+    pub qualifier: str = ""
+    pub column: u64 = 0
+    /// Folds opened, and lines shown that were left out.
+    pub opened: Vec<str> = []
+    pub shown: Vec<raven.contract.Lines> = []
+}
+
+pub fn line_at(row: Line, side: raven.contract.SideName) -> Option<u64> { if side is .Head { row.head } else { row.base } }
+
+/// A file's lines, without the empty one after a last newline.
+pub fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            out.push(text[from..i].clone())
+            from = i + 1
+        }
+    }
+    if from < text.len() { out.push(text[from..text.len()].clone()) }
+    out
+}
+
+/// Every line of a file, the removed ones where they stood. A file that is gone has base lines only.
+pub fn all_rows(c: raven.contract.FileContent) -> Vec<Line> {
+    let rows: Vec<Line> = []
+    let gone = c.head is .None
+    let all: Vec<str> = lines_of(if gone { c.base ?? "" } else { c.head ?? "" })
+    let base: u64 = 0
+    let head: u64 = 0
+    for h in c.hunks {
+        // Git names the line before a side that has none of the hunk's lines.
+        let upto = if h.head_count == 0 { h.head_start } else { h.head_start - 1 }
+        if !gone {
+            while head < upto && head < all.len() {
+                rows.push(Line { kind: .Context, base: .Some(base + 1), head: .Some(head + 1), text: all[head].clone() })
+                base += 1
+                head += 1
+            }
+        }
+        for row in h.rows {
+            if row.base is .Some(n) { base = n }
+            if row.head is .Some(n) { head = n }
+            rows.push(Line { kind: row.kind, base: row.base, head: row.head, text: row.text.clone() })
+        }
+    }
+    if gone {
+        while base < all.len() {
+            rows.push(Line { kind: .Context, base: .Some(base + 1), head: .None, text: all[base].clone() })
+            base += 1
+        }
+        return rows
+    }
+    while head < all.len() {
+        rows.push(Line { kind: .Context, base: .Some(base + 1), head: .Some(head + 1), text: all[head].clone() })
+        base += 1
+        head += 1
+    }
+    rows
+}
+
+/// Unchanged lines kept around each changed one.
+priv const AROUND: u64 = 3
+
+/// The rows of a view. `noted` are lines at head that something is said about: they are kept as changed
+/// ones are. Folds count only in the Focus view, less those that were opened.
+pub fn view_rows(c: raven.contract.FileContent, view: raven.contract.View, folds: Vec<raven.contract.Fold>, noted: Vec<raven.contract.Lines>, code: Code) -> Vec<Line> {
+    let rows = all_rows(c)
+    if view is .File || c.hunks.is_empty() { return rows }
+    let fold: Vec<Option<u64>> = Vec.filled(rows.len(), .None)
+    if view is .Focus {
+        for i in 0..rows.len() {
+            for f in 0..folds.len() { if !code.opened.contains(folds[f].id) && in_fold(rows[i], folds[f]) { fold[i] = .Some(f) } }
+        }
+    }
+    let keep: Vec<bool> = Vec.filled(rows.len(), false)
+    for i in 0..rows.len() {
+        if fold[i] is .Some(_) { continue }
+        let said = in_lines(noted, rows[i].head)
+        if in_lines(code.shown, if rows[i].head is .None { rows[i].base } else { rows[i].head }) { keep[i] = true }
+        if rows[i].kind is .Context && !said { continue }
+        let from = if i < AROUND { 0 } else { i - AROUND }
+        for k in from..std.num.min(rows.len(), i + AROUND + 1) { keep[k] = true }
+    }
+    // A row that says one line is left out takes as much room as the line.
+    for k in 0..rows.len() { if !keep[k] && fold[k] is .None && (k == 0 || keep[k - 1] || fold[k - 1] is .Some(_)) && (k + 1 == rows.len() || keep[k + 1] || fold[k + 1] is .Some(_)) { keep[k] = true } }
+    let out: Vec<Line> = []
+    let i: u64 = 0
+    let gap: Option<Gap> = .None
+    while i < rows.len() {
+        if fold[i] is .Some(f) {
+            let why = folds[f].why.clone()
+            let run = Folded { ids: [], added: 0, removed: 0, why: why.clone(), base: rows[i].base, head: rows[i].head }
+            while i < rows.len() {
+                let .Some(g) = fold[i] else { break }
+                if folds[g].why != why { break }
+                if !run.ids.contains(folds[g].id) { run.ids.push(folds[g].id.clone()) }
+                if rows[i].kind is .Delete { run.removed += 1 } else { run.added += 1 }
+                i += 1
+            }
+            out.push(Line { kind: .Context, base: .None, head: .None, text: "", gap: std.mem.replace(mut gap, .None), fold: .Some(run) })
+            continue
+        }
+        if !keep[i] {
+            let n = rows[i].head ?? (rows[i].base ?? 0)
+            gap = .Some(if gap is .Some(g) { Gap { to: n, ..g.clone() } } else { Gap { from: n, to: n, section: "" } })
+            i += 1
+            continue
+        }
+        let row = rows[i].clone()
+        if gap is .Some(g) { row.gap = .Some(Gap { section: section_at(c, row), ..g.clone() }) }
+        gap = .None
+        out.push(row)
+        i += 1
+    }
+    // What is left out below stands under the last row, on an empty one of its own.
+    if gap is .Some(_) { out.push(Line { kind: .Context, base: .None, head: .None, text: "", gap }) }
+    out
+}
+
+priv fn in_fold(row: Line, f: raven.contract.Fold) -> bool {
+    let n = match row.kind { .Add => if f.side is .Head { row.head } else { return false }, .Delete => if f.side is .Base { row.base } else { return false }, .Context => return false }
+    if n is .Some(at) { f.lines.start <= at && at <= f.lines.end } else { false }
+}
+
+priv fn in_lines(all: Vec<raven.contract.Lines>, line: Option<u64>) -> bool {
+    let .Some(n) = line else { return false }
+    for l in all { if l.start <= n && n <= l.end { return true } }
+    false
+}
+
+/// The line Git named above a hunk, when the row begins one.
+priv fn section_at(c: raven.contract.FileContent, row: Line) -> str {
+    for h in c.hunks { if row.head == .Some(h.head_start) || (row.head is .None && row.base == .Some(h.base_start)) { return h.section.clone() } }
+    ""
+}
+
+/// The rows of some lines of a side, and the removed ones that touch them.
+pub fn between(rows: Vec<Line>, side: raven.contract.SideName, start: u64, end: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let within = false
+    for r in 0..rows.len() {
+        if line_at(rows[r], side) is .Some(n) { within = start <= n && n <= end } else if !within {
+            // Before the first line: in when the next that is there is.
+            for k in r + 1..rows.len() { if line_at(rows[k], side) is .Some(n) { if n == start { out.push(rows[r].clone()) }; break } }
+            continue
+        }
+        if within { out.push(rows[r].clone()) }
+    }
+    out
+}
+
+/// Lines of a file outside the change.
+pub fn excerpt_rows(start: u64, lines: Vec<str>) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for i in 0..lines.len() { out.push(Line { kind: .Context, base: .None, head: .Some(start + i), text: lines[i].clone() }) }
+    out
+}
+
+/// The row of a place, or the one closest to it.
+pub fn nearest(rows: Vec<Line>, p: raven.contract.Place) -> u64 {
+    let best: u64 = 0
+    let off = std.u64.MAX
+    for r in 0..rows.len() {
+        let .Some(n) = line_at(rows[r], p.side) else { continue }
+        let d = if n < p.line { p.line - n } else { n - p.line }
+        if d < off { off = d; best = r }
+    }
+    best
+}
+
+/// The start of the next run of changed lines, or folds, or the one before.
+pub fn next_change(rows: Vec<Line>, at: u64, forward: bool) -> Option<u64> {
+    let to: Option<u64> = .None
+    let changed = false
+    for r in 0..rows.len() {
+        let now = !(rows[r].kind is .Context) || rows[r].fold is .Some(_)
+        let starts = now && (!changed || rows[r].gap is .Some(_))
+        changed = now
+        if !starts { continue }
+        if forward { if r > at { return .Some(r) } } else if r < at { to = .Some(r) }
+    }
+    to
+}
+
+pub fn first_change(rows: Vec<Line>) -> u64 {
+    for r in 0..rows.len() { if !(rows[r].kind is .Context) || rows[r].fold is .Some(_) { return r } }
+    0
+}
+
+/// Rows whose text has the words in it, whatever their case.
+pub fn hits(rows: Vec<Line>, words: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if words.is_empty() { return out }
+    let low = std.text.ascii_lower_str(words)
+    for r in 0..rows.len() { if std.text.ascii_lower_str(rows[r].text).contains(low) { out.push(r) } }
+    out
+}
+
+/// A walk's stops as the panels that show them: one that goes on down a file, at most this far below,
+/// joins the one before it (decision 0020).
+priv const WALK_GAP: u64 = 40
+
+pub struct Leg { pub path: str, pub line: u64, pub end: u64, pub stops: Vec<u64> }
+
+pub fn legs(stops: Vec<raven.contract.Note>) -> Vec<Leg> {
+    let out: Vec<Leg> = []
+    for i in 0..stops.len() {
+        let s: view raven.contract.Note = stops[i]
+        let n = out.len()
+        let joins = n > 0 && out[n - 1].path == s.path && (if s.lines is .Some(l) { l.start > out[n - 1].end && l.start <= out[n - 1].end + WALK_GAP } else { true })
+        if joins {
+            if s.lines is .Some(l) { out[n - 1].end = l.end; if out[n - 1].line == 0 { out[n - 1].line = l.start } }
+            out[n - 1].stops.push(i)
+            continue
+        }
+        let (line, end): (u64, u64) = if s.lines is .Some(l) { (l.start, l.end) } else { (1, 1) }
+        out.push(Leg { path: s.path.clone(), line, end, stops: [i] })
+    }
+    out
+}

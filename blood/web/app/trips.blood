@@ -1,0 +1,194 @@
+/// The panels of side trips: a name, how lines came to be, a commit, and what changed since it was viewed.
+namespace raven.web
+
+/// A diff that isn't the review's own: read, and not written on.
+priv fn hunk_blocks(prefix: str, hunks: Vec<raven.contract.Hunk>, base: Option<raven.contract.Tokens>, head: Option<raven.contract.Tokens>, mut out: Vec<Block>) {
+    let first: u64 = 0
+    for h in hunks {
+        out.push(.Gap { id: "$prefix:gap:${h.base_start}:${h.head_start}", text: h.section.clone(), count: 0, action: .None })
+        let rows: Vec<PaneRow> = []
+        for r in h.rows { rows.push(PaneRow { kind: r.kind, base: r.base, head: r.head, text: r.text.clone(), colours: if r.head is .Some(_) { colours_in(head, r.head) } else { colours_in(base, r.base) } }) }
+        let n = rows.len()
+        out.push(.Code { id: "$prefix:code:${h.base_start}:${h.head_start}", first: FAR + first, rows, lanes: false, find: "" })
+        first += n
+    }
+}
+
+priv fn colours_in(tokens: Option<raven.contract.Tokens>, line: Option<u64>) -> Vec<u32> {
+    if tokens is .Some(t) && line is .Some(n) && n <= t.lines.len() { t.lines[n - 1].clone() } else { [] }
+}
+
+/// Rows of such a diff count from here: no row of a panel's own code is so far down.
+priv const FAR: u64 = 1_000_000_000
+
+pub fn commit_name(c: raven.contract.CommitBrief) -> str { if c.pull_request is .Some(n) { "#$n" } else { c.sha[..std.num.min(c.sha.len(), 8)].clone() } }
+
+priv fn commit_target(c: raven.contract.CommitBrief) -> Target { .Commit { sha: c.sha.clone(), name: commit_name(c) } }
+
+pub fn lane_cell(c: raven.contract.CommitBrief) -> LaneCell {
+    LaneCell { name: commit_name(c), title: "${c.subject}\n${c.author}", at_ms: c.at_ms, message: .Open { target: commit_target(c), from: 0 } }
+}
+
+/// Above removed lines: which commits had added them.
+pub fn origin_of(m: Model, b: raven.contract.Blame, rows: Vec<Line>, from: u64) -> Option<Block> {
+    let order: Vec<u64> = []
+    let lines: Vec<u64> = []
+    let r = from
+    let total: u64 = 0
+    while r < rows.len() && rows[r].kind is .Delete {
+        if rows[r].base is .Some(n) {
+            for x in b.runs {
+                if x.start > n || n > x.end { continue }
+                total += 1
+                let at: Option<u64> = .None
+                for i in 0..order.len() { if order[i] == x.commit { at = .Some(i) } }
+                if at is .Some(i) { lines[i] += 1 } else { order.push(x.commit); lines.push(1) }
+            }
+        }
+        r += 1
+    }
+    if order.is_empty() { return .None }
+    let parts: Vec<Part> = [Part { text: if total == 1 { "This removed line was added in " } else { "These removed lines were added in " } }]
+    for i in 0..std.num.min(order.len(), 3) {
+        if i > 0 { parts.push(Part { text: ", " }) }
+        let c: view raven.contract.CommitBrief = b.commits[order[i]]
+        parts.push(Part { text: commit_name(c), message: .Some(.Open { target: commit_target(c), from: m.canvas.focus }) })
+        parts.push(Part { text: if order.len() == 1 { ": ${short_of(c.subject, 70)}" } else { " (${count(lines[i], "line", "lines")})" } })
+    }
+    if order.len() > 3 { parts.push(Part { text: " and ${order.len() - 3} more" }) }
+    .Some(.Sentence { id: "origin:$from", parts })
+}
+
+/// Whether what a panel shows was opened from this place: it is marked.
+priv fn led_on(m: Model, id: u64, place: raven.contract.Place) -> bool {
+    for p in m.canvas.panels { if p.from == id && p.target is .Lines { path, line, .. } && path == place.path && line == place.line { return true } }
+    false
+}
+
+priv fn place_item(m: Model, id: u64, place: raven.contract.Place, text: str, tag: str) -> Item {
+    Item { label: "${place.path}:${place.line}", code: text.trim().clone(), tag: tag.clone(), message: .Some(.Open { target: .Lines { path: place.path.clone(), side: place.side, line: place.line }, from: id }), on: led_on(m, id, place) }
+}
+
+/// Places under headings by file would repeat its path: the path is said once, on the first.
+priv fn place_list(m: Model, id: u64, key: str, title: str, places: Vec<raven.contract.NavPlace>, mut out: Vec<Block>) {
+    if places.is_empty() { return }
+    out.push(.Heading { id: "h:$key", text: title.clone(), count: "${places.len()}" })
+    let items: Vec<Item> = []
+    for p in places { items.push(place_item(m, id, p.place, p.text, if p.changed { "changed" } else if p.in_change { "in this change" } else { "" })) }
+    out.push(.Places { id: "l:$key", items })
+}
+
+pub fn name_blocks(m: Model, p: Panel, more: bool, mut out: Vec<Block>) {
+    let .Name { name, qualifier, from } = p.target else { return }
+    let snapshot_id = m.change.snapshot_id.clone()
+    let precise_of: raven.contract.Command = .LookUpPrecisely { snapshot_id: snapshot_id.clone(), from: from.clone(), name: name.clone() }
+    let precise = got(m, precise_of)
+    out.push(.Title { id: "name", text: if qualifier.is_empty() { name.clone() } else { "$qualifier.$name" }, detail: "" })
+    if precise is .Some(a) && a is .Precise { precise: answer } && answer is .Found { result } {
+        if result.hover is .Some(h) {
+            if !h.signature.is_empty() { out.push(.Snippet { id: "signature", text: h.signature.clone() }) }
+            if !h.doc.is_empty() { note_line(mut out, "doc", h.doc, false) }
+        }
+        note_line(mut out, "how", "From ${result.server}.${if result.truncated { " There are more than are listed." } else { "" }}", false)
+        if !result.gaps.is_empty() { note_line(mut out, "gaps", "It couldn’t answer all of it. ${std.text.join(result.gaps, "; ")}", true) }
+        if result.outside is .Some(o) {
+            let parts: Vec<Part> = [Part { text: "Defined outside this repository, in ${o.module}${if o.standard { ", the standard library" } else { "" }}: ${o.label}:${o.line}" }]
+            out.push(.Sentence { id: "outside", parts })
+            if !o.source.is_empty() {
+                let rows: Vec<PaneRow> = []
+                let lines = lines_of(o.source)
+                for i in 0..lines.len() { rows.push(PaneRow { kind: .Context, base: .None, head: .Some(o.start + i), text: lines[i].clone() }) }
+                out.push(.Code { id: "source", first: FAR + 1000, rows, lanes: false, find: "" })
+            }
+            if o.docs is .Some(url) { out.push(.Markdown { id: "docs", text: Rich { plain: "", pieces: .Some([.Start { tag: .P }, .Link { url: url.clone() }, .Text { text: "Its documentation" }, .End, .End]), diagrams: [] } }) }
+        }
+        place_list(m, p.id, "definitions", if result.definitions.len() == 1 { "Defined here" } else { "Definitions" }, result.definitions, mut out)
+        place_list(m, p.id, "implementations", "Implementations", result.implementations, mut out)
+        place_list(m, p.id, "references", "References", result.references, mut out)
+        if result.definitions.is_empty() && result.references.is_empty() && result.outside is .None { note_line(mut out, "nothing", "Nothing found.", false) }
+        return
+    }
+    let waiting = false
+    if precise is .None && refusal(m, precise_of) is .None { waiting = true }
+    let own = ""
+    let why = refusal(m, precise_of) ?? ""
+    let fault = false
+    if precise is .Some(a) && a is .Precise { precise: answer } {
+        match answer {
+            .NoServer { why: w } => { why = w.message.clone(); own = w.own ?? ""; fault = w.fault },
+            .Nothing { server } => { why = "$server knows nothing about it." },
+            _ => (),
+        }
+    }
+    let wide: raven.contract.Command = .LookEverywhere { snapshot_id: snapshot_id.clone(), from: from.clone(), name: name.clone() }
+    let text = if more && got(m, wide) is .Some(b) { Option<view raven.contract.Answer>.Some(b) } else { got(m, .LookUp { snapshot_id, from: from.clone(), name: name.clone() }) }
+    if text is .Some(a) && a is .Places { places, .. } {
+        note_line(mut out, "how", if waiting { "Found by its name, so some may be other things. A language server is being asked, and its answer takes this one’s place." } else { "Found by its name, so some may be other things. $why" }, fault)
+        if !own.is_empty() && m.shared is .None {
+            note_line(mut out, "own", "This repository has its own $own, installed with its dependencies. It runs code from this checkout, so it isn’t started unless you allow it.", false)
+            out.push(.Actions { id: "allow", actions: [Action { label: "Allow this repository’s tools", message: .AllowTools { allow: true } }, Action { label: "Language servers", message: .Show { screen: .Servers } }] })
+        }
+        let defined: Vec<Item> = []
+        let used: Vec<Item> = []
+        for x in places { let item = place_item(m, p.id, x.place, x.text, if file_index(m, x.place.path) is .Some(_) { "" } else { "not in this change" }); if x.definition { defined.push(item) } else { used.push(item) } }
+        if !defined.is_empty() { out.push(.Heading { id: "h:defined", text: "Defined", count: "${defined.len()}" }); out.push(.Places { id: "l:defined", items: defined }) }
+        if !used.is_empty() { out.push(.Heading { id: "h:used", text: "Used", count: "${used.len()}" }); out.push(.Places { id: "l:used", items: used }) }
+        if places.is_empty() { note_line(mut out, "nothing", if more { "Not found anywhere in this checkout." } else { "Not found in the files of this change." }, false) }
+        if !more && m.shared is .None { out.push(.Actions { id: "more", actions: [Action { label: "Look in unchanged files too", message: .Everywhere { panel: p.id } }] }) } else if more && got(m, wide) is .None { note_line(mut out, "wider", refusal(m, wide) ?? "Looking in every file…", false) }
+    } else { note_line(mut out, "wait", refusal(m, .LookUp { snapshot_id: m.change.snapshot_id.clone(), from: from.clone(), name: name.clone() }) ?? "Looking it up…", false) }
+}
+
+pub fn history_blocks(m: Model, p: Panel, mut out: Vec<Block>) {
+    let .History { path, start, end, name } = p.target else { return }
+    let asked: raven.contract.Command = .History { snapshot_id: m.change.snapshot_id.clone(), path: path.clone(), lines: raven.contract.Lines { start, end } }
+    out.push(.Title { id: "title", text: name.clone(), detail: "$path, ${span(raven.contract.Lines { start, end })} before this change" })
+    let .Some(a) = got(m, asked) else { note_line(mut out, "wait", refusal(m, asked) ?? "Reading its history…", false); return }
+    let .History { history } = a else { return }
+    note_line(mut out, "count", if history.entries.is_empty() { "No commit touched these lines before." } else { "${count(history.entries.len(), "commit", "commits")} shaped these lines${if history.more { ", and older ones" } else { "" }}, newest first." }, false)
+    for e in history.entries {
+        out.push(.Places { id: "c:${e.commit.sha}", items: [Item {
+            label: "${commit_name(e.commit)}  ${e.commit.subject}", detail: e.commit.author.clone(),
+            tag: if e.ignored { "passed over by blame" } else if e.sweeping { "${e.files} files" } else { "" },
+            message: .Some(.Open { target: commit_target(e.commit), from: p.id }), on: false,
+        }] })
+        hunk_blocks(e.commit.sha, e.hunks, .None, .None, mut out)
+    }
+}
+
+pub fn commit_blocks(m: Model, p: Panel, code: Code, mut out: Vec<Block>) {
+    let .Commit { sha, name } = p.target else { return }
+    let asked: raven.contract.Command = .Commit { sha: sha.clone() }
+    let .Some(a) = got(m, asked) else {
+        out.push(.Title { id: "title", text: if name.is_empty() { sha.clone() } else { name.clone() }, detail: "" })
+        note_line(mut out, "wait", refusal(m, asked) ?? "Reading the commit…", false)
+        return
+    }
+    let .Commit { commit: c } = a else { return }
+    out.push(.Title { id: "title", text: c.commit.subject.clone(), detail: "${c.commit.author}, ${c.commit.sha[..std.num.min(12, c.commit.sha.len())]}" })
+    if !c.body.trim().is_empty() { out.push(.Say { id: "body", text: c.body.trim().clone(), bad: false }) }
+    let links: Vec<raven.contract.Piece> = []
+    for (url, words) in [(c.pull_request_url.clone(), "The pull request"), (c.url.clone(), "The commit on GitHub")] {
+        if url is .Some(u) { for x in [raven.contract.Piece.Start { tag: .P }, .Link { url: u.clone() }, .Text { text: words.clone() }, .End, .End] { links.push(x.clone()) } }
+    }
+    if !links.is_empty() { out.push(.Markdown { id: "links", text: Rich { plain: "", pieces: .Some(links), diagrams: [] } }) }
+    out.push(.Heading { id: "files", text: "What it changed", count: count(c.files_total, "file", "files") })
+    for f in c.files {
+        let on = code.opened.contains(f.path)
+        out.push(.Places { id: "f:${f.path}", items: [Item { label: f.path.clone(), detail: if f.old_path is .Some(old) { "from $old" } else { "" }, tag: if f.binary { "binary" } else { "+${f.additions} −${f.deletions}" }, message: if f.binary || on { .None } else { .Some(.OpenFold { ids: [f.path.clone()] }) }, on }] })
+        if !on { continue }
+        let file: raven.contract.Command = .CommitFile { sha: sha.clone(), path: f.path.clone() }
+        if got(m, file) is .Some(b) && b is .File { file: x, .. } { hunk_blocks(f.path, x.hunks, x.base_tokens, x.head_tokens, mut out) } else { note_line(mut out, "w:${f.path}", refusal(m, file) ?? "Reading…", false) }
+    }
+    if c.files_total > c.files.len() { note_line(mut out, "more", "${c.files_total - c.files.len()} more files aren’t listed.", false) }
+}
+
+pub fn since_blocks(m: Model, p: Panel, mut out: Vec<Block>) {
+    let .Since { unit, path, name } = p.target else { return }
+    out.push(.Title { id: "title", text: name.clone(), detail: "$path: what changed since you marked it viewed" })
+    let asked: raven.contract.Command = .SinceViewed { snapshot_id: m.change.snapshot_id.clone(), unit: unit.clone() }
+    let .Some(a) = got(m, asked) else { note_line(mut out, "wait", refusal(m, asked) ?? "Comparing…", false); return }
+    let .Since { hunks, .. } = a else { return }
+    if hunks.is_empty() { note_line(mut out, "same", "It reads the same.", false) } else { hunk_blocks("since", hunks, .None, .None, mut out) }
+    let seen = unit_seen(m, unit) is .Yes
+    if m.shared is .None { out.push(.Actions { id: "mark", actions: [Action { label: if seen { "Viewed" } else { "Mark viewed" }, message: .MarkUnit { key: unit.clone() }, main: !seen, on: seen }] }) }
+}
