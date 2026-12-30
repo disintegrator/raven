@@ -6,13 +6,14 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
 const [raven = 'out/raven', dir = '.', many = '60'] = process.argv.slice(2);
-const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { maxBuffer: 1 << 30 }).toString();
+const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { timeout: 120_000, maxBuffer: 1 << 30 }).toString();
 const git = (...args: string[]) => run('git', ['-C', dir, ...args]).trim();
 const check = (ok: boolean, what: string) => { if (!ok) throw new Error(what); };
 type Lines = { start: number; end: number };
 
+const languages = new Set(['go', 'typescript', 'javascript', 'tsx', 'jsx', 'blood', 'rust', 'python', 'sql', 'markdown']);
 const seen = { commits: 0, files: 0, code: 0, split: 0, declarations: 0, whole: new Set<string>() };
-for (const commit of git('rev-list', '--first-parent', '--min-parents=1', '-n', many, 'HEAD').split('\n')) {
+for (const commit of git('rev-list', '--first-parent', '--min-parents=1', '-n', many, 'HEAD').split('\n').filter(Boolean)) {
   seen.commits++;
   const { change, contents } = JSON.parse(run(resolve(raven), ['snapshot', '--repo', dir, '--base', `${commit}^`, '--head', commit]));
   const byPath = new Map<string, any>(contents.map((c: any) => [c.path, c]));
@@ -25,8 +26,8 @@ for (const commit of git('rev-list', '--first-parent', '--min-parents=1', '-n', 
     const c = byPath.get(f.path);
     if (!c) continue;
     const declarations = f.units.filter((u: any) => u.kind === 'declaration');
-    seen.declarations += declarations.length;
-    if (/\.(go|[cm]?[jt]s|[jt]sx)$/.test(f.path) && c.hunks.length) {
+    if (languages.has(f.language) && c.hunks.length) {
+      seen.declarations += declarations.length;
       seen.code++;
       if (declarations.length) seen.split++;
       else seen.whole.add(at);
@@ -46,5 +47,5 @@ for (const commit of git('rev-list', '--first-parent', '--min-parents=1', '-n', 
     for (const u of f.units) check(`${u.additions} ${u.deletions}` === counts.get(u.key)!.join(' '), `${at}: ${u.key} says ${u.additions} ${u.deletions}, has ${counts.get(u.key)}`);
   }
 }
-console.log(`ok: ${seen.commits} commits, ${seen.files} files; ${seen.split} of ${seen.code} code files split into ${seen.declarations} declarations`);
+console.log(`ok: ${seen.commits} commits, ${seen.files} files; ${seen.split} of ${seen.code} files in supported languages split into ${seen.declarations} declarations`);
 if (process.env.WHOLE) for (const w of seen.whole) console.log(`whole: ${w}`);

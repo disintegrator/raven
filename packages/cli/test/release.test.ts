@@ -57,7 +57,7 @@ test('a binary has the review app in what it shares, and runs with no source bes
   const out = join(scratch, 'dist');
   const env = { ...process.env } as Record<string, string>;
   delete env.NODE_ENV;
-  const build = spawnSync(process.execPath, [join(ROOT, 'scripts/build.ts'), '--target', binaryTarget!, '--out', out], { cwd: scratch, env, encoding: 'utf8' });
+  const build = spawnSync(process.execPath, [join(ROOT, 'scripts/reference-build.ts'), '--target', binaryTarget!, '--out', out], { cwd: scratch, env, encoding: 'utf8' });
   assert.equal(build.status, 0, build.stderr);
   assert.match(build.stdout, /built the browser scripts: page \d+ KB, shared file \d+ KB/);
   const notices = readFileSync(join(out, 'THIRD-PARTY-NOTICES.md'), 'utf8');

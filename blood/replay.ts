@@ -4,12 +4,12 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
-const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { cwd: import.meta.dir, maxBuffer: 1 << 30 }).toString();
+const run = (cmd: string, args: string[]) => execFileSync(cmd, args, { cwd: import.meta.dir, timeout: 120_000, maxBuffer: 1 << 30 }).toString();
 const root = run('git', ['rev-parse', '--show-toplevel']).trim();
 const lines = (text = '') => (text.endsWith('\n') || !text ? text.slice(0, -1) : text).split('\n').slice(0, text ? undefined : 0);
 const check = (ok: boolean, what: string) => { if (!ok) throw new Error(what); };
 
-const commits = run('git', ['rev-list', '--first-parent', '--min-parents=1', '-n', process.argv[2] ?? '40', 'HEAD']).trim().split('\n');
+const commits = run('git', ['rev-list', '--first-parent', '--min-parents=1', '-n', process.argv[2] ?? '40', 'HEAD']).trim().split('\n').filter(Boolean);
 let files = 0;
 let skipped = 0;
 for (const commit of commits) {
@@ -17,7 +17,8 @@ for (const commit of commits) {
   const stats = new Map<string, string>();
   const said = run('git', ['diff-tree', '-r', '-M', '-l1000', '--numstat', '-z', '--no-ext-diff', '--no-textconv', `${commit}^`, commit]).split('\0');
   for (let i = 0; i < said.length - 1; ) {
-    const [added, deleted, path] = said[i++]!.split('\t');
+    const [added, deleted, ...rest] = said[i++]!.split('\t');
+    const path = rest.join('\t'); // a tab in a path is not quoted with -z
     if (!path) i++; // a rename: its old path, then its new one
     stats.set(path || said[i++]!, `${added} ${deleted}`);
   }

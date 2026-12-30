@@ -44,27 +44,31 @@ jobs:
         with:
           version: 2026.11.12
           install_args: bun oxlint
-      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run lint
       - run: bun run typecheck
       - name: No changed or new files
         run: scripts/porcelain.sh
 
   test:
-    name: Test
+    name: Blood, Git and Chrome
     needs: zizmor
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 41 # compare the last 40 first-parent changes with Git
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           version: 2026.11.12
           install_args: bun
-      - run: bun install --frozen-lockfile
+      - run: scripts/ci-blood.sh
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: test -x /usr/bin/google-chrome
       - run: bun run test
       - name: No changed or new files
         run: scripts/porcelain.sh
@@ -72,25 +76,11 @@ jobs:
   build:
     name: Build
     needs: zizmor
-    runs-on: ubuntu-latest
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          version: 2026.11.12
-          install_args: bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build --version "ci-${GITHUB_SHA::10}"
-      - name: The Linux binary runs
-        run: dist/raven-linux-x64 --version
-      - name: The licenses are beside the binaries
-        run: test -s dist/LICENSE && test -s dist/THIRD-PARTY-NOTICES.md
-      - name: No changed or new files
-        run: scripts/porcelain.sh
+    uses: $/.github/workflows/build.yml
+    with:
+      version: ci-${{ github.sha }}
 
   ci:
     name: CI passed
