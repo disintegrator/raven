@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# The checkout's command. Build a self-contained dev binary on first use and after edits.
-# Keep all build output off stdout: this command may be used for host or mcp.
+# The checkout's command. Keep build messages off the host and MCP protocols on stdout.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 raven="$root/blood/out/dev/raven"
 changed() {
-  (cd "$root" && find blood/{app,contract,engine,host,cli,web/app,web/browser} \
-    blood/web/build.ts blood/workspace.blood blood/package.lock skills/raven/SKILL.md scripts/raven.sh \
+  (cd "$root" && find blood/{app,contract,engine,host,web/app,web/browser} tools/{ship,pagebuild} \
+    blood/workspace.blood blood/package.lock skills/raven/SKILL.md tools/workspace.blood scripts/{tool,raven}.sh \
     -newer "$raven" -print -quit)
 }
 if [[ ! -x $raven ]] || [[ -n $(changed) ]]; then
   unset RAVEN_WEB_DIST
-  (cd "$root" && bun blood/web/build.ts && bun blood/cli/build.ts -o "$raven") >&2
+  "$root/scripts/tool.sh" pagebuild >&2
+  "$root/scripts/tool.sh" ship embed -o "$raven" >&2
 fi
 exec "$raven" "$@"

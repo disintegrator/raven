@@ -18,7 +18,7 @@ pub fn skill() -> str needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
 priv fn beside(name: str, built: str, what: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Trouble } {
     if !built.is_empty() { return built.clone() }
     let .Some(path) = std.sys.Env.var_non_empty(name) else {
-        fail Trouble { message: "This raven was built without $what. Build it with `bun blood/cli/build.ts`, or name the file in $name." }
+        fail Trouble { message: "This raven was built without $what. Build it with `./scripts/build.sh`, or name the file in $name." }
     }
     std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } | std.Malformed { .. } => fail Trouble { message: "Could not read $what from $path." },

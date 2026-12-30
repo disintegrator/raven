@@ -1,6 +1,0 @@
-{
-  "extends": "../tsconfig.base.json",
-  "compilerOptions": { "lib": ["es2023", "dom", "dom.iterable"] },
-  "include": ["**/*.ts", "../scripts/build.ts", "../scripts/smoke.ts"],
-  "exclude": ["out", "web/dist", ".blood"]
-}

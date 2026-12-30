@@ -1,6 +1,6 @@
 namespace raven
 
-/// What a release has inside it. As it is here a program has none of it: `cli/build.ts` writes this file
+/// What a release has inside it. As it is here a program has none of it: `tools/ship/` writes this file
 /// afresh in the copy that it builds, never in the checkout.
 pub fn built_version() -> str { "dev" }
 

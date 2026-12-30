@@ -2,14 +2,13 @@
 // scrolling, keys and clicks, and a way to whoever runs the host.
 import * as offline from './offline.js';
 import * as live from './live.js';
-import * as dev from './dev.js';
 import * as pi from './pi.js';
 import { FONTS } from 'built:js/render.js';
 import { start } from 'built:js/host.js';
 import { Blocks, blocks } from './blocks.js';
 import { Plane } from './plane.js';
 
-const adapters = [offline, live, dev, pi];
+const adapters = [offline, live, pi];
 offline.keepSource();
 
 const PANE = 1; // view.blood
