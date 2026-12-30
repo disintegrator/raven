@@ -1,0 +1,197 @@
+namespace raven.engine
+
+/// The names and lines of what is declared, such as `A 1-3, B 5-5`; `whole` when it can't tell.
+priv fn shown(path: str, text: str) -> str {
+    let .Some(decls) = outline(path, text) else { return "whole" }
+    let out = ""
+    for d in decls {
+        if !out.is_empty() { out.push(", ") }
+        out.push("${d.name} ${d.start}-${d.end}")
+    }
+    out
+}
+
+test "Go: docs, receivers, groups, repeats' source, and braces that are not code" {
+    assert shown("a.go", r#"package a
+
+import (
+	"fmt"
+)
+
+// Not a doc: a line is empty below it.
+
+// Hi greets.
+// It is short.
+func Hi() string { return "}" + `{
+func No() {}
+` + string('{') }
+
+func (t *Tree[K, V]) Walk(f func(K) struct{ ok bool }) (
+	int, error,
+) {
+	/* } */ return 0, nil
+}
+func (Tree) Len() int
+
+type (
+	// ID is an id.
+	ID string // the id
+	Pair[A any, B interface{ ~int | ~string }] struct {
+		a A
+	}
+)
+
+const (
+	_ = iota
+	KB, MB
+)
+
+var _ fmt.Stringer = (*ID)(nil)
+var x, y = 1, 2; var z int
+"#) == "Hi 9-13, Tree.Walk 15-19, Tree.Len 20-20, ID 23-24, Pair 25-27, KB 30-33, _ fmt.Stringer = (*ID)(nil) 35-35, x 36-36"
+}
+
+test "TypeScript: exports, bodies after object types, overloads, no semicolons, and what a slash is" {
+    assert shown("a.ts", r#"#!/usr/bin/env node
+import { a } from './a'
+export { b } from './b'
+/** Doc. */
+export default async function* () {}
+export function over(a: string): { x: number }
+export function over(a: number): { x: number }
+export function over(a: unknown): { x: number } {
+  return { x: 1 / 2 / 3 }
+}
+export type Run = () => void
+export type Either<T> =
+  | { a: T }
+  | Array<{ b: T }>
+@Dec({ a: '}' })
+export abstract class K<T extends { a: 1 }> extends Base<{ b: 2 }> implements I {
+  re = /[/}`]"/g
+}
+export const { p, q: [r] } = f(), s = 1
+let t = a
+  .b(/* } */)
+  ?? `x${`}${1}`}{`
+declare module 'm' { const inner: 1 }
+declare global { interface Window { x: 1 } }
+export const enum E { A }
+if (t) /}/.test(t)
+type = 5
+interface I { type: string; const: number }
+export default t
+"#) == "default 4-5, over 6-10, Run 11-11, Either 12-14, K 15-18, p 19-19, t 20-22, 'm' 23-23, global 24-24, E 25-25, I 28-28, default 29-29"
+}
+
+test "TSX: elements hold quotes, braces and generics; what looks like one is told apart" {
+    assert shown("a.tsx", r#"const id = <T,>(x: T) => x
+const pick = <T extends object>(x: T) => x
+type F = <T>(x: T) => T
+export function App({ a }: Props) {
+  const small = 1 < a && a > 2
+  return (
+    <>
+      {/* don't */}
+      <Menu.Item<Row> key="}" on={() => { go(`${a}`) }} {...rest} icon={<I />} aria-label='a > b'>
+        It's {a ? <b>"{a}</b> : null} // not a comment
+      </Menu.Item>
+    </>
+  )
+}
+export const B = () => <div>{'<'}</div>
+test.only('renders <App>', () => { render(<App a={1} />) })
+"#) == "id 1-1, pick 2-2, F 3-3, App 4-14, B 15-15, test 'renders <App>' 16-16"
+}
+
+test "what can't be followed is reviewed whole" {
+    for text in ["package a\nfunc f() {\n", "package a\nfunc f() }\n", "package a\nvar s = \"a\n\"\n", "package a\nx := 1\n", "package a\n/* \nfunc f() {}\n", "package a\n<<<<<<< ours\nfunc f() {}\n"] {
+        assert shown("a.go", text) == "whole"
+    }
+    for text in ["function f() {\n", r"const a = `x${1", "const a = 'x\n", "function () {}\n", "const a = [1, 2\nfunction f() {}\n", ">>>>>>> theirs\n"] {
+        assert shown("a.ts", text) == "whole"
+    }
+    assert shown("a.tsx", "const a = <b>it's</c>\n") == "whole"
+    assert shown("a.py", "def f(): pass\n") == "whole"
+    // Deep and hostile text ends too, and soon.
+    assert shown("a.tsx", "x = ${std.text.repeat("<a>{", 20_000)}") == "whole"
+    assert shown("a.ts", std.text.repeat(r"`${", 20_000)) == "whole"
+    assert shown("a.go", "package a\nvar x = ${std.text.repeat("(", 200_000)}${std.text.repeat(")", 200_000)}\n") == "x 2-2"
+}
+
+/// A changed file with those texts. Git makes the rows in `git_tests`; here every line that differs from
+/// the other side, once what both start and end with is gone, is a row.
+priv fn cut(path: str, base: Option<str>, head: Option<str>) -> Vec<raven.contract.Unit> {
+    let old = lines_in(base)
+    let new = lines_in(head)
+    let start: u64 = 0
+    while start < old.len() && start < new.len() && old[start] == new[start] { start += 1 }
+    let tail: u64 = 0
+    while tail + start < old.len() && tail + start < new.len() && old[old.len() - 1 - tail] == new[new.len() - 1 - tail] { tail += 1 }
+    let rows: Vec<raven.contract.Row> = []
+    for i in start..old.len() - tail { rows.push(raven.contract.Row { kind: .Delete, base: .Some(i + 1), head: .None, text: old[i].clone() }) }
+    for i in start..new.len() - tail { rows.push(raven.contract.Row { kind: .Add, base: .None, head: .Some(i + 1), text: new[i].clone() }) }
+    let e = Entry { path: path.clone(), old_path: .None, status: .Modified, base_mode: "100644", head_mode: "100644", base_blob: .Some("1"), head_blob: .Some("2"), readable_path: true }
+    let hunk = raven.contract.Hunk { section: "", base_start: 1, base_count: 0, head_start: 1, head_count: 0, rows }
+    split_units(e, raven.contract.FileContent { path: path.clone(), base: base.clone(), head: head.clone(), lossy: false, hunks: [hunk] }) ?? []
+}
+
+priv fn lines_in(text: Option<str>) -> Vec<str> {
+    let t = text.clone() ?? ""
+    if t.is_empty() { [] } else { t.trim_end().split("\n") }
+}
+
+/// Each unit as `name +a -d base head`.
+priv fn told(units: Vec<raven.contract.Unit>) -> str {
+    let out = ""
+    for u in units {
+        if !out.is_empty() { out.push("; ") }
+        out.push("${if u.kind is .Rest { "rest" } else { u.name }} +${u.additions} -${u.deletions} ${span(u.base)} ${span(u.head)}")
+    }
+    out
+}
+
+priv fn span(l: Option<raven.contract.Lines>) -> str { if l is .Some(r) { "${r.start}-${r.end}" } else { "none" } }
+
+priv const ABC: str = "package p\n\nfunc a() {\n\tx()\n}\n\n// b is.\nfunc b() {\n\ty()\n}\n\nfunc c() {}\n"
+
+test "an edit is its declaration's alone, and the others' fingerprints stay wherever they go" {
+    let edited = ABC.replace("\ty()", "\tz()\n\tz()")
+    let units = cut("p.go", .Some(ABC), .Some(edited.clone()))
+    assert told(units) == "b +2 -1 7-10 7-11"
+    assert units[0].key == "p.go#b" && units[0].kind is .Declaration
+    // Further edits elsewhere leave what was viewed alone.
+    let more = cut("p.go", .Some(ABC), .Some(edited.replace("package p\n", "package p\n\nimport \"q\"\n").replace("\tx()", "\tw()")))
+    assert more[0].kind is .Rest && more[1].name == "a" && more[2].name == "b"
+    assert more[2].fingerprint == units[0].fingerprint && more[1].fingerprint != units[0].fingerprint
+    // In another file it holds the same, so a move can be told.
+    assert cut("q.go", .None, .Some("package q\n\n// b is.\nfunc b() {\n\tz()\n\tz()\n}\n"))[1].fingerprint == units[0].fingerprint
+}
+
+test "a new declaration brings its blank line, and one that goes takes it along" {
+    let added = ABC.replace("// b is.", "func n() {}\n\n// b is.")
+    assert told(cut("p.go", .Some(ABC), .Some(added.clone()))) == "n +2 -0 none 7-8"
+    let last = "${ABC}\nfunc z() {}\n"
+    assert told(cut("p.go", .Some(ABC), .Some(last))) == "z +2 -0 none 13-14"
+    let units = cut("p.go", .Some(added.clone()), .Some(ABC))
+    assert told(units) == "n +0 -2 7-8 none"
+    assert units[0].fingerprint.starts_with("base:")
+    assert units[0].fingerprint != cut("p.go", .Some(ABC), .Some(added.clone()))[0].fingerprint
+}
+
+test "what no declaration holds is the rest, by content and not by where the declarations are" {
+    let one = cut("p.go", .Some(ABC), .Some(ABC.replace("package p", "package r")))
+    assert told(one) == "rest +1 -1 1-12 1-12" && one[0].key == "p.go#"
+    let two = cut("p.go", .Some(ABC), .Some(ABC.replace("package p", "package r").replace("func c() {}", "func c() { }\n\nfunc d() {}")))
+    assert two[0].fingerprint == one[0].fingerprint
+    // A mode is the file's.
+    assert one[0].fingerprint.starts_with("head:100644:")
+}
+
+test "repeats count up in order, and a file whose code is broken on one side is one unit" {
+    let twice = "package p\n\nfunc init() {}\n\nfunc init() { a() }\n"
+    let units = cut("p.go", .None, .Some(twice))
+    assert units[1].key == "p.go#init" && units[2].key == "p.go#init~2" && units[2].name == "init"
+    assert cut("p.go", .Some(ABC), .Some("package p\nfunc a() {\n")).is_empty()
+    assert cut("p.go", .Some("package p\nfunc a() {\n"), .Some(ABC)).is_empty()
+}

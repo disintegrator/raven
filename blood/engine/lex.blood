@@ -1,0 +1,492 @@
+// Splits Go, TypeScript and JavaScript into tokens, enough to say where a declaration starts and
+// ends and what is code. It checks no grammar: what it cannot follow it gives up on (`Lost`), and
+// the file is then reviewed whole.
+namespace raven.engine
+
+/// The source could not be followed.
+@derive(Copy)
+priv struct Lost {}
+
+@derive(Copy, std.Eq)
+priv enum Kind {
+    Word
+    Number
+    /// A string, a rune, or the last piece of a template.
+    Text
+    /// A piece of a template up to its `${`. What fills it is one deeper, and the next piece follows.
+    Hole
+    Regex
+    Mark
+    Open
+    Close
+    /// The `<` a JSX element starts with. All of it is one deeper, up to `TagEnd`.
+    Tag
+    TagEnd
+    Comment
+}
+
+@derive(Copy)
+priv struct Token {
+    kind: Kind
+    depth: u32
+    start: u32
+    end: u32
+    /// The lines it starts and ends on, from 1.
+    line: u32
+    end_line: u32
+}
+
+@derive(Copy, std.Eq)
+priv enum Language { Go, TypeScript, Tsx }
+
+/// How deep elements, templates and expressions may hold each other.
+priv const MAX_NESTING: u64 = 120
+
+priv fn language_of(path: str) -> Option<Language> {
+    if path.ends_with(".go") { return .Some(.Go) }
+    for e in [".ts", ".mts", ".cts"] { if path.ends_with(e) { return .Some(.TypeScript) } }
+    for e in [".tsx", ".jsx", ".js", ".mjs", ".cjs"] { if path.ends_with(e) { return .Some(.Tsx) } }
+    .None
+}
+
+priv struct Lexer {
+    tokens: Vec<Token> = []
+    at: u64 = 0
+    line: u64 = 1
+    depth: u64 = 0
+    /// Bytes gone over, those read twice included. An element that turns out to be none is read again.
+    work: u64 = 0
+    jsx: bool = false
+}
+
+priv fn tokens_of(language: Language, text: str) -> Vec<Token> fails { Lost } {
+    let lx = Lexer { jsx: language is .Tsx }
+    if language is .Go { lex_go(mut lx, text)? } else { lex_script(mut lx, text, false, 0)? }
+    std.mem.take(mut lx.tokens)
+}
+
+/// Adds the token from `start`, on `line`, to where the lexer is.
+priv fn put(mut lx: Lexer, kind: Kind, start: u64, line: u64) {
+    lx.tokens.push(Token { kind, depth: lx.depth.to_u32(), start: start.to_u32(), end: lx.at.to_u32(), line: line.to_u32(), end_line: lx.line.to_u32() })
+}
+
+priv fn word_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 128 }
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn word_byte(c: u8) -> bool { word_start(c) || digit(c) }
+
+priv fn byte_at(d: [u8], i: u64) -> u8 { if i < d.len() { d[i] } else { 0 } }
+
+priv fn skip_words(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && word_byte(d[i]) { i += 1 }
+    i
+}
+
+/// Moves past spaces and newlines.
+priv fn skip_space(mut lx: Lexer, d: [u8]) {
+    while lx.at < d.len() {
+        let c = d[lx.at]
+        if c == '\n' { lx.line += 1 } else if !(c == ' ' || c == '\t' || c == '\r') { break }
+        lx.at += 1
+    }
+}
+
+/// Moves past a comment, if there is one here.
+priv fn comment(mut lx: Lexer, d: [u8]) -> bool fails { Lost } {
+    if byte_at(d, lx.at) != '/' { return false }
+    let start = lx.at
+    let line = lx.line
+    let second = byte_at(d, lx.at + 1)
+    if second == '/' {
+        lx.at = std.bytes.find_byte(d, start, d.len(), '\n')
+    } else if second == '*' {
+        lx.at += 2
+        while !(byte_at(d, lx.at) == '*' && byte_at(d, lx.at + 1) == '/') {
+            if lx.at >= d.len() { fail Lost {} }
+            if d[lx.at] == '\n' { lx.line += 1 }
+            lx.at += 1
+        }
+        lx.at += 2
+    } else {
+        return false
+    }
+    put(mut lx, .Comment, start, line)
+    true
+}
+
+/// A string on one line, from its first quote. A backslash may carry it over a newline.
+priv fn quoted(mut lx: Lexer, d: [u8], carries: bool) fails { Lost } {
+    let start = lx.at
+    let line = lx.line
+    let quote = d[start]
+    lx.at += 1
+    loop {
+        let c = byte_at(d, lx.at)
+        if lx.at >= d.len() || c == '\n' { fail Lost {} }
+        if c == quote { break }
+        if c == '\\' {
+            lx.at += 1
+            if byte_at(d, lx.at) == '\r' && byte_at(d, lx.at + 1) == '\n' { lx.at += 1 }
+            if byte_at(d, lx.at) == '\n' {
+                if !carries { fail Lost {} }
+                lx.line += 1
+            }
+        }
+        lx.at += 1
+    }
+    lx.at += 1
+    put(mut lx, .Text, start, line)
+}
+
+priv fn number(mut lx: Lexer, d: [u8]) {
+    let start = lx.at
+    let hex = d[start] == '0' && (byte_at(d, start + 1) == 'x' || byte_at(d, start + 1) == 'X')
+    while lx.at < d.len() {
+        let c = d[lx.at]
+        let sign = (c == '+' || c == '-') && !hex && (d[lx.at - 1] == 'e' || d[lx.at - 1] == 'E') && lx.at > start
+        if !(word_byte(c) || c == '.' || sign) { break }
+        lx.at += 1
+    }
+    let line = lx.line
+    put(mut lx, .Number, start, line)
+}
+
+/// A mark left by a merge that is not finished, at the start of a line.
+priv fn conflict(d: [u8], at: u64) -> bool {
+    if at > 0 && d[at - 1] != '\n' { return false }
+    let c = d[at]
+    if !(c == '<' || c == '>') || at + 7 > d.len() { return false }
+    for i in at..at + 7 { if d[i] != c { return false } }
+    true
+}
+
+priv fn closer(c: u8) -> u8 {
+    match c {
+        '(' => ')',
+        '[' => ']',
+        _ => '}',
+    }
+}
+
+priv fn lex_go(mut lx: Lexer, d: [u8]) fails { Lost } {
+    let open: Vec<u8> = []
+    loop {
+        skip_space(mut lx, d)
+        if lx.at >= d.len() { break }
+        if comment(mut lx, d)? { continue }
+        let c = d[lx.at]
+        let start = lx.at
+        let line = lx.line
+        if conflict(d, start) { fail Lost {} }
+        if c == '"' || c == '\'' { quoted(mut lx, d, false)?; continue }
+        if c == '`' {
+            lx.at += 1
+            while byte_at(d, lx.at) != '`' {
+                if lx.at >= d.len() { fail Lost {} }
+                if d[lx.at] == '\n' { lx.line += 1 }
+                lx.at += 1
+            }
+            lx.at += 1
+            put(mut lx, .Text, start, line)
+            continue
+        }
+        if digit(c) || (c == '.' && digit(byte_at(d, start + 1))) { number(mut lx, d); continue }
+        if word_start(c) {
+            lx.at = skip_words(d, start)
+            put(mut lx, .Word, start, line)
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' {
+            lx.at += 1
+            put(mut lx, .Open, start, line)
+            open.push(closer(c))
+            lx.depth += 1
+            continue
+        }
+        if c == ')' || c == ']' || c == '}' {
+            if (try open.pop()).ok() != .Some(c) { fail Lost {} }
+            lx.depth -= 1
+            lx.at += 1
+            put(mut lx, .Close, start, line)
+            continue
+        }
+        let next = byte_at(d, start + 1)
+        lx.at += if (c == '+' && next == '+') || (c == '-' && next == '-') || (c == ':' && next == '=') { 2 } else { 1 }
+        put(mut lx, .Mark, start, line)
+    }
+    if !open.is_empty() { fail Lost {} }
+}
+
+/// Words an expression follows, so that a `/` after one starts a regular expression.
+priv fn expects_operand(w: [u8]) -> bool {
+    if w.len() < 2 || w.len() > 10 { return false }
+    match std.text.from_utf8_lossy(w) {
+        "return" | "typeof" | "case" | "do" | "else" | "in" | "instanceof" | "new" | "void" | "delete" | "throw" | "await" | "yield" | "of" | "extends" | "default" | "keyof" | "implements" => true,
+        _ => false,
+    }
+}
+
+/// TypeScript or JavaScript up to the end, or, `inside` a template or an element, up to the `}` that ends it.
+priv fn lex_script(mut lx: Lexer, d: [u8], inside: bool, level: u64) fails { Lost } {
+    if level > MAX_NESTING { fail Lost {} }
+    let open: Vec<u8> = []
+    // For each open `(`, whether it holds the condition of an `if` or a loop: a statement follows it.
+    let condition: Vec<bool> = []
+    // Whether what came before is a value, so that `/` divides it and `<` compares it.
+    let value = false
+    let was_dot = false
+    let was_condition = false
+    loop {
+        skip_space(mut lx, d)
+        if lx.at >= d.len() {
+            if inside || !open.is_empty() { fail Lost {} }
+            return
+        }
+        if comment(mut lx, d)? { continue }
+        let c = d[lx.at]
+        let start = lx.at
+        let line = lx.line
+        let next = byte_at(d, start + 1)
+        let dot = was_dot
+        let conditional = was_condition
+        was_dot = false
+        was_condition = false
+        if conflict(d, start) { fail Lost {} }
+        if start == 0 && c == '#' && next == '!' { lx.at = std.bytes.find_byte(d, 0, d.len(), '\n'); put(mut lx, .Comment, start, line); continue }
+        if c == '"' || c == '\'' { quoted(mut lx, d, true)?; value = true; continue }
+        if c == '`' { template(mut lx, d, level)?; value = true; continue }
+        if digit(c) || (c == '.' && digit(next)) { number(mut lx, d); value = true; continue }
+        if word_start(c) || c == '\\' || (c == '#' && word_start(next)) {
+            lx.at += 1
+            while lx.at < d.len() && (word_byte(d[lx.at]) || d[lx.at] == '\\') { lx.at += 1 }
+            put(mut lx, .Word, start, line)
+            let w = d[start..lx.at]
+            value = dot || !expects_operand(w)
+            was_condition = !dot && (std.bytes.eq(w, b"if") || std.bytes.eq(w, b"while") || std.bytes.eq(w, b"for") || std.bytes.eq(w, b"with"))
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' {
+            lx.at += 1
+            put(mut lx, .Open, start, line)
+            open.push(closer(c))
+            condition.push(conditional)
+            lx.depth += 1
+            value = false
+            continue
+        }
+        if c == ')' || c == ']' || c == '}' {
+            if inside && open.is_empty() && c == '}' { return }
+            if (try open.pop()).ok() != .Some(c) { fail Lost {} }
+            value = !((try condition.pop()).ok() ?? false)
+            lx.depth -= 1
+            lx.at += 1
+            put(mut lx, .Close, start, line)
+            continue
+        }
+        if c == '/' && !value { regex(mut lx, d)?; value = true; continue }
+        if c == '<' && !value && lx.jsx && (word_start(next) || next == '>') && !type_parameters(d, start) {
+            if element_here(mut lx, d, level)? { value = true; continue }
+        }
+        let doubled = (c == '+' && next == '+') || (c == '-' && next == '-')
+        lx.at += if doubled || (c == '=' && next == '>') || (c == '?' && next == '.' && !digit(byte_at(d, start + 2))) { 2 } else { 1 }
+        put(mut lx, .Mark, start, line)
+        was_dot = c == '.' || (c == '?' && next == '.')
+        // `x++` and `x!` are still values.
+        if !(doubled || c == '!') { value = false }
+    }
+}
+
+/// `<T,>`, `<T extends U>` and `<T = U>` start a generic arrow function in a TSX file, not an element.
+priv fn type_parameters(d: [u8], at: u64) -> bool {
+    let i = skip_words(d, at + 1)
+    while byte_at(d, i) == ' ' { i += 1 }
+    byte_at(d, i) == ',' || byte_at(d, i) == '=' || (i + 8 < d.len() && std.bytes.eq(d[i..i + 8], b"extends "))
+}
+
+priv fn regex(mut lx: Lexer, d: [u8]) fails { Lost } {
+    let start = lx.at
+    let class = false
+    lx.at += 1
+    loop {
+        let c = byte_at(d, lx.at)
+        if lx.at >= d.len() || c == '\n' { fail Lost {} }
+        if c == '\\' { lx.at += 2; continue }
+        if c == '/' && !class { break }
+        if c == '[' { class = true } else if c == ']' { class = false }
+        lx.at += 1
+    }
+    lx.at = skip_words(d, lx.at + 1)
+    let line = lx.line
+    put(mut lx, .Regex, start, line)
+}
+
+priv fn template(mut lx: Lexer, d: [u8], level: u64) fails { Lost } {
+    let start = lx.at
+    let line = lx.line
+    lx.at += 1
+    loop {
+        if lx.at >= d.len() { fail Lost {} }
+        let c = d[lx.at]
+        if c == '\\' {
+            if byte_at(d, lx.at + 1) == '\n' { lx.line += 1 }
+            lx.at += 2
+        } else if c == '`' {
+            lx.at += 1
+            put(mut lx, .Text, start, line)
+            return
+        } else if c == '$' && byte_at(d, lx.at + 1) == '{' {
+            lx.at += 2
+            put(mut lx, .Hole, start, line)
+            lx.depth += 1
+            lex_script(mut lx, d, true, level + 1)?
+            lx.depth -= 1
+            start = lx.at
+            line = lx.line
+            lx.at += 1
+        } else {
+            if c == '\n' { lx.line += 1 }
+            lx.at += 1
+        }
+    }
+}
+
+/// Reads the JSX element that starts here, or stays where it is when there is none.
+priv fn element_here(mut lx: Lexer, d: [u8], level: u64) -> bool fails { Lost } {
+    let at = lx.at
+    let line = lx.line
+    let depth = lx.depth
+    let count = lx.tokens.len()
+    if (try element(mut lx, d, level + 1)) is .Ok(_) { return true }
+    lx.work += lx.at - at
+    if lx.work > d.len() * 4 + 65_536 { fail Lost {} }
+    lx.tokens.truncate(count)
+    lx.at = at
+    lx.line = line
+    lx.depth = depth
+    false
+}
+
+priv fn element(mut lx: Lexer, d: [u8], level: u64) fails { Lost } {
+    if level > MAX_NESTING { fail Lost {} }
+    let start = lx.at
+    let line = lx.line
+    lx.at += 1
+    put(mut lx, .Tag, start, line)
+    lx.depth += 1
+    let name = tag_name(mut lx, d)
+    if byte_at(d, lx.at) == '<' { type_arguments(mut lx, d)? }
+    loop {
+        skip_space(mut lx, d)
+        if comment(mut lx, d)? { continue }
+        let c = byte_at(d, lx.at)
+        if c == '>' { lx.at += 1; break }
+        if c == '/' && byte_at(d, lx.at + 1) == '>' { return tag_end(mut lx, 2) }
+        if c == '{' { braces(mut lx, d, level)?; continue }
+        if !word_start(c) || name.is_empty() { fail Lost {} }
+        let _ = tag_name(mut lx, d)
+        skip_space(mut lx, d)
+        if byte_at(d, lx.at) != '=' { continue }
+        lx.at += 1
+        skip_space(mut lx, d)
+        let v = byte_at(d, lx.at)
+        if v == '{' {
+            braces(mut lx, d, level)?
+        } else if v == '"' || v == '\'' {
+            let from = lx.at
+            let from_line = lx.line
+            lx.at += 1
+            while byte_at(d, lx.at) != v {
+                if lx.at >= d.len() { fail Lost {} }
+                if d[lx.at] == '\n' { lx.line += 1 }
+                lx.at += 1
+            }
+            lx.at += 1
+            put(mut lx, .Text, from, from_line)
+        } else if v == '<' {
+            element(mut lx, d, level + 1)?
+        } else {
+            fail Lost {}
+        }
+    }
+    loop {
+        if lx.at >= d.len() { fail Lost {} }
+        let c = d[lx.at]
+        if c == '{' { braces(mut lx, d, level)?; continue }
+        // Neither may stand in the text of an element, so this was none.
+        if c == '}' || c == '>' { fail Lost {} }
+        if c != '<' {
+            if c == '\n' { lx.line += 1 }
+            lx.at += 1
+            continue
+        }
+        if byte_at(d, lx.at + 1) != '/' { element(mut lx, d, level + 1)?; continue }
+        lx.at += 2
+        skip_space(mut lx, d)
+        let closes = tag_name(mut lx, d)
+        skip_space(mut lx, d)
+        if closes != name || byte_at(d, lx.at) != '>' { fail Lost {} }
+        return tag_end(mut lx, 1)
+    }
+}
+
+/// The name of an element or an attribute, such as `Menu.Item` or `aria-label`. Empty for a fragment.
+priv fn tag_name(mut lx: Lexer, d: [u8]) -> str {
+    skip_space(mut lx, d)
+    let from = lx.at
+    while lx.at < d.len() && (word_byte(d[lx.at]) || d[lx.at] == '-' || d[lx.at] == ':' || d[lx.at] == '.') {
+        let start = lx.at
+        if !word_byte(d[start]) { lx.at += 1; continue }
+        lx.at = skip_words(d, start)
+        // `aria-label` is no name of anything in the code.
+        let part = d[lx.at - 1] == '-' || byte_at(d, lx.at) == '-' || (start > from && d[start - 1] == '-')
+        let line = lx.line
+        if !part { put(mut lx, .Word, start, line) }
+    }
+    std.text.from_utf8_lossy(d[from..lx.at])
+}
+
+priv fn tag_end(mut lx: Lexer, len: u64) {
+    let start = lx.at
+    let line = lx.line
+    lx.at += len
+    lx.depth -= 1
+    put(mut lx, .TagEnd, start, line)
+}
+
+/// `{ … }` in an element.
+priv fn braces(mut lx: Lexer, d: [u8], level: u64) fails { Lost } {
+    let start = lx.at
+    let line = lx.line
+    lx.at += 1
+    put(mut lx, .Open, start, line)
+    lx.depth += 1
+    lex_script(mut lx, d, true, level + 1)?
+    lx.depth -= 1
+    let end = lx.at
+    let end_line = lx.line
+    lx.at += 1
+    put(mut lx, .Close, end, end_line)
+}
+
+/// `<Row, "id">` after an element's name.
+priv fn type_arguments(mut lx: Lexer, d: [u8]) fails { Lost } {
+    let open: u64 = 0
+    loop {
+        skip_space(mut lx, d)
+        if lx.at >= d.len() { fail Lost {} }
+        let c = d[lx.at]
+        if word_start(c) {
+            let _ = tag_name(mut lx, d)
+            continue
+        }
+        if c == '"' || c == '\'' { quoted(mut lx, d, false)?; continue }
+        lx.at += 1
+        if c == '<' { open += 1 }
+        if c == '>' && d[lx.at - 2] != '=' {
+            open -= 1
+            if open == 0 { return }
+        }
+    }
+}

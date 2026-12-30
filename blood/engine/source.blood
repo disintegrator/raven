@@ -36,6 +36,8 @@ pub enum Fault {
     /// Git printed something this doesn't read.
     Unreadable { what: str }
     Disk { path: str }
+    /// The changed and untracked files hold `bytes`, more than is staged. `path` is the largest.
+    TooMuchToStage { path: str, largest: u64, bytes: u64, limit: u64 }
 }
 
 /// The sentence a person is shown.
@@ -48,15 +50,34 @@ pub fn Fault.message(f: Fault) -> str {
         .TooLarge { what, limit } => "The $what is larger than $limit bytes. Compare something smaller.",
         .Unreadable { what } => "Git's $what could not be read.",
         .Disk { path } => "Could not use $path.",
+        .TooMuchToStage { path, largest, bytes, limit } => "The changed and untracked files hold ${size(bytes)}, and at most ${size(limit)} is copied to compare them. The largest is $path (${size(largest)}). Move it out of the checkout, or ignore it if Git doesn't track it. Or commit your work and compare two commits, with --base and --head.",
     }
+}
+
+/// `1.5 GiB`, or MiB below one. Rounded up, so that what is over a limit never reads as the limit.
+priv fn size(bytes: u64) -> str {
+    let (unit, name): (u64, str) = if bytes >= 1_073_741_824 { (1_073_741_824, "GiB") } else { (1_048_576, "MiB") }
+    let tenths = bytes / unit * 10 + (bytes % unit * 10 + unit - 1) / unit
+    if tenths % 10 == 0 { "${tenths / 10} $name" } else { "${tenths / 10}.${tenths % 10} $name" }
 }
 
 /// Where changes come from. `Source.Git` is the real one; a test brings its own.
 pub service Source {
     fn read(target: Target) -> Raw fails { Fault }
+    /// The base's and the head's tree, and nothing about what is in them.
+    fn trees(target: Target) -> (str, str) fails { Fault }
 }
 
 /// The change `target` names, with the text of every file that has one.
 pub fn snapshot(target: Target) -> raven.contract.Snapshot needs { Source } fails { Fault } {
     assemble(Source.read(target)?, target)?
 }
+
+/// The `snapshot_id` that `snapshot` would give now. Working files are still staged for it, so it takes
+/// as long as they take to look over; no file is compared or read out.
+pub fn current_id(target: Target) -> str needs { Source } fails { Fault } {
+    let (base, head) = Source.trees(target)?
+    snapshot_id(base, head)
+}
+
+priv fn snapshot_id(base: str, head: str) -> str { digest(["snapshot", base.clone(), head.clone()]) }

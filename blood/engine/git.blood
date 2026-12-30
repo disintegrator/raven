@@ -5,6 +5,13 @@ priv const READ_NS: u64 = 30_000_000_000
 priv const STAGE_NS: u64 = 120_000_000_000
 priv const MAX_LISTING_BYTES: u64 = 8_388_608
 priv const MAX_PATCH_BYTES: u64 = 67_108_864
+/// The working files that differ from the index, and those it lacks, may hold this much together. Each is
+/// written to the temporary folder, which may be in memory.
+priv const MAX_STAGED_BYTES: u64 = 536_870_912
+/// Git that complains more than this is stopped.
+priv const MAX_COMPLAINT_BYTES: u64 = 262_144
+/// How long one read waits before the other stream is looked at.
+priv const SLICE_NS: u64 = 50_000_000
 /// Ids written to `cat-file` at once.
 priv const BATCH: u64 = 200
 
@@ -12,65 +19,153 @@ priv const BATCH: u64 = 200
 priv struct Place {
     dir: str
     env: Vec<str>
+    /// The repository's own index and objects.
+    index: str
+    objects: str
 }
 
 /// Reads the checkout with the `git` on PATH. Nothing is written to the repository, and nothing the
 /// repository or its attributes name is run: see `docs/contract.md`.
 pub layer Source.Git: Source needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     fn read(target: Target) -> Raw fails { Fault } {
-        let place = Place { dir: target.dir.clone(), env: clean_env() }
-        let found = try { git(place, "find the checkout", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects"], READ_NS, 65_536)? } catch {
-            Fault.Git { .. } => fail Fault.NotACheckout { dir: target.dir.clone() },
-            _ => ?,
-        }
-        let paths = text(found).lines()
-        if paths.len() != 3 { fail .Unreadable { what: "answer about the checkout" } }
-        place.dir = paths[0].clone()
+        let place = checkout(target)?
         let base = base_side(place, target.base)?
         if target.head is .Some(rev) {
             let head = commit_side(place, rev)?
             return compare(place, base, move head)?
         }
         // The working tree becomes a tree in a folder of its own, objects and index both.
-        let tmp = std.r#test.TempDir.with_prefix("raven") catch { std.sys.IoError { path, .. } => fail Fault.Disk { path } }
+        let tmp = temporary()?
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let tree = stage(mut place, tmp.path(), paths[1], paths[2])?
+        let tree = stage(mut place, tmp.path())?
         compare(place, base, raven.contract.Side { rev: "worktree", commit: .None, tree })?
+    }
+
+    fn trees(target: Target) -> (str, str) fails { Fault } {
+        let place = checkout(target)?
+        let base = base_side(place, target.base)?.tree
+        if target.head is .Some(rev) { return (base, commit_side(place, rev)?.tree) }
+        let tmp = temporary()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        (base, stage(mut place, tmp.path())?)
     }
 }
 
+priv fn checkout(target: Target) -> Place needs { std.sys.Process, std.sys.Env } fails { Fault } {
+    let place = Place { dir: target.dir.clone(), env: clean_env(), index: "", objects: "" }
+    let found = try { git(place, "find the checkout", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects"], READ_NS, 65_536)? } catch {
+        Fault.Git { .. } => fail Fault.NotACheckout { dir: target.dir.clone() },
+        _ => ?,
+    }
+    let paths = text(found).lines()
+    if paths.len() != 3 { fail .Unreadable { what: "answer about the checkout" } }
+    place.dir = paths[0].clone()
+    place.index = paths[1].clone()
+    place.objects = paths[2].clone()
+    place
+}
+
+priv fn temporary() -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { Fault } {
+    std.r#test.TempDir.with_prefix("raven") catch { std.sys.IoError { path, .. } => fail Fault.Disk { path } }
+}
+
 /// The tree of the working files: tracked ones, and untracked ones that are not ignored.
-priv fn stage(mut place: Place, tmp: str, index: str, objects: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Fault } {
+priv fn stage(mut place: Place, tmp: str) -> str needs { std.sys.Process, std.sys.Fs } fails { Fault } {
     let copy = std.path.join(tmp, "index")
     let store = std.path.join(tmp, "objects")
     try {
         std.sys.Fs.make_dir_all(store)?
-        if std.sys.Fs.exists(index)? {
-            let was = std.sys.Fs.stat(index)?
-            let _ = std.sys.Fs.copy_file(index, copy)?
+        if std.sys.Fs.exists(place.index)? {
+            let was = std.sys.Fs.stat(place.index)?
+            let _ = std.sys.Fs.copy_file(place.index, copy)?
             // Git takes a file for unchanged only when it is older than the index: a copy that looks newer would hide an edit.
             std.sys.Fs.set_times(copy, .At { value: was.modified }, .At { value: was.modified })?
         }
     } catch { std.sys.IoError { path, .. } => fail Fault.Disk { path } }
     place.env.push("GIT_INDEX_FILE=$copy")
     place.env.push("GIT_OBJECT_DIRECTORY=$store")
-    place.env.push("GIT_ALTERNATE_OBJECT_DIRECTORIES=${quote(objects)}")
+    place.env.push("GIT_ALTERNATE_OBJECT_DIRECTORIES=${quote(place.objects)}")
     disarm_filters(mut place)?
     // Not `git add`: it asks each submodule for its status, which runs what that submodule's own settings name.
+    let tracked = git(place, "list the working files", ["ls-files", "-z", "--modified", "--deleted"], STAGE_NS, MAX_LISTING_BYTES)?
+    let untracked = git(place, "list the working files", ["ls-files", "-z", "--others", "--exclude-standard"], STAGE_NS, MAX_LISTING_BYTES)?
     // Tracked files go first, so that a file whose place a folder took is gone before what is in the folder comes.
-    let found = git(place, "list the working files", ["ls-files", "-z", "--modified", "--deleted"], STAGE_NS, MAX_LISTING_BYTES)?
-    found.append_copy(git(place, "list the working files", ["ls-files", "-z", "--others", "--exclude-standard"], STAGE_NS, MAX_LISTING_BYTES)?)
-    let paths = std.bytes.Bytes.new()
+    let list = Staging {}
+    enlist(place.dir, tracked, true, mut list)?
+    enlist(place.dir, untracked, false, mut list)?
+    if list.bytes > MAX_STAGED_BYTES {
+        fail .TooMuchToStage { path: list.path, largest: list.largest, bytes: list.bytes, limit: MAX_STAGED_BYTES }
+    }
+    if !list.gone.is_empty() {
+        let _ = feed(place, "read the working files", ["update-index", "-z", "--force-remove", "--stdin"], list.gone, STAGE_NS, 65_536)?
+    }
+    let _ = feed(place, "read the working files", ["update-index", "-z", "--add", "--remove", "--replace", "--stdin"], list.paths, STAGE_NS, 65_536)?
+    line(git(place, "read the working files", ["write-tree"], READ_NS, 4096)?)
+}
+
+/// What is about to be staged, and how much it is.
+priv struct Staging {
+    paths: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Tracked files whose folder is a link now. What the link leads to is not theirs.
+    gone: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes: u64 = 0
+    largest: u64 = 0
+    path: str = ""
+}
+
+/// Adds the files of a list Git gave, with their sizes. Only looks at them: no link is followed, and
+/// what is gone, a folder or a link holds nothing to copy.
+priv fn enlist(root: str, found: [u8], tracked: bool, mut list: Staging) needs { std.sys.Fs } fails { Fault } {
+    let links: Map<str, bool> = Map.new()
     let at: u64 = 0
+    let last = found[0..0]
     while at < found.len() {
         let path = field(found, mut at)?
         // A folder is a repository of its own that is not a submodule. Its files are not this one's.
-        if path.is_empty() || path[path.len() - 1] == '/' { continue }
-        paths.push_bytes(path)
-        paths.push_byte(0)
+        // Git names a file twice when it is gone, and more often in a merge.
+        if path.is_empty() || path[path.len() - 1] == '/' || std.bytes.eq(path, last) { continue }
+        last = path
+        if tracked && behind_link(root, path, mut links)? {
+            list.gone.push_bytes(path)
+            list.gone.push_byte(0)
+            continue
+        }
+        list.paths.push_bytes(path)
+        list.paths.push_byte(0)
+        if entry_at(root, path)? is .Some(st) && st.kind is .File {
+            list.bytes = std.u64.saturating_add(list.bytes, st.len)
+            if st.len > list.largest {
+                list.largest = st.len
+                list.path = show_path(path)
+            }
+        }
     }
-    let _ = feed(place, "read the working files", ["update-index", "-z", "--add", "--remove", "--replace", "--stdin"], paths, STAGE_NS, 65_536)?
-    line(git(place, "read the working files", ["write-tree"], READ_NS, 4096)?)
+}
+
+/// Whether a folder on the way to `path` is a link.
+priv fn behind_link(root: str, path: [u8], mut links: Map<str, bool>) -> bool needs { std.sys.Fs } fails { Fault } {
+    for i in 0..path.len() {
+        if path[i] != '/' { continue }
+        let folder = path[0..i]
+        let key = std.enc.hex_str(folder)
+        let known = links.lookup(key)
+        let link = if known is .Some(k) { k } else { entry_at(root, folder)? is .Some(st) && st.kind is .Symlink }
+        if known is .None { links.insert(key, link) }
+        if link { return true }
+    }
+    false
+}
+
+/// What stands at `path` itself, if anything does.
+priv fn entry_at(root: str, path: [u8]) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { Fault } {
+    let full = std.bytes.Bytes.new()
+    full.push_str(root)
+    full.push_byte('/')
+    full.push_bytes(path)
+    try { .Some(std.sys.Fs.stat_os(std.path.OsPath.from_bytes(full))?) } catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => .None,
+        _ => fail Fault.Disk { path: show_path(path) },
+    }
 }
 
 /// Sets every configured filter to nothing. `.gitattributes` picks filters by name, and their commands
@@ -202,13 +297,14 @@ priv fn ask(place: Place, how: str, ids: [str], limit: u64) -> Vec<u8> needs { s
     feed(place, "read files", ["cat-file", how.clone()], input, READ_NS, limit)?
 }
 
-/// Runs Git with `input` on its standard input, and otherwise as `git` does.
+/// Runs Git with `input` on its standard input. It stays in this program's process group, so that
+/// whoever ends the group of a host ends its Git too.
 priv fn feed(place: Place, step: str, args: Vec<str>, input: [u8], ns: u64, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command(place, args, ns), options) catch { e => fail not_run(e, step) }
     let out = std.bytes.Bytes.new()
     let said = std.bytes.Bytes.new()
-    if (try exchange(mut child, step, input, mut out, mut said, limit)) is .Err(fault) {
+    if (try exchange(mut child, step, input, mut out, mut said, ns, limit)) is .Err(fault) {
         child.abort()
         fail fault
     }
@@ -217,20 +313,34 @@ priv fn feed(place: Place, step: str, args: Vec<str>, input: [u8], ns: u64, limi
     out.into_vec()
 }
 
-priv fn exchange(mut child: std.sys.IoChild, step: str, input: [u8], mut out: std.bytes.Bytes, mut said: std.bytes.Bytes, limit: u64) needs { std.sys.Process } fails { Fault } {
-    try {
-        // Git that stops reading early says why, and that is read below.
-        if (try child.write_all(input)) is .Err(e) && !(e.kind is .BrokenPipe) { fail not_run(e, step) }
-        child.close_stdin()
-        while child.read_stdout_some(mut out)? > 0 {
-            if out.len() > limit { fail Fault.TooLarge { what: "text", limit } }
-        }
-        while child.read_stderr_some(mut said)? > 0 {
-            if said.len() > 65_536 { break }
-        }
-    } catch {
-        std.sys.IoError { kind, path } => fail not_run(std.sys.IoError { kind, path }, step),
-        _ => ?,
+priv fn exchange(mut child: std.sys.IoChild, step: str, input: [u8], mut out: std.bytes.Bytes, mut said: std.bytes.Bytes, ns: u64, limit: u64) needs { std.sys.Process } fails { Fault } {
+    // Git that stops reading early says why, and that is read below.
+    if (try child.write_all(input)) is .Err(e) && !(e.kind is .BrokenPipe) { fail not_run(e, step) }
+    child.close_stdin()
+    let deadline = std.perf.now_ns() + ns
+    // Both are read in turn, so that neither piles up while the other is waited for.
+    let talking = true
+    while talking {
+        talking = !ended(try child.read_stdout_within(mut out, SLICE_NS), deadline, step)?
+        let _ = ended(try child.read_stderr_within(mut said, 0), deadline, step)?
+        if out.len() > limit { fail .TooLarge { what: "answer to \"$step\"", limit } }
+        if said.len() > MAX_COMPLAINT_BYTES { fail refused(step, said) }
+    }
+    talking = true
+    while talking {
+        talking = !ended(try child.read_stderr_within(mut said, SLICE_NS), deadline, step)?
+        if said.len() > MAX_COMPLAINT_BYTES { fail refused(step, said) }
+    }
+}
+
+/// Whether a stream is at its end. Nothing to read yet is no failure until the time is up.
+priv fn ended(read: Result<u64, std.sys.IoError>, deadline: u64, step: str) -> bool fails { Fault } {
+    match read {
+        .Ok(n) => n == 0,
+        .Err(e) => {
+            if !(e.kind is .TimedOut) || std.perf.now_ns() >= deadline { fail not_run(e, step) }
+            false
+        },
     }
 }
 
@@ -246,13 +356,8 @@ priv fn not_run(e: std.sys.IoError, step: str) -> Fault {
 
 /// Runs Git and gives what it printed, at most `limit` bytes.
 priv fn git(place: Place, step: str, args: Vec<str>, ns: u64, limit: u64) -> Vec<u8> needs { std.sys.Process } fails { Fault } {
-    let out = std.sys.run_bytes(command(place, args, ns), limit) catch { e => fail not_run(e, step) }
-    if out.timed_out { fail Fault.TimedOut { step: step.clone() } }
-    if out.truncated { fail Fault.TooLarge { what: "diff", limit } }
-    if !(out.status is .Code(0)) {
-        fail refused(step, out.stderr)
-    }
-    std.mem.take(mut out.stdout)
+    let nothing = std.bytes.Bytes.new()
+    feed(place, step, args, nothing, ns, limit)?
 }
 
 /// No shell: every argument reaches Git as it is.

@@ -1,0 +1,73 @@
+namespace raven.engine
+
+priv fn changed(files: [(str, str)]) -> raven.contract.Snapshot {
+    let contents = [raven.contract.FileContent { path: p.clone(), base: .Some("old Old\n"), head: .Some(t.clone()), lossy: false, hunks: [] } for (p, t) in files]
+    let side = raven.contract.Side { rev: "HEAD", commit: .None, tree: "t" }
+    raven.contract.Snapshot { change: raven.contract.Change { version: 1, review_id: "r", snapshot_id: "s", root: "/r", base: side.clone(), head: side, totals: raven.contract.Totals {}, files: [] }, contents }
+}
+
+/// Each place as `path:line:column`, with `=` before a definition.
+priv fn asked(s: raven.contract.Snapshot, path: str, line: u64, column: u64, name: str) -> str {
+    let out = ""
+    for f in lookup(s, raven.contract.Place { path: path.clone(), side: .Head, line, column }, name) {
+        if !out.is_empty() { out.push(" ") }
+        out.push("${if f.definition { "=" } else { "" }}${f.place.path}:${f.place.line}:${f.place.column}")
+    }
+    out
+}
+
+test "Go: definitions first and near ones before others; strings, comments and parts of words are not it" {
+    let s = changed([
+        ("z/far.go", "package z\n\nfunc Run() {}\n"),
+        ("a/use.go", "package a\n\nfunc f() {\n\té := \"Run\" // Run\n\té(\"é\"); Run()\n\tReRun()\n}\n"),
+        ("a/def.go", "package a\n\ntype S struct {\n\tRun, X int\n\tT\n}\n\nfunc (s *S) Run() {}\n\nconst (\n\tK = iota\n\tRunning\n)\n\ntype I interface {\n\tRun() error\n}\n"),
+        ("a/run.ts", "function Run() {}\n"),
+    ])
+    assert asked(s, "a/use.go", 5, 10, "Run") == "=a/def.go:8:12 =z/far.go:3:5 =a/def.go:4:1 =a/def.go:16:1 a/use.go:5:11"
+    assert asked(s, "a/use.go", 5, 0, "Running") == "=a/def.go:12:1"
+    assert asked(s, "a/def.go", 5, 1, "T") == "a/def.go:5:1"
+    // A name inside a function is found there and means nothing elsewhere.
+    assert asked(s, "a/use.go", 5, 1, "é") == "=a/use.go:4:1 a/use.go:5:1"
+    assert asked(s, "a/def.go", 1, 0, "é") == "a/use.go:4:1 a/use.go:5:1"
+}
+
+test "TSX: components, props, members, patterns and types" {
+    let s = changed([("a.tsx", r#"import { Row } from './row'
+type Props = { row: string }
+export class Row extends Base { row = 1; get(row: number) { return this.row } }
+export function App(props: Props) {
+  const { row, x: y } = props
+  return <Row row={row} title="row">row {`${row}`}</Row>
+}
+enum E { row, Row }
+"#)])
+    assert asked(s, "a.tsx", 6, 11, "Row") == "=a.tsx:3:13 =a.tsx:8:14 a.tsx:1:9 a.tsx:6:10 a.tsx:6:52"
+    assert asked(s, "a.tsx", 6, 19, "row").starts_with("=a.tsx:5:10 =a.tsx:2:15 =a.tsx:3:32 =a.tsx:8:9 a.tsx:3:45")
+    assert asked(s, "a.tsx", 6, 19, "row").contains(" a.tsx:6:19 ") && !asked(s, "a.tsx", 6, 19, "row").contains("a.tsx:6:31")
+    assert asked(s, "a.tsx", 6, 19, "App") == "=a.tsx:4:16"
+}
+
+test "other text is searched by whole words, the other side is the other text, and no name finds nothing" {
+    let s = changed([("a.py", "def run(): rerun(run)\n"), ("b.go", "package b\nfunc run() {\n")])
+    assert asked(s, "a.py", 1, 4, "run") == "a.py:1:4 a.py:1:17 b.go:2:5"
+    assert asked(s, "a.py", 1, 4, "a b") == "" && asked(s, "a.py", 1, 4, "") == "" && asked(s, "a.py", 1, 4, "1") == ""
+    let old = lookup(s, raven.contract.Place { path: "a.py", side: .Base, line: 1, column: 4 }, "Old")
+    assert old.len() == 2 && old[0].place.side is .Base && old[0].place.column == 4 && old[0].text == "old Old"
+    let many = changed([("m.txt", std.text.repeat("w ", 5000))])
+    let places = lookup(many, raven.contract.Place { path: "m.txt", side: .Head, line: 1 }, "w")
+    assert places.len() == 500 && places[0].text.len() == 300
+}
+
+test "a name that stands everywhere takes no more room than the answer, and hides no definition after it" {
+    let files: Vec<(str, str)> = []
+    let noise = "package a\n\nfunc f() { _ = []int{${std.text.repeat("w,", 100_000)}} }\n"
+    for i in 0..4 { files.push(("a/f$i.go", noise.clone())) }
+    files.push(("z/last.go", "package z\n\nfunc w() {}\n"))
+    let s = changed(files)
+    let before = std.perf.heap_bytes()
+    let places = lookup(s, raven.contract.Place { path: "a/f0.go", side: .Head, line: 3 }, "w")
+    let used = std.perf.heap_bytes() - before
+    assert places.len() == 500 && places[0].place.path == "z/last.go" && places[0].definition && !places[1].definition
+    // Tokens of one file at a time, and no copy of a line for each of 400,000 places.
+    assert used < 150_000_000
+}

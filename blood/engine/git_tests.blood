@@ -47,6 +47,9 @@ test "staged, unstaged and untracked files are all in it, ignored ones are not" 
         defer std.r#test.TempDir.close_quiet(move tmp)
         let _ = sh(tmp.path(), "$FIRST\n$EDITS")?
         let s = snapshot(Target { dir: tmp.path().clone() })?
+        assert current_id(Target { dir: tmp.path().clone() })? == s.change.snapshot_id
+        let _ = sh(tmp.path(), "printf 'later\\n' >> unstaged")?
+        assert current_id(Target { dir: tmp.path().clone() })? != s.change.snapshot_id
         assert s.change.totals.files == 15 && s.change.totals.skipped == 2
         assert head_of(s, "staged")? == "one\n2\n" && head_of(s, "unstaged")? == "one\n2\n"
         assert head_of(s, "both")? == "disk\n"
@@ -111,12 +114,78 @@ test "two commits are compared without the working tree; no commit yet is all ne
         let tmp = std.r#test.TempDir.with_prefix("t")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let _ = sh(tmp.path(), "mkdir r new bare; cd r; $FIRST\n printf 'two\n' > gone; git commit -qam two; printf 'three\n' > gone; cd ../new; git init -q .; printf 'n\n' > n")?
-        let s = snapshot(Target { dir: tmp.join("r")?, base: .Some("HEAD^"), head: .Some("main") })?
+        let two = Target { dir: tmp.join("r")?, base: .Some("HEAD^"), head: .Some("main") }
+        let s = snapshot(two)?
+        assert current_id(two)? == s.change.snapshot_id
         assert s.change.totals.files == 1 && head_of(s, "gone")? == "two\n"
         assert s.change.head.commit is .Some(_)
         let fresh = snapshot(Target { dir: tmp.join("new")? })?
         assert fresh.change.totals.files == 1 && fresh.change.base.commit is .None
         let nowhere = try snapshot(Target { dir: tmp.join("bare")? })
         assert nowhere is .Err(.NotACheckout { .. })
+    }
+}
+
+test "from Git's own rows: a function moves to another file, one is edited, one goes, one stays" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), r#"
+            git init -q -b main .
+            printf 'export function stays() {\n  return 1\n}\n\n/** Moves. */\nexport function moves() {\n  return 2\n}\n\nexport const Edited = () => <b>one</b>\n\nfunction goes() {}\n' > a.tsx
+            git add .; git commit -qm one
+            printf 'export function stays() {\n  return 1\n}\n\nexport const Edited = () => <b>two</b>\n' > a.tsx
+            printf 'import x from "x"\n\n/** Moves. */\nexport function moves() {\n  return 2\n}\n' > b.tsx
+            "#)?
+        let units: Vec<raven.contract.Unit> = []
+        for f in snapshot(Target { dir: tmp.path().clone() })?.change.files { units.append_cloned(f.units) }
+        assert told(units) == "moves +0 -4 5-8 none; Edited +1 -2 9-10 5-5; goes +0 -2 11-12 none; rest +1 -0 none 1-6; moves +5 -0 none 2-6"
+        // It is the same function there. Here it is gone, and says so.
+        assert units[0].fingerprint == units[4].fingerprint.replace("head:", "base:") && units[0].fingerprint != units[4].fingerprint
+        assert units[0].key == "a.tsx#moves" && units[4].key == "b.tsx#moves"
+    }
+}
+
+/// Makes a file of that length that takes no room on disk.
+priv fn sparse(name: str, bytes: str) -> str { "dd if=/dev/zero of=$name bs=1 count=0 seek=$bytes 2>/dev/null" }
+
+test "more than is staged is refused before anything is copied, and says which file and what to do" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let here = Target { dir: tmp.path().clone() }
+        let _ = sh(tmp.path(), "git init -q .; echo ignored > .gitignore; echo a > a; echo b > b; git add .; git commit -qm one; ${sparse("big", "8589934592")}")?
+        let left = std.sys.Fs.list(std.sys.temp_dir())?.len()
+        // Untracked.
+        let refused = try snapshot(here)
+        assert refused is .Err(.TooMuchToStage { path: "big", largest: 8_589_934_592, .. })
+        let .Err(fault) = refused else { return }
+        assert fault.message().contains("8 GiB") && fault.message().contains("512 MiB") && fault.message().contains("big")
+        assert (try current_id(here)) is .Err(.TooMuchToStage { .. })
+        assert std.sys.Fs.list(std.sys.temp_dir())?.len() == left
+        // Two commits need no working files.
+        assert (try snapshot(Target { dir: here.dir.clone(), base: .Some("HEAD"), head: .Some("HEAD") })) is .Ok(_)
+        // Tracked, and only too much together.
+        let _ = sh(tmp.path(), "rm big; ${sparse("a", "300000000")}; ${sparse("b", "300000001")}")?
+        assert (try snapshot(here)) is .Err(.TooMuchToStage { path: "b", bytes: 600_000_001, .. })
+        // What is ignored, gone, or only linked to is not copied, so it doesn't count.
+        let _ = sh(tmp.path(), "rm a b; ${sparse("ignored", "8589934592")}; ln -s ignored link; mkdir empty")?
+        let s = snapshot(here)?
+        assert s.change.totals.files == 3 && s.change.totals.skipped == 0
+        assert head_of(s, "link")? == "ignored"
+    }
+}
+
+test "a folder that became a link takes its files along, whatever the link leads to" {
+    provide { std.sys.Host, Source.Git } {
+        let tmp = std.r#test.TempDir.with_prefix("t")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let _ = sh(tmp.path(), "mkdir r away; cd r; git init -q .; mkdir -p d/e; echo a > d/e/f; echo b > d/g; git add .; git commit -qm one; rm -r d; ln -s ../away d; mkdir ../away/e; ${sparse("../away/e/f", "8589934592")}")?
+        let s = snapshot(Target { dir: tmp.join("r")? })?
+        assert s.change.totals.files == 3 && head_of(s, "d")? == "../away"
+        assert file_of(s, "d/e/f")?.status is .Deleted && file_of(s, "d/g")?.status is .Deleted
+        // Also when Git is told to pass over the link.
+        let _ = sh(tmp.join("r")?, "echo d > .git/info/exclude")?
+        assert snapshot(Target { dir: tmp.join("r")? })?.change.totals.files == 2
     }
 }

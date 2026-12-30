@@ -3,6 +3,7 @@ namespace raven.engine
 /// A change made up here: no Git, no disk.
 priv layer Source.Fixture(move raw: Raw): Source {
     fn read(_target: Target) -> Raw { raw.clone() }
+    fn trees(_target: Target) -> (str, str) { (raw.base.tree.clone(), raw.head.tree.clone()) }
 }
 
 priv fn side(rev: str, tree: str) -> raven.contract.Side {

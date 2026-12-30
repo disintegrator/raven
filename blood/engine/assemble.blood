@@ -26,30 +26,23 @@ pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fau
         if skip is .None && (p.binary || (p.hunks.is_empty() && (has_nul(base) || has_nul(head)))) { skip = .Some(.Binary) }
         let has_text = skip is .None
         let (additions, deletions): (u64, u64) = if has_text { (p.additions, p.deletions) } else { (0, 0) }
+        totals.additions += additions
+        totals.deletions += deletions
+        let units: Vec<raven.contract.Unit> = []
         if has_text {
-            contents.push(raven.contract.FileContent {
+            let content = raven.contract.FileContent {
                 path: e.path.clone(),
                 lossy: !(valid(base) && valid(head)),
                 base: decode(base),
                 head: decode(head),
                 hunks: std.mem.take(mut p.hunks),
-            })
+            }
+            units = split_units(e, content) ?? [whole_file(e, additions, deletions, whole(content.base), whole(content.head))]
+            contents.push(move content)
         } else {
             totals.skipped += 1
+            units.push(whole_file(e, 0, 0, .None, .None))
         }
-        totals.additions += additions
-        totals.deletions += deletions
-        // Declarations will be split off here. What none of them holds stays this unit, under the same key.
-        let units: Vec<raven.contract.Unit> = [raven.contract.Unit {
-            key: raven.contract.unit_key(e.path, ""),
-            kind: .Rest,
-            name: "",
-            fingerprint: fingerprint(e),
-            base: if has_text { whole(base) } else { .None },
-            head: if has_text { whole(head) } else { .None },
-            additions,
-            deletions,
-        }]
         totals.units += units.len()
         files.push(raven.contract.File {
             path: e.path.clone(),
@@ -72,7 +65,7 @@ pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fau
         change: raven.contract.Change {
             version: raven.contract.VERSION,
             review_id: digest(["review", raw.root.clone(), base_choice, head_choice]),
-            snapshot_id: digest(["snapshot", raw.base.tree.clone(), raw.head.tree.clone()]),
+            snapshot_id: snapshot_id(raw.base.tree, raw.head.tree),
             root: raw.root.clone(),
             base: raw.base.clone(),
             head: raw.head.clone(),
@@ -83,7 +76,12 @@ pub fn assemble(raw: Raw, target: Target) -> raven.contract.Snapshot fails { Fau
     }
 }
 
-/// What the unit holds at head, wherever it is: a moved file keeps it, and so does one whose base
+/// The one unit of a file that is not split.
+priv fn whole_file(e: Entry, additions: u64, deletions: u64, base: Option<raven.contract.Lines>, head: Option<raven.contract.Lines>) -> raven.contract.Unit {
+    raven.contract.Unit { key: raven.contract.unit_key(e.path, ""), kind: .Rest, name: "", fingerprint: fingerprint(e), base, head, additions, deletions }
+}
+
+/// What the file holds at head, wherever it is: a moved file keeps it, and so does one whose base
 /// moved. `base:` keeps a deleted file apart from one that still holds the same.
 priv fn fingerprint(e: Entry) -> str {
     match (e.head_blob, e.base_blob) {
@@ -168,12 +166,10 @@ priv fn decode(side: Option<Vec<u8>>) -> Option<str> {
 }
 
 /// All its lines. An empty file has none.
-priv fn whole(side: Option<Vec<u8>>) -> Option<raven.contract.Lines> {
-    let .Some(b) = side else { return .None }
-    if b.is_empty() { return .None }
-    let n: u64 = if b[b.len() - 1] == '\n' { 0 } else { 1 }
-    for c in b { if c == '\n' { n += 1 } }
-    .Some(raven.contract.Lines { start: 1, end: n })
+priv fn whole(side: Option<str>) -> Option<raven.contract.Lines> {
+    let .Some(t) = side else { return .None }
+    let n = line_starts(t).len() - 1
+    if n == 0 { .None } else { .Some(raven.contract.Lines { start: 1, end: n }) }
 }
 
 /// Of all parts, each with its length, so that no two lists give the same.

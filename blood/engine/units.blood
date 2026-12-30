@@ -1,0 +1,199 @@
+// Cuts a file's change into units. Every changed row is in exactly one: the declaration whose lines
+// hold it on the row's side, else the rest of the file.
+namespace raven.engine
+
+/// A file with more changed declarations than this is reviewed whole.
+priv const MAX_UNITS: u64 = 2000
+
+/// One side of a file and who each of its lines belongs to.
+@derive(std.Default)
+priv struct Half {
+    decls: Vec<Decl> = []
+    keys: Vec<str> = []
+    /// What each declaration holds, before blank lines are lent to it.
+    hashes: Vec<str> = []
+    /// For each line, one more than the index of its declaration, or 0.
+    owner: Vec<u64> = []
+    touched: Vec<bool> = []
+    /// How many changed lines each owner has.
+    counts: Vec<u64> = []
+    rest: str = ""
+}
+
+/// The file's units, or `.None` when it has to be reviewed whole.
+priv fn split_units(e: Entry, content: raven.contract.FileContent) -> Option<Vec<raven.contract.Unit>> {
+    if e.status is .TypeChanged || content.lossy { return .None }
+    let .Some(base) = half(if e.old_path is .Some(p) { p } else { e.path }, content.base) else { return .None }
+    let .Some(head) = half(e.path, content.head) else { return .None }
+    if base.decls.is_empty() && head.decls.is_empty() { return .None }
+    let deleted: Vec<u64> = []
+    let added: Vec<u64> = []
+    for h in content.hunks {
+        for row in h.rows {
+            if row.kind is .Delete && row.base is .Some(n) { deleted.push(n) }
+            if row.kind is .Add && row.head is .Some(n) { added.push(n) }
+        }
+    }
+    if !within(base, deleted) || !within(head, added) { return .None }
+    claim(mut base, content.base ?? "", deleted)
+    claim(mut head, content.head ?? "", added)
+    let units: u64 = 0
+    for t in base.touched { if t { units += 1 } }
+    for t in head.touched { if t { units += 1 } }
+    if units > MAX_UNITS { return .None }
+
+    // Where each key is on the other side.
+    let in_base = places(base)
+    let in_head = places(head)
+    let found: Vec<(u64, raven.contract.Unit)> = []
+    for i in 0..head.decls.len() {
+        let other = in_base.lookup(head.keys[i])
+        let was = if other is .Some(j) { base.touched[j] } else { false }
+        if !(head.touched[i] || was) { continue }
+        found.push((head.decls[i].start << 32, raven.contract.Unit {
+            key: raven.contract.unit_key(e.path, head.keys[i]),
+            kind: .Declaration,
+            name: head.decls[i].name.clone(),
+            fingerprint: "head:${head.hashes[i]}",
+            base: if other is .Some(j) { .Some(lines_of(base.decls[j])) } else { .None },
+            head: .Some(lines_of(head.decls[i])),
+            additions: head.counts[i + 1],
+            deletions: if other is .Some(j) { base.counts[j + 1] } else { 0 },
+        }))
+    }
+    // One that is gone reads where it was: after the one before it that is still there.
+    let after: u64 = 0
+    for j in 0..base.decls.len() {
+        if in_head.lookup(base.keys[j]) is .Some(i) { after = head.decls[i].start << 32; continue }
+        if !base.touched[j] { continue }
+        found.push((after + j + 1, raven.contract.Unit {
+            key: raven.contract.unit_key(e.path, base.keys[j]),
+            kind: .Declaration,
+            name: base.decls[j].name.clone(),
+            fingerprint: "base:${base.hashes[j]}",
+            base: .Some(lines_of(base.decls[j])),
+            head: .None,
+            additions: 0,
+            deletions: base.counts[j + 1],
+        }))
+    }
+    found.sort_by { a, b => a.0.cmp(b.0) }
+
+    let out: Vec<raven.contract.Unit> = []
+    let additions = head.counts[0]
+    let deletions = base.counts[0]
+    let mode_changed = e.base_blob is .Some(_) && e.head_blob is .Some(_) && e.base_mode != e.head_mode
+    if additions + deletions > 0 || found.is_empty() || e.status is .Renamed || mode_changed {
+        out.push(raven.contract.Unit {
+            key: raven.contract.unit_key(e.path, ""),
+            kind: .Rest,
+            name: "",
+            fingerprint: if content.head is .Some(_) { "head:${e.head_mode}:${head.rest}" } else { "base:${e.base_mode}:${base.rest}" },
+            base: whole(content.base),
+            head: whole(content.head),
+            additions,
+            deletions,
+        })
+    }
+    for (_, u) in found { out.push(u.clone()) }
+    .Some(out)
+}
+
+/// Whether each of those lines is there.
+priv fn within(h: Half, changed: Vec<u64>) -> bool {
+    for line in changed { if line == 0 || line > h.owner.len() { return false } }
+    true
+}
+
+priv fn lines_of(d: Decl) -> raven.contract.Lines { raven.contract.Lines { start: d.start, end: d.end } }
+
+priv fn places(h: Half) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for i in 0..h.keys.len() { out.insert(h.keys[i].clone(), i) }
+    out
+}
+
+/// Reads one side. A side that is not there has no declarations.
+priv fn half(path: str, text: Option<str>) -> Option<Half> {
+    let .Some(t) = text else { return .Some(Half {}) }
+    let .Some(decls) = outline(path, t) else { return .None }
+    let starts = line_starts(t)
+    let h = Half { owner: Vec.filled(starts.len() - 1, 0) }
+    let used: Set<str> = Set.new()
+    let repeats: Map<str, u64> = Map.new()
+    for i in 0..decls.len() {
+        let d: view Decl = decls[i]
+        let n = repeats.lookup(d.name) ?? 0
+        let key = d.name.clone()
+        while !used.insert(key.clone()) {
+            n = if n == 0 { 2 } else { n + 1 }
+            key = "${d.name}~$n"
+        }
+        repeats.insert(d.name.clone(), n)
+        h.keys.push(key)
+        h.hashes.push(std.enc.hex_32(std.crypto.sha256(t[line_start(starts, d.start)..line_start(starts, d.end + 1)])))
+        for line in d.start..=d.end { h.owner[line - 1] = i + 1 }
+    }
+    // Blank lines are left out: they come and go with the declarations between them.
+    let rest = std.bytes.Bytes.new()
+    for line in 1..starts.len() {
+        if h.owner[line - 1] == 0 && !blank(t, starts, line) { rest.push_bytes(t[line_start(starts, line)..line_start(starts, line + 1)]) }
+    }
+    h.rest = std.enc.hex_32(std.crypto.sha256(rest))
+    h.touched = Vec.filled(decls.len(), false)
+    h.decls = decls.clone()
+    .Some(h)
+}
+
+/// Where each line starts, and at the end where the text does. So there is one more than there are lines.
+priv fn line_starts(text: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    for i in 0..text.len() { if text.byte(i) == '\n' && i + 1 < text.len() { out.push(i + 1) } }
+    if text.len() > 0 { out.push(text.len()) }
+    out
+}
+
+priv fn line_start(starts: Vec<u64>, line: u64) -> u64 { starts[line - 1] }
+
+priv fn blank(text: str, starts: Vec<u64>, line: u64) -> bool {
+    for i in starts[line - 1]..starts[line] {
+        let c = text.byte(i)
+        if !(c == ' ' || c == '\t' || c == '\r' || c == '\n') { return false }
+    }
+    true
+}
+
+/// Marks the declarations that hold a changed line. A changed blank line next to one of those goes to
+/// it, so that a new function does not also show as a change of the rest: the one below it first.
+priv fn claim(mut h: Half, text: str, changed: Vec<u64>) {
+    for line in changed {
+        let o = h.owner[line - 1]
+        if o > 0 { h.touched[o - 1] = true }
+    }
+    h.counts = Vec.filled(h.decls.len() + 1, 0)
+    if changed.is_empty() { return }
+    let starts = line_starts(text)
+    let count = starts.len() - 1
+    // The nearest line below, and above, that is not blank or is somebody's. 0 and `count + 1` are the ends.
+    let below: Vec<u64> = Vec.filled(count + 2, count + 1)
+    let above: Vec<u64> = Vec.filled(count + 2, 0)
+    let line = count
+    while line > 0 {
+        below[line] = if h.owner[line - 1] == 0 && blank(text, starts, line) { below[line + 1] } else { line }
+        line -= 1
+    }
+    for l in 1..count + 1 { above[l] = if below[l] == l { l } else { above[l - 1] } }
+    for l in changed {
+        if h.owner[l - 1] != 0 || below[l] == l { continue }
+        let next = if below[l] <= count { h.owner[below[l] - 1] } else { 0 }
+        let previous = if above[l] > 0 { h.owner[above[l] - 1] } else { 0 }
+        if next > 0 && h.touched[next - 1] {
+            h.decls[next - 1].start = l
+            for k in l..below[l] { h.owner[k - 1] = next }
+        } else if previous > 0 && h.touched[previous - 1] {
+            h.decls[previous - 1].end = l
+            for k in above[l] + 1..l + 1 { h.owner[k - 1] = previous }
+        }
+    }
+    for line in changed { h.counts[h.owner[line - 1]] += 1 }
+}

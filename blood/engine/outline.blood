@@ -1,0 +1,552 @@
+// What the tokens of a file say: its declarations, and how a name stands in it.
+//
+// Declarations are those at the top of a file. Each is a run of whole lines from its doc comment to its
+// end, and no two share a line. Imports, statements and what stands between belong to none.
+namespace raven.engine
+
+priv struct Decl {
+    name: str
+    start: u64
+    end: u64
+    /// Where the name stands in the text, for a lookup.
+    at: u64
+}
+
+/// The declarations of `text` in order. `.None` when this doesn't read the language, or lost its way.
+priv fn outline(path: str, text: str) -> Option<Vec<Decl>> {
+    let .Some(language) = language_of(path) else { return .None }
+    let tokens = (try tokens_of(language, text)).ok()
+    let .Some(ts) = tokens else { return .None }
+    declarations(language, text, ts)
+}
+
+priv fn declarations(language: Language, text: str, ts: Vec<Token>) -> Option<Vec<Decl>> {
+    let list = at_depth(ts, 0, ts.len(), 0)
+    let s = Reader { d: text, tokens: ts, list }
+    match language {
+        .Go => (try go_declarations(s)).ok(),
+        _ => (try script_declarations(s)).ok(),
+    }
+}
+
+/// The tokens of one depth, comments left out, as indexes into all of them.
+@derive(Copy)
+priv struct Reader {
+    d: [u8]
+    tokens: [Token]
+    list: [u64]
+}
+
+priv fn at_depth(ts: [Token], from: u64, to: u64, depth: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in from..to { if ts[i].depth == depth && !(ts[i].kind is .Comment) { out.push(i) } }
+    out
+}
+
+priv fn Reader.len(r: Reader) -> u64 { r.list.len() }
+
+/// Token `i` of the list. Past the end it is an empty mark.
+priv fn Reader.token(r: Reader, i: u64) -> Token {
+    if i < r.list.len() { r.tokens[r.list[i]] } else { Token { kind: .Mark, depth: 0, start: 0, end: 0, line: 0, end_line: 0 } }
+}
+
+priv fn Reader.bytes(r: Reader, i: u64) -> [u8] from { r } {
+    let t = r.token(i)
+    r.d[t.start.to_u64()..t.end.to_u64()]
+}
+
+priv fn Reader.text(r: Reader, i: u64) -> str { std.text.from_utf8_lossy(r.bytes(i)) }
+
+priv fn Reader.has(r: Reader, i: u64, text: str) -> bool {
+    std.bytes.eq(r.bytes(i), text) && !(r.token(i).kind is .Text)
+}
+
+priv fn Reader.word(r: Reader, i: u64) -> bool { r.token(i).kind is .Word }
+
+/// Whether token `i + 1` starts on a later line than token `i` ends.
+priv fn Reader.breaks(r: Reader, i: u64) -> bool { r.token(i + 1).line > r.token(i).end_line }
+
+/// The declaration of tokens `from` to `to`, with the comment right above it.
+priv fn Reader.decl(r: Reader, move name: str, named: u64, from: u64, to: u64) -> Decl {
+    let first = r.list[from]
+    let line = r.tokens[first].line
+    let i = first
+    while i > 0 {
+        let c = r.tokens[i - 1]
+        let own_line = i == 1 || r.tokens[i - 2].end_line < c.line
+        if !(c.kind is .Comment) || !own_line || c.end_line + 1 < line { break }
+        line = c.line
+        i -= 1
+    }
+    Decl { name, start: line.to_u64(), end: r.token(to).end_line.to_u64(), at: r.token(named).start.to_u64() }
+}
+
+/// Adds `d`, or gives its lines to the one before when they share one.
+priv fn add(mut out: Vec<Decl>, move d: Decl) {
+    let n = out.len()
+    if n > 0 && d.start <= out[n - 1].end {
+        out[n - 1].end = std.num.max(out[n - 1].end, d.end)
+    } else {
+        out.push(move d)
+    }
+}
+
+/// The source of tokens `from` to `to` on one line, cut short: a name for what has none.
+priv fn Reader.squashed(r: Reader, from: u64, to: u64) -> str {
+    let source = r.d[r.token(from).start.to_u64()..r.token(to).end.to_u64()]
+    let out = ""
+    let gap = false
+    for c in std.text.from_utf8_lossy(source[0..std.num.min(source.len(), 200)]).chars() {
+        let u: u32 = c
+        if u <= 32 { gap = true; continue }
+        if out.len() > 50 { out.push("…"); break }
+        if gap && !out.is_empty() { out.push(" ") }
+        gap = false
+        out.push_char(c)
+    }
+    out
+}
+
+// Go ------------------------------------------------------------------------------------------------
+
+/// The last token of the statement token `i` is in, by Go's own rule for where a line ends one.
+priv fn go_end(r: Reader, from: u64) -> u64 {
+    let i = from
+    while i + 1 < r.len() {
+        if r.has(i, ";") { return i }
+        if r.breaks(i) && go_ends(r, i) { return i }
+        i += 1
+    }
+    i
+}
+
+priv fn go_ends(r: Reader, i: u64) -> bool {
+    match r.token(i).kind {
+        .Word => match r.text(i) {
+            "func" | "chan" | "map" | "struct" | "interface" | "type" | "var" | "const" | "import" | "package" => false,
+            _ => true,
+        },
+        .Number | .Text | .Close => true,
+        .Mark => r.has(i, "++") || r.has(i, "--"),
+        _ => false,
+    }
+}
+
+priv fn go_declarations(r: Reader) -> Vec<Decl> fails { Lost } {
+    let out: Vec<Decl> = []
+    let i: u64 = 0
+    while i < r.len() {
+        let end = go_end(r, i)
+        let first = r.text(i)
+        match first {
+            "package" | "import" | ";" => (),
+            "func" => {
+                let name = i + 1
+                let owner = ""
+                if r.has(name, "(") {
+                    owner = receiver(r, name)?
+                    name += 2
+                }
+                if !r.word(name) { fail Lost {} }
+                let full = if owner.is_empty() { r.text(name) } else { "$owner.${r.text(name)}" }
+                add(mut out, r.decl(full, name, i, end))
+            },
+            "type" | "var" | "const" => {
+                if !r.has(i + 1, "(") {
+                    let (name, at) = go_name(r, i + 1, end)?
+                    add(mut out, r.decl(name, at, i, end))
+                } else {
+                    let list = at_depth(r.tokens, r.list[i + 1], r.list[i + 2], r.token(i).depth + 1)
+                    let inner = Reader { d: r.d, tokens: r.tokens, list }
+                    if first == "type" { go_types(inner, mut out)? } else { go_group(r, inner, i, end, mut out)? }
+                }
+            },
+            _ => fail Lost {},
+        }
+        i = end + 1
+    }
+    out
+}
+
+/// `T` of `(t *T[K])`. Whether it is a pointer is left out, so that changing it keeps the method's key.
+priv fn receiver(r: Reader, open: u64) -> str fails { Lost } {
+    let name = ""
+    for i in r.list[open] + 1..r.list[open + 1] {
+        let t = r.tokens[i]
+        if t.depth == 1 && t.kind is .Word { name = std.text.from_utf8_lossy(r.d[t.start.to_u64()..t.end.to_u64()]) }
+    }
+    if name.is_empty() { fail Lost {} }
+    name
+}
+
+/// The first name a `var`, `const` or `type` gives that is not `_`, else the source.
+priv fn go_name(r: Reader, from: u64, end: u64) -> (str, u64) fails { Lost } {
+    if !r.word(from) { fail Lost {} }
+    let i = from
+    while r.word(i) {
+        if !r.has(i, "_") { return (r.text(i), i) }
+        if !r.has(i + 1, ",") { break }
+        i += 2
+    }
+    (r.squashed(from, end), from)
+}
+
+/// Each type of `type ( … )` is a declaration; the parentheses are nobody's.
+priv fn go_types(r: Reader, mut out: Vec<Decl>) fails { Lost } {
+    let i: u64 = 0
+    while i < r.len() {
+        let end = go_end(r, i)
+        let (name, at) = go_name(r, i, end)?
+        add(mut out, r.decl(name, at, i, end))
+        i = end + 1
+    }
+}
+
+/// `const ( … )` is one declaration: with `iota`, a line means what those above it make it mean. It
+/// goes by its first name, so adding to its end keeps its key.
+priv fn go_group(r: Reader, inner: Reader, from: u64, end: u64, mut out: Vec<Decl>) fails { Lost } {
+    let i: u64 = 0
+    let found: Option<(str, u64)> = .None
+    while i < inner.len() {
+        let last = go_end(inner, i)
+        let (name, at) = go_name(inner, i, last)?
+        if found is .None || !inner.has(i, "_") { found = .Some((name, at)) }
+        if !inner.has(i, "_") { break }
+        i = last + 1
+    }
+    let .Some((name, at)) = found else { return }
+    let d = r.decl(name, from, from, end)
+    d.at = inner.token(at).start.to_u64()
+    add(mut out, move d)
+}
+
+// TypeScript and JavaScript ---------------------------------------------------------------------------
+
+/// Whether a statement may end with token `i` when a newline follows.
+priv fn may_end(r: Reader, i: u64) -> bool {
+    match r.token(i).kind {
+        .Word => (i > 0 && (r.has(i - 1, ".") || r.has(i - 1, "as"))) || match r.text(i) {
+            "const" | "let" | "var" | "export" | "import" => false,
+            // `() => void` ends a type.
+            "void" => true,
+            _ => !expects_operand(r.bytes(i)),
+        },
+        .Number | .Text | .Regex | .Close | .TagEnd => true,
+        // `>` ends a type far more often than it is left hanging at the end of a line.
+        .Mark => r.has(i, "++") || r.has(i, "--") || r.has(i, "!") || r.has(i, ">"),
+        _ => false,
+    }
+}
+
+/// Whether token `i`, first on its line, starts a statement and does not go on with the one before.
+priv fn may_start(r: Reader, i: u64) -> bool {
+    let t = r.token(i)
+    match t.kind {
+        .Word => match r.text(i) {
+            "in" | "instanceof" | "extends" | "implements" | "as" | "satisfies" => false,
+            _ => true,
+        },
+        .Open => r.has(i, "{"),
+        .Text | .Hole => r.d[t.start.to_u64()] != '`',
+        .Mark => r.has(i, "++") || r.has(i, "--") || r.has(i, "@") || (r.has(i, "!") && byte_at(r.d, t.end.to_u64()) != '='),
+        .Close | .TagEnd => false,
+        _ => true,
+    }
+}
+
+/// The last token of the statement token `from` is in: at a `;`, or where a newline ends it.
+priv fn script_end(r: Reader, from: u64) -> u64 {
+    let i = from
+    while i + 1 < r.len() {
+        if r.has(i, ";") { return i }
+        if r.has(i + 1, ";") { return i + 1 }
+        if r.breaks(i) && may_end(r, i) && may_start(r, i + 1) { return i }
+        i += 1
+    }
+    i
+}
+
+/// The last token of a function, class or the like: the `}` of its body, or the end of the statement
+/// when it has none.
+priv fn body_end(r: Reader, from: u64) -> (u64, bool) {
+    let i = from
+    while i < r.len() {
+        if r.has(i, ";") { return (i, false) }
+        // A `{` after one of these is a type, such as what a function returns.
+        if r.has(i, "{") && !in_type(r, i - 1) { return (i + 1, true) }
+        if i + 1 < r.len() && r.breaks(i) && may_end(r, i) && may_start(r, i + 1) && !r.has(i + 1, "{") { return (i, false) }
+        i += 1
+    }
+    (r.len() - 1, false)
+}
+
+priv fn in_type(r: Reader, before: u64) -> bool {
+    match r.text(before) {
+        ":" | "|" | "&" | "<" | "," | "=>" | "=" | "?" | "extends" | "is" | "keyof" | "readonly" => true,
+        _ => false,
+    }
+}
+
+priv fn script_declarations(r: Reader) -> Vec<Decl> fails { Lost } {
+    let out: Vec<Decl> = []
+    let i: u64 = 0
+    // The end of the last declaration when it was a function with no body: overloads come in a row.
+    let signature: Option<u64> = .None
+    while i < r.len() {
+        let j = i
+        while r.has(j, "@") {
+            j += 1
+            while r.word(j) && r.has(j + 1, ".") { j += 2 }
+            if r.word(j) { j += 1 }
+            if r.has(j, "(") { j += 2 }
+        }
+        let exported = r.has(j, "export")
+        if exported { j += 1 }
+        let default = exported && r.has(j, "default")
+        if default { j += 1 }
+        while (r.has(j, "declare") || r.has(j, "abstract") || r.has(j, "async")) && r.word(j + 1) && !r.breaks(j) { j += 1 }
+        if r.has(j, "const") && r.has(j + 1, "enum") { j += 1 }
+        let named = r.word(j + 1) && !r.breaks(j)
+        let was = signature
+        signature = .None
+        let end = script_end(r, i)
+        match r.text(j) {
+            "function" => {
+                let n = if r.has(j + 1, "*") { j + 2 } else { j + 1 }
+                if !(r.word(n) || default) { fail Lost {} }
+                let name = if r.word(n) { r.text(n) } else { "default" }
+                let (last, whole) = body_end(r, n)
+                end = last
+                if was is .Some(k) && k + 1 == i && out[out.len() - 1].name == name {
+                    out[out.len() - 1].end = r.token(end).end_line.to_u64()
+                } else {
+                    add(mut out, r.decl(name, n, i, end))
+                }
+                if !whole { signature = .Some(end) }
+            },
+            "class" => {
+                let plain = r.word(j + 1) && !r.has(j + 1, "extends") && !r.has(j + 1, "implements")
+                if !(plain || default) { fail Lost {} }
+                end = body_end(r, j + 1).0
+                add(mut out, r.decl(if plain { r.text(j + 1) } else { "default" }, j + 1, i, end))
+            },
+            "interface" | "enum" if named => {
+                end = body_end(r, j + 1).0
+                add(mut out, r.decl(r.text(j + 1), j + 1, i, end))
+            },
+            "namespace" | "module" | "global" if namespaced(r, j) => {
+                let (last, _) = body_end(r, j + 1)
+                end = last
+                let name = r.text(j)
+                if !r.has(j, "global") {
+                    name = ""
+                    let k = j + 1
+                    while k <= last && !r.has(k, "{") && !r.has(k, ";") { name.push(r.text(k)); k += 1 }
+                }
+                add(mut out, r.decl(name, j + 1, i, end))
+            },
+            "type" if named && (r.has(j + 2, "=") || r.has(j + 2, "<")) => add(mut out, r.decl(r.text(j + 1), j + 1, i, end)),
+            "const" | "let" | "var" if r.word(j + 1) || r.has(j + 1, "{") || r.has(j + 1, "[") => {
+                let (name, at) = bound(r, j + 1, end)
+                let d = r.decl(name, j + 1, i, end)
+                d.at = at
+                add(mut out, move d)
+            },
+            _ => {
+                if default {
+                    add(mut out, r.decl("default", j, i, end))
+                } else if test_name(r, j) is .Some(name) {
+                    add(mut out, r.decl(name, j, i, end))
+                }
+            },
+        }
+        i = end + 1
+    }
+    out
+}
+
+priv fn namespaced(r: Reader, j: u64) -> bool {
+    if r.breaks(j) { return false }
+    if r.has(j, "global") { return r.has(j + 1, "{") && j > 0 && r.has(j - 1, "declare") }
+    r.word(j + 1) || r.token(j + 1).kind is .Text
+}
+
+/// The first name a `const` binds, inside a pattern too.
+priv fn bound(r: Reader, from: u64, end: u64) -> (str, u64) {
+    if r.word(from) { return (r.text(from), r.token(from).start.to_u64()) }
+    for k in r.list[from]..r.list[from + 1] {
+        let t = r.tokens[k]
+        if t.kind is .Word { return (std.text.from_utf8_lossy(r.d[t.start.to_u64()..t.end.to_u64()]), t.start.to_u64()) }
+    }
+    (r.squashed(from, end), r.token(from).start.to_u64())
+}
+
+/// `test 'adds'` for `test('adds', …)`: in a test file these are what is written and read.
+priv fn test_name(r: Reader, j: u64) -> Option<str> {
+    match r.text(j) {
+        "test" | "it" | "describe" | "suite" | "bench" => (),
+        _ => return .None,
+    }
+    let k = j + 1
+    while r.has(k, ".") && test_modifier(r.text(k + 1)) { k += 2 }
+    if !r.has(k, "(") { return .None }
+    let first = r.list[k] + 1
+    if first >= r.tokens.len() || !(r.tokens[first].kind is .Text) { return .None }
+    let t = r.tokens[first]
+    .Some("${r.text(j)} ${std.text.from_utf8_lossy(r.d[t.start.to_u64()..t.end.to_u64()])}")
+}
+
+priv fn test_modifier(word: str) -> bool {
+    match word {
+        "only" | "skip" | "todo" | "fails" | "concurrent" | "sequential" | "serial" | "parallel" => true,
+        _ => false,
+    }
+}
+
+// Names ---------------------------------------------------------------------------------------------
+
+/// How a name stands somewhere.
+@derive(Copy, std.Eq)
+priv enum Role {
+    Use
+    /// Declared at the top of a file, or a Go method.
+    Top
+    /// A field, or a method in a type.
+    Member
+    /// Declared inside a function.
+    Local
+}
+
+@derive(Copy)
+priv struct Hit { at: u64, role: Role }
+
+/// What an open bracket holds.
+@derive(Copy, std.Eq)
+priv enum Holder {
+    Other
+    /// Go's `const ( … )` and the like: each line starts with a name it declares.
+    Names
+    /// The body of a struct, class, interface or enum.
+    Members
+    /// What `const { a, b } =` takes apart.
+    Pattern
+    /// Go's receiver, which a method's name follows.
+    Receiver
+}
+
+/// Every token that is `name`, and how it stands there.
+priv fn roles(language: Language, text: str, ts: Vec<Token>, name: str) -> Vec<Hit> {
+    let list: Vec<u64> = []
+    for i in 0..ts.len() { if !(ts[i].kind is .Comment) { list.push(i) } }
+    let r = Reader { d: text, tokens: ts, list }
+    let go = language is .Go
+    let out: Vec<Hit> = []
+    let holders: Vec<Holder> = [.Other]
+    // At each depth, whether a word such as `class` came, whose body is still to come.
+    let expects: Vec<bool> = [false]
+    let closed = Holder.Other
+    // Whether the last word was where a member's or a name's own name goes.
+    let leading = false
+    for i in 0..r.len() {
+        let kind = r.token(i).kind
+        let n = r.token(i).depth.to_u64()
+        if holders.len() > n + 1 {
+            closed = holders[n + 1]
+            holders.truncate(n + 1)
+            expects.truncate(n + 1)
+        }
+        if kind is .Open | .Hole | .Tag {
+            let holds = if kind is .Open { holder(r, go, i, expects[n]) } else { Holder.Other }
+            if holds is .Members { expects[n] = false }
+            holders.push(holds)
+            expects.push(false)
+            continue
+        }
+        if !(kind is .Word) { continue }
+        let previous = if i > 0 { r.bytes(i - 1) } else { r.d[0..0] }
+        if !go { expect(r, i, previous, mut expects[n]) }
+        let first = i == 0 || r.breaks(i - 1) || r.has(i - 1, ";") || r.token(i - 1).depth < r.token(i).depth
+        leading = first || (leading && i > 0 && (r.has(i - 1, ",") || (!go && modifier(previous)))) || (!go && i > 0 && (r.has(i - 1, ",") || r.has(i - 1, "}")))
+        if !std.bytes.eq(r.bytes(i), name) { continue }
+        let role: Role = if keyword_before(r, go, i) {
+            if n == 0 { .Top } else { .Local }
+        } else {
+            match holders[n] {
+                .Names if leading => if n == 1 { .Top } else { .Local },
+                .Members if leading && member(r, go, i) => .Member,
+                .Pattern if !r.has(i + 1, ":") => .Local,
+                _ => if go && i > 0 && r.has(i - 1, ")") && closed is .Receiver { .Top } else if go && assigned(r, i) { .Local } else { .Use },
+            }
+        }
+        out.push(Hit { at: r.token(i).start.to_u64(), role })
+    }
+    out
+}
+
+priv fn holder(r: Reader, go: bool, i: u64, expected: bool) -> Holder {
+    if i == 0 { return .Other }
+    if go {
+        if r.has(i, "(") {
+            if r.has(i - 1, "func") && r.token(i).depth == 0 { return .Receiver }
+            return if r.has(i - 1, "const") || r.has(i - 1, "var") || r.has(i - 1, "type") { .Names } else { .Other }
+        }
+        return if r.has(i, "{") && (r.has(i - 1, "struct") || r.has(i - 1, "interface")) { .Members } else { .Other }
+    }
+    if !r.has(i, "(") && (r.has(i - 1, "const") || r.has(i - 1, "let") || r.has(i - 1, "var")) { return .Pattern }
+    let typed = r.has(i - 1, "=") || r.has(i - 1, "&") || r.has(i - 1, "|")
+    if r.has(i, "{") && expected && (typed || !in_type(r, i - 1)) { .Members } else { .Other }
+}
+
+/// Notes that a class, interface, enum or type begins, or that something else did first.
+priv fn expect(r: Reader, i: u64, previous: [u8], mut expects: bool) {
+    match r.text(i) {
+        "class" | "interface" | "enum" => { if !std.bytes.eq(previous, b".") && (r.word(i + 1) || r.has(i + 1, "{")) { expects = true } }
+        "type" => { if r.word(i + 1) && (r.has(i + 2, "=") || r.has(i + 2, "<")) { expects = true } }
+        "const" | "let" | "var" | "function" | "return" => expects = false,
+        _ => (),
+    }
+}
+
+/// Whether the word before says that this one is declared here.
+priv fn keyword_before(r: Reader, go: bool, i: u64) -> bool {
+    if i == 0 { return false }
+    // In `x.type foo` and `{ class: a }` it is no keyword, but then no word follows it.
+    let starred = !go && r.has(i - 1, "*") && i > 1
+    let p = if starred { i - 2 } else { i - 1 }
+    if p > 0 && r.has(p - 1, ".") { return false }
+    let word = r.text(p)
+    if starred { return word == "function" }
+    if go { return match word { "func" | "type" | "var" | "const" => true, _ => false } }
+    match word {
+        "function" | "class" | "interface" | "enum" | "namespace" | "const" | "let" | "var" => true,
+        "type" => r.has(i + 1, "=") || r.has(i + 1, "<"),
+        _ => false,
+    }
+}
+
+priv fn modifier(word: [u8]) -> bool {
+    match std.text.from_utf8_lossy(word) {
+        "public" | "private" | "protected" | "static" | "async" | "readonly" | "abstract" | "override" | "declare" | "get" | "set" | "accessor" => true,
+        _ => false,
+    }
+}
+
+/// Whether what follows a leading word in a type's body makes it a member's name.
+priv fn member(r: Reader, go: bool, i: u64) -> bool {
+    // A type alone on its line is embedded there, not named.
+    if go { return !r.breaks(i) && !r.has(i + 1, ".") && !(r.token(i + 1).kind is .Close | .Text) && r.token(i + 1).depth >= r.token(i).depth }
+    if i > 0 && in_type(r, i - 1) && !r.has(i - 1, ",") { return false }
+    if r.breaks(i) { return true }
+    match r.text(i + 1) {
+        "(" | ":" | "?" | "=" | "!" | "<" | ";" | "," | "}" => true,
+        _ => false,
+    }
+}
+
+/// `x := …`, and `x, y := …`.
+priv fn assigned(r: Reader, i: u64) -> bool {
+    if i > 0 && r.has(i - 1, ".") { return false }
+    let k = i + 1
+    while k < i + 16 && r.has(k, ",") && r.word(k + 1) { k += 2 }
+    r.has(k, ":=")
+}

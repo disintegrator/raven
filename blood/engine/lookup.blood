@@ -1,0 +1,97 @@
+namespace raven.engine
+
+priv const MAX_PLACES: u64 = 500
+/// Local, then declared at the top, as a member, and used, those three each in this file, folder or elsewhere.
+priv const ORDERS: u64 = 10
+/// A line longer than this is cut in the list.
+priv const MAX_LINE_BYTES: u64 = 300
+
+/// Where `name` stands in the changed files, on the side `from` is on: definitions first, those near
+/// `from` before others, then uses; at most 500. It goes by the text, not by types: another thing with
+/// the same name is found too, and what is defined in a file that did not change is not.
+pub fn lookup(snapshot: raven.contract.Snapshot, from: raven.contract.Place, name: str) -> Vec<raven.contract.FoundPlace> {
+    if !is_name(name) { return [] }
+    let family = language_of(from.path)
+    let folder = folder_of(from.path)
+    // By how much they matter, each kept no longer than the answer may be, so that a name that stands
+    // everywhere takes no more room than one that doesn't.
+    let found: Vec<Vec<raven.contract.FoundPlace>> = [[] for _ in 0..ORDERS]
+    for c in snapshot.contents {
+        let side = if from.side is .Base { c.base.clone() } else { c.head.clone() }
+        let .Some(text) = side else { continue }
+        let language = language_of(c.path)
+        if family is .Some(f) && !(language is .Some(l) && (l is .Go) == (f is .Go)) { continue }
+        if !text.contains(name) { continue }
+        let here = c.path == from.path
+        let near: u64 = if here { 0 } else if folder_of(c.path) == folder { 1 } else { 2 }
+        let starts = line_starts(text)
+        let (hits, decls) = hits_in(language, text, name)
+        // A local name means something only in the declaration it is in.
+        let scope: (u64, u64) = if here { scope_of(decls, from.line, starts.len()) } else { (0, 0) }
+        let selected = here && after_dot(text, starts, from)
+        let line: u64 = 1
+        for h in hits {
+            while line + 1 < starts.len() && starts[line] <= h.at { line += 1 }
+            let local = h.role is .Local && line >= scope.0 && line <= scope.1 && !selected
+            let order = match h.role {
+                .Local if local => 0,
+                .Top => 1 + near,
+                .Member => 4 + near,
+                _ => 7 + near,
+            }
+            if found[order].len() >= MAX_PLACES { continue }
+            found[order].push(raven.contract.FoundPlace {
+                place: raven.contract.Place { path: c.path.clone(), side: from.side, line, column: h.at - starts[line - 1] },
+                definition: order < 7,
+                text: line_text(text, starts, line),
+            })
+        }
+    }
+    let out: Vec<raven.contract.FoundPlace> = []
+    for places in found {
+        for p in places { if out.len() < MAX_PLACES { out.push(p.clone()) } }
+    }
+    out
+}
+
+priv fn is_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 256 || digit(name.byte(0)) { return false }
+    let start: u64 = if name.byte(0) == '#' { 1 } else { 0 }
+    start < name.len() && skip_words(name, start) == name.len()
+}
+
+priv fn folder_of(path: str) -> str { std.path.parent(path) ?? "" }
+
+priv fn line_text(text: str, starts: Vec<u64>, line: u64) -> str {
+    let end = starts[line]
+    while end > starts[line - 1] && (text.byte(end - 1) == '\n' || text.byte(end - 1) == '\r') { end -= 1 }
+    text[starts[line - 1]..text.floor_char_boundary(std.num.min(end, starts[line - 1] + MAX_LINE_BYTES))].clone()
+}
+
+/// The lines of the declaration `line` is in, or of the whole file.
+priv fn scope_of(decls: Vec<Decl>, line: u64, lines: u64) -> (u64, u64) {
+    for d in decls { if line >= d.start && line <= d.end { return (d.start, d.end) } }
+    (1, lines)
+}
+
+/// Whether `from` is right after a dot, so that it names something of something else.
+priv fn after_dot(text: str, starts: Vec<u64>, from: raven.contract.Place) -> bool {
+    if from.line == 0 || from.line >= starts.len() { return false }
+    let at = starts[from.line - 1] + from.column
+    from.column > 0 && at <= text.len() && text.byte(at - 1) == '.'
+}
+
+priv fn hits_in(language: Option<Language>, text: str, name: str) -> (Vec<Hit>, Vec<Decl>) {
+    if language is .Some(l) && (try tokens_of(l, text)).ok() is .Some(ts) {
+        return (roles(l, text, ts, name), declarations(l, text, ts) ?? [])
+    }
+    // Not code this reads: every whole word is a use.
+    let out: Vec<Hit> = []
+    let at: u64 = 0
+    while out.len() < MAX_PLACES && (try text.find_from(name, at)) is .Ok(i) {
+        let end = i + name.len()
+        if !(i > 0 && word_byte(text.byte(i - 1))) && !(end < text.len() && word_byte(text.byte(end))) { out.push(Hit { at: i, role: .Use }) }
+        at = end
+    }
+    (out, [])
+}

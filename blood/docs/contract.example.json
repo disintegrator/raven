@@ -33,16 +33,16 @@
           "deletions": 1,
           "units": [
             {
-              "key": "hi.go#",
-              "kind": "rest",
-              "name": "",
-              "fingerprint": "head:100644:22bb",
+              "key": "hi.go#Hi",
+              "kind": "declaration",
+              "name": "Hi",
+              "fingerprint": "head:60bd22d82707618c1e19bb20a71ad550d964c217c268d8f2049218b84d4d8f83",
               "base": {
-                "start": 1,
+                "start": 3,
                 "end": 5
               },
               "head": {
-                "start": 1,
+                "start": 3,
                 "end": 5
               },
               "additions": 1,
@@ -148,8 +148,8 @@
       "command": {
         "type": "set_viewed",
         "snapshot_id": "2b2a9c373671f3fc9cf424370df9cf7f15da7c676ae5c2d0dacaa752f7fca47a",
-        "unit": "hi.go#",
-        "fingerprint": "head:100644:22bb",
+        "unit": "hi.go#Hi",
+        "fingerprint": "head:60bd22d82707618c1e19bb20a71ad550d964c217c268d8f2049218b84d4d8f83",
         "viewed": true
       }
     },
@@ -161,7 +161,7 @@
         "id": null,
         "revision": null,
         "anchor": {
-          "unit": "hi.go#",
+          "unit": "hi.go#Hi",
           "path": "hi.go",
           "side": "head",
           "lines": {
@@ -181,7 +181,7 @@
         "id": null,
         "revision": null,
         "anchor": {
-          "unit": "hi.go#",
+          "unit": "hi.go#Hi",
           "path": "hi.go",
           "side": "head",
           "lines": {
@@ -291,16 +291,16 @@
               "deletions": 1,
               "units": [
                 {
-                  "key": "hi.go#",
-                  "kind": "rest",
-                  "name": "",
-                  "fingerprint": "head:100644:22bb",
+                  "key": "hi.go#Hi",
+                  "kind": "declaration",
+                  "name": "Hi",
+                  "fingerprint": "head:60bd22d82707618c1e19bb20a71ad550d964c217c268d8f2049218b84d4d8f83",
                   "base": {
-                    "start": 1,
+                    "start": 3,
                     "end": 5
                   },
                   "head": {
-                    "start": 1,
+                    "start": 3,
                     "end": 5
                   },
                   "additions": 1,
@@ -335,7 +335,7 @@
           "revision": 7,
           "marks": [
             {
-              "unit": "hi.go#",
+              "unit": "hi.go#Hi",
               "fingerprint": "head:100644:0f0f",
               "state": "changed"
             }
@@ -345,7 +345,7 @@
               "id": "c1",
               "revision": 1,
               "anchor": {
-                "unit": "hi.go#",
+                "unit": "hi.go#Hi",
                 "path": "hi.go",
                 "side": "head",
                 "lines": {
@@ -365,7 +365,7 @@
               "id": "q1",
               "revision": 1,
               "anchor": {
-                "unit": "hi.go#",
+                "unit": "hi.go#Hi",
                 "path": "hi.go",
                 "side": "head",
                 "lines": {
@@ -464,7 +464,7 @@
           "revision": 7,
           "marks": [
             {
-              "unit": "hi.go#",
+              "unit": "hi.go#Hi",
               "fingerprint": "head:100644:0f0f",
               "state": "changed"
             }
@@ -474,7 +474,7 @@
               "id": "c1",
               "revision": 1,
               "anchor": {
-                "unit": "hi.go#",
+                "unit": "hi.go#Hi",
                 "path": "hi.go",
                 "side": "head",
                 "lines": {
@@ -494,7 +494,7 @@
               "id": "q1",
               "revision": 1,
               "anchor": {
-                "unit": "hi.go#",
+                "unit": "hi.go#Hi",
                 "path": "hi.go",
                 "side": "head",
                 "lines": {
@@ -575,7 +575,7 @@
           "revision": 7,
           "marks": [
             {
-              "unit": "hi.go#",
+              "unit": "hi.go#Hi",
               "fingerprint": "head:100644:0f0f",
               "state": "changed"
             }
@@ -585,7 +585,7 @@
               "id": "c1",
               "revision": 1,
               "anchor": {
-                "unit": "hi.go#",
+                "unit": "hi.go#Hi",
                 "path": "hi.go",
                 "side": "head",
                 "lines": {
@@ -605,7 +605,7 @@
               "id": "q1",
               "revision": 1,
               "anchor": {
-                "unit": "hi.go#",
+                "unit": "hi.go#Hi",
                 "path": "hi.go",
                 "side": "head",
                 "lines": {
