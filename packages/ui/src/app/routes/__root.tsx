@@ -34,7 +34,7 @@ const styles = stylex.create({
     backgroundColor: color.surface1,
     color: color.text,
     fontFamily: font.ui,
-    fontSize: 13,
+    fontSize: font.size,
     lineHeight: 1.45,
     WebkitFontSmoothing: 'antialiased',
   },

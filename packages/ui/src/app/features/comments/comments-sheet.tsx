@@ -14,7 +14,7 @@ import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { agentsQuery, feedbackQuery, reviewQuery } from '../../data/queries.ts';
 import { usePending } from '../../lib/pending.ts';
-import { color } from '../../theme/tokens.stylex.ts';
+import { color, control } from '../../theme/tokens.stylex.ts';
 import { useEnd } from '../answer/ending.tsx';
 import { useAnswer } from '../answer/watch.ts';
 import { useShare } from '../share/share.ts';
@@ -178,5 +178,5 @@ function ToAgent({ markdown, count: n, close }: Feedback) {
 const styles = stylex.create({
   muted: { color: color.textMuted },
   spaced: { maxWidth: '78ch', lineHeight: 1.55 },
-  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 7 },
+  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: `calc(${control.gap} + 1px)`, marginTop: 7 },
 });

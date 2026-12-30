@@ -116,8 +116,13 @@ function TripBody({ id, target, tree, marked }: { id: string; target: PaneTarget
   }
 }
 
+const NARROW = '@container (max-width: 600px)';
+
 const styles = stylex.create({
+  // Where the head may wrap, its name asks for little room, and takes what is left.
   title: {
+    flexGrow: { default: 0, [NARROW]: 1 },
+    flexBasis: { default: 'auto', [NARROW]: 48 },
     minWidth: 0,
     overflow: 'hidden',
     fontFamily: font.mono,
@@ -131,10 +136,10 @@ const styles = stylex.create({
     minWidth: 40,
     overflow: 'hidden',
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     textOverflow: 'ellipsis',
   },
-  grow: { flexGrow: 1 },
+  grow: { flexGrow: { default: 1, [NARROW]: 0 } },
   body: {
     position: 'relative',
     flexGrow: 1,

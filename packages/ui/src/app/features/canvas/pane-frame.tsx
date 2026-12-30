@@ -8,7 +8,7 @@ import { closedInWords, closedTreeInWords } from '../../../model/canvas.ts';
 import { IconButton } from '../../components/icon-button.tsx';
 import { useSay } from '../../components/toast.tsx';
 import { useReviewContext } from '../../data/context.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 import { useGoToFile } from './use-canvas.ts';
 
 /** What a side trip's close button does, on the pane and on the map. */
@@ -92,6 +92,9 @@ function MapCard({ id, tree, label, scale }: { id: string; tree: string; label: 
   );
 }
 
+// In a narrow app the controls of a pane's head take a row of their own rather than pass its edge.
+const NARROW = '@container (max-width: 600px)';
+
 const styles = stylex.create({
   pane: {
     position: 'sticky',
@@ -103,6 +106,7 @@ const styles = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
+    borderRadius: panel.radius,
     backgroundColor: color.surface1,
   },
   tall: (height: number) => ({ height }),
@@ -111,6 +115,7 @@ const styles = stylex.create({
   mapFocus: (width: number) => ({ outlineWidth: width, outlineStyle: 'solid', outlineColor: color.accentText }),
   head: {
     display: 'flex',
+    flexWrap: { default: 'nowrap', [NARROW]: 'wrap' },
     alignItems: 'center',
     gap: 8,
     flexGrow: 0,

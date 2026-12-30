@@ -20,6 +20,7 @@ import { NoFile, NothingOpen, RootPane } from '../place/place.tsx';
 import { TripPane } from '../trips/trip-pane.tsx';
 import { useOpenTrip } from '../trips/open.ts';
 import { Dock } from './dock.tsx';
+import { pane } from './pane.stylex.ts';
 import type { CanvasState } from './store.ts';
 import { useCanvas, useGoToFile } from './use-canvas.ts';
 
@@ -271,7 +272,7 @@ const styles = stylex.create({
   links: { position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' },
   link: { fill: 'none', stroke: color.textFaint, strokeWidth: 1.5, vectorEffect: 'non-scaling-stroke' },
   linkOn: { stroke: color.accentText, strokeWidth: 2 },
-  span: (x: number, y: number, w: number, h: number) => ({ position: 'absolute', left: x, top: y, width: w, height: h }),
+  span: (x: number, y: number, w: number, h: number) => ({ position: 'absolute', left: x, top: y, width: w, height: h, [pane.width]: `${w}px` }),
   band: { backgroundColor: `color-mix(in srgb, ${color.textFaint} 12%, transparent)` },
   ghost: { display: 'grid', placeItems: 'center start', paddingBlock: 20, paddingInline: 28 },
   unseen: { visibility: 'hidden' },

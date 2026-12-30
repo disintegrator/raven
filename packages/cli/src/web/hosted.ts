@@ -5,7 +5,11 @@
 // The reviewer's answer goes straight to the conversation the review is shown beside. The page around
 // this one shows them what will be sent and asks first, so an answer that comes back has been sent, and
 // one they thought better of comes back as an error, with everything here left as it was.
-import type { Answered, AnswerState, ReviewClient } from '@raven/ui';
+//
+// The page around this one may also say how it looks, with the port and again whenever that changes, and
+// give the fonts it uses. That is for this page alone: none of it goes on to raven.
+import type { Answered, AnswerState, HostTheme, ReviewClient } from '@raven/ui';
+import { fontTaker, themeFrom } from './appearance.ts';
 
 const VERSION = 1;
 /** What the page around this one says when it hands the port over. */
@@ -14,8 +18,12 @@ interface Connect {
   version: typeof VERSION;
   /** The page can save a file from its frame: Share is offered. */
   share?: boolean;
+  /** How that page looks. Read by themeFrom. */
+  theme?: unknown;
 }
 type Reply = { id: number; result: unknown } | { id: number; error: string };
+/** What the port brings: answers, and what the page around this one says unasked. */
+type Said = Reply | { id?: undefined; kind: 'raven.theme'; theme: unknown } | { id?: undefined; kind: 'raven.font' };
 
 const isConnect = (data: unknown): data is Connect =>
   typeof data === 'object' && data !== null && (data as Connect).kind === 'raven.connect' && (data as Connect).version === VERSION;
@@ -34,11 +42,24 @@ function connected(): Promise<{ port: MessagePort; about: Connect }> {
   });
 }
 
-export async function hostedClient(): Promise<ReviewClient> {
+/** The review as the page around this one hands it over. `onTheme` hears each theme that page gives, the first before this resolves. */
+export async function hostedClient(onTheme: (theme: HostTheme) => void): Promise<ReviewClient> {
   const { port, about } = await connected();
+  const show = (given: unknown) => {
+    const theme = themeFrom(given);
+    if (theme) onTheme(theme);
+  };
+  show(about.theme);
+  const takeFont = fontTaker(document);
   const waiting = new Map<number, { resolve(value: unknown): void; reject(err: Error): void }>();
   let last = 0;
-  port.onmessage = ({ data }: MessageEvent<Reply>) => {
+  port.onmessage = ({ data }: MessageEvent<Said>) => {
+    if (typeof data !== 'object' || data === null) return;
+    if (data.id === undefined) {
+      if (data.kind === 'raven.theme') show(data.theme);
+      else if (data.kind === 'raven.font') takeFont(data);
+      return;
+    }
     const one = waiting.get(data.id);
     if (!one) return;
     waiting.delete(data.id);

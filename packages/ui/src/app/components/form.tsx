@@ -7,7 +7,7 @@ import { Field, FieldError, FieldLabel } from '@ui-sdk/react/field';
 import { Input } from '@ui-sdk/react/input';
 import { Textarea } from '@ui-sdk/react/textarea';
 import type { ReactNode, Ref } from 'react';
-import { color, font } from '../theme/tokens.stylex.ts';
+import { color, control, font } from '../theme/tokens.stylex.ts';
 import { Button } from './button.tsx';
 import { Segmented, type Choice } from './segmented.tsx';
 
@@ -98,7 +98,7 @@ function ChoiceField<T extends string>({ label, choices }: ChoiceFieldProps<T>) 
   return (
     <Field name={field.name} {...stylex.props(styles.field)}>
       <FieldLabel {...stylex.props(styles.label)}>{label}</FieldLabel>
-      <Segmented value={field.state.value} onChange={(next) => field.handleChange(next)} choices={choices} />
+      <Segmented value={field.state.value} onChange={(next) => field.handleChange(next)} choices={choices} wraps />
     </Field>
   );
 }
@@ -134,18 +134,18 @@ const styles = stylex.create({
   wide: { flexGrow: 1, flexShrink: 1, flexBasis: 240 },
   beside: { flexDirection: 'row', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' },
   besideLabel: { fontSize: 'inherit' },
-  small: { width: '16ch', height: 22, paddingInline: 6, borderRadius: 5, backgroundColor: color.surface0 },
+  small: { width: '16ch', height: control.smallHeight, paddingInline: `calc(${control.padding} - 4px)`, borderRadius: `calc(${control.radius} - 1px)`, backgroundColor: color.surface0 },
   label: {
-    fontSize: 12,
+    fontSize: font.small,
     color: { default: color.textMuted, '[data-invalid]': color.bad },
   },
   input: {
-    height: 26,
-    paddingInline: 8,
+    height: control.height,
+    paddingInline: `calc(${control.padding} - 2px)`,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: { default: color.lineStrong, '[data-invalid]': color.bad },
-    borderRadius: 6,
+    borderRadius: control.radius,
     backgroundColor: color.surface1,
     color: color.text,
     outlineStyle: 'solid',
@@ -170,6 +170,6 @@ const styles = stylex.create({
     clipPath: 'inset(50%)',
     whiteSpace: 'nowrap',
   },
-  code: { fontFamily: font.mono, fontSize: 12 },
-  problem: { fontSize: 12, color: color.bad },
+  code: { fontFamily: font.mono, fontSize: font.codeSize },
+  problem: { fontSize: font.small, color: color.bad },
 });

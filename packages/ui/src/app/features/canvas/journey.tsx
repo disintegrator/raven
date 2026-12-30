@@ -9,7 +9,7 @@ import { label, type Pane } from '../../../model/trail.ts';
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuTrigger } from '@ui-sdk/react/menu';
 import { Button, buttonStyles } from '../../components/button.tsx';
 import { useReviewContext } from '../../data/context.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, control, font } from '../../theme/tokens.stylex.ts';
 import { useCanvas, useGoToFile } from './use-canvas.ts';
 
 export function Journey() {
@@ -111,7 +111,7 @@ const styles = stylex.create({
     marginTop: 7,
     overflowX: 'auto',
     whiteSpace: 'nowrap',
-    fontSize: 12,
+    fontSize: font.small,
   },
   label: { flexGrow: 0, flexShrink: 0, color: color.textMuted },
   trigger: { flexGrow: 0, flexShrink: 0, gap: 6, marginRight: 6 },
@@ -124,10 +124,10 @@ const styles = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
-    borderRadius: 6,
+    borderRadius: control.radius,
     backgroundColor: color.surface0,
     color: color.text,
-    fontSize: 12,
+    fontSize: font.small,
   },
   item: {
     display: 'flex',
@@ -141,12 +141,12 @@ const styles = stylex.create({
   },
   check: { width: 12, flexShrink: 0, color: { default: 'transparent', '[data-checked]': color.accentText } },
   text: { flexGrow: 1 },
-  key: { color: color.textFaint, fontFamily: font.ui, fontSize: 11 },
+  key: { color: color.textFaint, fontFamily: font.ui, fontSize: font.tiny },
   sep: { flexGrow: 0, flexShrink: 0, color: color.textFaint },
   chip: {
     display: 'inline-block',
     maxWidth: 240,
-    height: 22,
+    height: control.smallHeight,
     paddingInline: 9,
     overflow: 'hidden',
     borderWidth: 1,
@@ -155,12 +155,12 @@ const styles = stylex.create({
     borderRadius: 11,
     color: color.textMuted,
     fontFamily: font.mono,
-    fontSize: 11.5,
-    lineHeight: '20px',
+    fontSize: font.label,
+    lineHeight: `calc(${control.smallHeight} - 2px)`,
     textDecorationLine: 'none',
     textOverflow: 'ellipsis',
   },
-  home: { fontFamily: font.ui, fontSize: 12 },
+  home: { fontFamily: font.ui, fontSize: font.small },
   seen: { backgroundColor: color.surface2, color: color.text },
   current: { borderColor: color.accentText },
 });

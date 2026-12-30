@@ -13,7 +13,7 @@ import { useAppForm } from '../../components/form.tsx';
 import { Markdown } from '../../components/markdown.tsx';
 import { useSay } from '../../components/toast.tsx';
 import { useReviewContext } from '../../data/context.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, control, font, panel } from '../../theme/tokens.stylex.ts';
 import { useAnswer } from '../answer/watch.ts';
 import { Prose } from '../notes/note-card.tsx';
 import { useAsk, useOffersFollowups, useRemoveFollowup, useThread, useWriteFollowup } from './threads.ts';
@@ -216,6 +216,9 @@ function FollowupForm({ on, id, initial = '', about, onDone }: FollowupFormProps
   );
 }
 
+// In a pane beside a conversation: buttons past its edge could not be reached.
+const NARROW = '@container (max-width: 600px)';
+
 const styles = stylex.create({
   thread: {
     display: 'grid',
@@ -227,13 +230,13 @@ const styles = stylex.create({
     borderTopStyle: 'dashed',
     borderTopColor: `color-mix(in srgb, ${color.note} 35%, transparent)`,
     fontFamily: font.ui,
-    fontSize: 13,
+    fontSize: font.size,
     lineHeight: 1.5,
     whiteSpace: 'normal',
   },
   flush: { marginBlockStart: 6 },
   followup: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2, minWidth: 0 },
-  head: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8, rowGap: 2, color: color.textMuted, fontSize: 12 },
+  head: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8, rowGap: 2, color: color.textMuted, fontSize: font.small },
   who: { color: color.text, fontWeight: 600 },
   grow: { flexGrow: 1 },
   reply: {
@@ -246,9 +249,9 @@ const styles = stylex.create({
     borderLeftStyle: 'solid',
     borderLeftColor: color.note,
   },
-  replyHead: { color: color.note, fontSize: 12, fontWeight: 600 },
+  replyHead: { color: color.note, fontSize: font.small, fontWeight: 600 },
   form: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 7 },
-  row: { display: 'flex', gap: 8 },
+  row: { display: 'flex', flexWrap: { default: 'nowrap', [NARROW]: 'wrap' }, gap: `calc(${control.gap} + 1px)` },
   gone: {
     paddingBlock: 8,
     paddingInline: 11,
@@ -258,11 +261,12 @@ const styles = stylex.create({
     borderStyle: 'dashed',
     borderColor: `color-mix(in srgb, ${color.note} 45%, transparent)`,
     borderLeftWidth: 3,
+    borderRadius: panel.radius,
     fontFamily: font.ui,
-    fontSize: 13,
+    fontSize: font.size,
     lineHeight: 1.5,
     whiteSpace: 'normal',
   },
-  goneHead: { color: color.textMuted, fontSize: 12 },
+  goneHead: { color: color.textMuted, fontSize: font.small },
   goneNote: { marginBlockStart: 3, color: color.textMuted },
 });

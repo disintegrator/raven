@@ -4,7 +4,7 @@ import * as stylex from '@stylexjs/stylex';
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogDescription, DialogTitle } from '@ui-sdk/react/dialog';
 import { HotkeysProvider } from '@tanstack/react-hotkeys';
 import { useId, type ReactNode } from 'react';
-import { color } from '../theme/tokens.stylex.ts';
+import { color, font, panel } from '../theme/tokens.stylex.ts';
 import { buttonStyles } from './button.tsx';
 
 export interface SheetProps {
@@ -61,10 +61,11 @@ const styles = stylex.create({
     overflow: 'auto',
     margin: 0,
     paddingBlock: '16px 18px',
-    paddingInline: 18,
+    paddingInline: `calc(${panel.inset} + 4px)`,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
+    borderRadius: panel.radius,
     backgroundColor: color.surface0,
     color: color.text,
     boxShadow: color.shadow,
@@ -76,6 +77,6 @@ const styles = stylex.create({
     gap: 12,
     marginBottom: 8,
   },
-  title: { fontSize: 16, fontWeight: 650 },
+  title: { fontSize: `calc(${font.size} + 3px)`, fontWeight: 650 },
   about: { maxWidth: '78ch', lineHeight: 1.55 },
 });

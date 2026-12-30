@@ -61,7 +61,7 @@ const styles = stylex.create({
     borderTopColor: color.line,
     backgroundColor: color.surface1,
     fontFamily: font.ui,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.45,
     // Scrolled to, it stands under the file's header, which stays at the top of the view.
     scrollMarginTop: 34,

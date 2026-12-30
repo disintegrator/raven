@@ -9,7 +9,7 @@ import { Button } from '../../components/button.tsx';
 import { Tag } from '../../components/tag.tsx';
 import { useChange, useOutline } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, control, font, panel } from '../../theme/tokens.stylex.ts';
 import { lineIn, showLineWhenThere } from '../canvas/motion.ts';
 import type { Origin } from '../canvas/store.ts';
 import { useCanvas, useGoToFile } from '../canvas/use-canvas.ts';
@@ -183,7 +183,7 @@ export function OutsideSection({ target, outside, sameName, source, from }: { ta
 }
 
 const styles = stylex.create({
-  section: { paddingBlock: '2px 10px', paddingInline: 14 },
+  section: { paddingBlock: '2px 10px', paddingInline: panel.inset },
   // A file's code runs to the pane's edges, as it does in your place.
   flush: { paddingInline: 0 },
   heading: {
@@ -195,7 +195,7 @@ const styles = stylex.create({
     borderTopWidth: 1,
     borderTopStyle: 'solid',
     borderTopColor: color.line,
-    fontSize: 13,
+    fontSize: font.size,
     fontWeight: 650,
   },
   group: {
@@ -204,7 +204,7 @@ const styles = stylex.create({
     gap: 6,
     marginBlock: '10px 2px',
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 600,
   },
   count: { color: color.textFaint, fontWeight: 400 },
@@ -212,7 +212,7 @@ const styles = stylex.create({
     display: 'block',
     paddingBlock: '8px 2px',
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 600,
     cursor: 'pointer',
     outlineStyle: 'solid',
@@ -227,14 +227,14 @@ const styles = stylex.create({
     gap: 6,
     color: color.textMuted,
     fontFamily: font.mono,
-    fontSize: 11.5,
+    fontSize: font.label,
   },
   loc: {
     display: 'block',
     width: '100%',
     paddingBlock: 4,
     paddingInline: 8,
-    borderRadius: 6,
+    borderRadius: control.radius,
     color: color.text,
     textDecorationLine: 'none',
     textAlign: 'start',
@@ -262,5 +262,5 @@ const styles = stylex.create({
   lead: { marginBlock: '2px 8px', lineHeight: 1.5 },
   link: { color: color.accentText, textDecorationLine: 'underline', textUnderlineOffset: 2 },
   muted: { color: color.textMuted },
-  small: { fontSize: 12, lineHeight: 1.5 },
+  small: { fontSize: font.small, lineHeight: 1.5 },
 });

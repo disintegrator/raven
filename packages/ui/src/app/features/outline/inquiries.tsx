@@ -53,7 +53,7 @@ const styles = stylex.create({
     paddingInline: 8,
     color: color.textFaint,
     fontFamily: font.mono,
-    fontSize: 11.5,
+    fontSize: font.label,
     whiteSpace: 'nowrap',
   },
   tally: { marginLeft: 'auto', fontFamily: font.ui },
@@ -81,5 +81,5 @@ const styles = stylex.create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  small: { flexShrink: 0, color: color.textMuted, fontFamily: font.mono, fontSize: 11 },
+  small: { flexShrink: 0, color: color.textMuted, fontFamily: font.mono, fontSize: font.tiny },
 });

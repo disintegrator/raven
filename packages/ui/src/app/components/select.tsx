@@ -2,7 +2,7 @@
 // the list shows in the browser's top layer, beside its button.
 import * as stylex from '@stylexjs/stylex';
 import { Select as Base, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@ui-sdk/react/select';
-import { color } from '../theme/tokens.stylex.ts';
+import { color, control, font, panel } from '../theme/tokens.stylex.ts';
 import type { Choice } from './segmented.tsx';
 
 export interface SelectProps<T extends string> {
@@ -52,12 +52,12 @@ const styles = stylex.create({
     display: 'inline-flex',
     alignItems: 'center',
     gap: 8,
-    height: 26,
-    paddingInline: 8,
+    height: control.height,
+    paddingInline: `calc(${control.padding} - 2px)`,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
-    borderRadius: 6,
+    borderRadius: control.radius,
     backgroundColor: color.surface1,
     color: color.text,
     outlineStyle: 'solid',
@@ -65,7 +65,7 @@ const styles = stylex.create({
     outlineOffset: 1,
     outlineWidth: { default: 0, ':focus-visible': 2 },
   },
-  caret: { color: color.textMuted, fontSize: 11 },
+  caret: { color: color.textMuted, fontSize: font.tiny },
   list: {
     minWidth: 'var(--anchor-width)',
     maxHeight: 'var(--available-height)',
@@ -76,6 +76,7 @@ const styles = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
+    borderRadius: panel.radius,
     backgroundColor: color.surface0,
     color: color.text,
     boxShadow: color.shadow,

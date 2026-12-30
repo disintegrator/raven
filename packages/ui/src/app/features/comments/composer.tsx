@@ -8,6 +8,7 @@ import { Button } from '../../components/button.tsx';
 import { useAppForm } from '../../components/form.tsx';
 import { useSay } from '../../components/toast.tsx';
 import { useReviewContext } from '../../data/context.ts';
+import { control } from '../../theme/tokens.stylex.ts';
 import { useAddNote, useWalked } from '../notes/notes.ts';
 import { box } from './line-comment.tsx';
 import { useWriteComment } from './write.ts';
@@ -106,6 +107,9 @@ export function Composer({ path, at, oneSide, onDone }: ComposerProps) {
   );
 }
 
+// In a pane beside a conversation: buttons past its edge could not be reached.
+const NARROW = '@container (max-width: 600px)';
+
 const styles = stylex.create({
-  row: { display: 'flex', gap: 8, marginTop: 7 },
+  row: { display: 'flex', flexWrap: { default: 'nowrap', [NARROW]: 'wrap' }, gap: `calc(${control.gap} + 1px)`, marginTop: 7 },
 });

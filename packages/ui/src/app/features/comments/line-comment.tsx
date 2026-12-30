@@ -6,7 +6,8 @@ import { commentLabel, isTheirs, removeCommentLabel } from '../../../model/answe
 import { Button } from '../../components/button.tsx';
 import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
+import { pane } from '../canvas/pane.stylex.ts';
 import { lane } from '../code/lane.stylex.ts';
 import { useRemoveComment } from './write.ts';
 
@@ -43,24 +44,29 @@ export function LineComment({ comment: c, oneSide }: LineCommentProps) {
   );
 }
 
+// In a narrow app the code is wider than its pane: what stands under a line begins at the pane's edge
+// and is no wider than the pane (less its borders and scrollbar), so that all of it is in reach.
+const NARROW = '@container (max-width: 600px)';
+
 /** The box a comment, or a comment being written, stands in under its line. */
 export const box = stylex.create({
   under: {
     marginBlock: '4px 6px',
-    marginInlineStart: `calc(104px + ${lane.width})`,
-    maxWidth: 'min(74ch, calc(100% - 120px))',
+    marginInlineStart: { default: `calc(20px + 7 * ${font.codeSize} + ${lane.width})`, [NARROW]: 8 },
+    maxWidth: { default: `min(74ch, calc(100% - 36px - 7 * ${font.codeSize}))`, [NARROW]: `calc(${pane.width} - 34px)` },
     paddingBlock: 7,
     paddingInline: 10,
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
+    borderRadius: panel.radius,
     backgroundColor: color.surface1,
     fontFamily: font.ui,
-    fontSize: 13,
+    fontSize: font.size,
     lineHeight: 1.45,
     whiteSpace: 'normal',
   },
-  oneSide: { marginInlineStart: `calc(72px + ${lane.width})` },
+  oneSide: { marginInlineStart: { default: `calc(24px + 4 * ${font.codeSize} + ${lane.width})`, [NARROW]: 8 } },
 });
 
 const styles = stylex.create({
@@ -71,7 +77,7 @@ const styles = stylex.create({
     gap: 8,
     marginBottom: 2,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 600,
   },
   grow: { flexGrow: 1 },

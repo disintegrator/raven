@@ -105,6 +105,36 @@ form be posted, and no request be made. A policy you add must let inline scripts
 `prepare` from the page means the whole answer: ask the person, send, `ack`, and answer the page with
 what `ack` gave. An `error` (they said no) is shown to them as it is, and the page stays as it was.
 
+### How it looks
+
+Left alone, the page follows the system's light or dark. A host can say how it looks instead, so that
+the review looks like the rest of its page. All of this is between the two pages: `raven host` hears
+nothing of it, and a page of a raven that knows none of it goes on as it was.
+
+- **The theme** goes with the port, as `theme` in `raven.connect`, and again through the port whenever
+  it changes: `{kind:'raven.theme',theme}`, with no `id` and no answer. It is the whole theme each time;
+  what one leaves out is raven's own. Nothing is loaded again for it, and a comment being written stays.
+
+  | Field | Value |
+  |---|---|
+  | `dark` | Whether it is dark. It decides the colours of the code, and of the scrollbars |
+  | `surface0`, `surface1`, `surface2`, `border`, `foreground`, `foregroundMuted`, `accent`, `accentForeground`, `statusSuccess`, `statusWarning`, `statusDanger` | Colours, all of them needed |
+  | `fontUi`, `fontMono` | Font stacks |
+  | `uiFontSize`, `smallFontSize`, `codeFontSize` | 4 to 96 |
+  | `codeLineHeight`, `controlHeight`, `smallControlHeight` | 4 to 160 |
+  | `controlRadius`, `panelRadius`, `controlGap`, `controlPadding`, `contentGap` | 0 to 96 |
+  | `shadow` | The shadow of what lies over the page, as `box-shadow` takes it |
+
+  Lengths are numbers of CSS pixels. Colours, stacks and the shadow are CSS values as the browser works
+  them out: a `var()`, a `url()` or a word that means another element's value (`inherit`,
+  `currentcolor`) is refused. A theme with one wrong value is passed over whole, and the one before it
+  stays; so is a first one, and the page then follows the system.
+- **Its fonts** the frame cannot see, only those the machine has. A host can give the files of two
+  through the port, once each: `{kind:'raven.font',family,weight,bytes}`, with `family` the name its
+  stacks use, `weight` as `@font-face` has it (`"400"`, or `"200 800"` for a variable font) and `bytes`
+  an `ArrayBuffer` of at most 256 KiB. They may come at any time after the port; until then, and for a
+  file that is no font, the next in the stack shows.
+
 ## Limits
 
 - A review stays the one of the branch that was checked out when it was first asked for. After

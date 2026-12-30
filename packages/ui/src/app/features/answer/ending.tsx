@@ -2,7 +2,7 @@
 // happened, and nothing more is asked of the host or offered to press.
 import * as stylex from '@stylexjs/stylex';
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import { color } from '../../theme/tokens.stylex.ts';
+import { color, font } from '../../theme/tokens.stylex.ts';
 
 interface Ended {
   title: string;
@@ -42,6 +42,6 @@ const styles = stylex.create({
     padding: 24,
     lineHeight: 1.55,
   },
-  title: { fontSize: 20, fontWeight: 650, lineHeight: 1.3 },
+  title: { fontSize: `calc(${font.size} + 7px)`, fontWeight: 650, lineHeight: 1.3 },
   muted: { color: color.textMuted },
 });

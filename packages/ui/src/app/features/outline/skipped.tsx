@@ -12,7 +12,7 @@ import { useChange, useReloadChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { plural } from '../../lib/format.ts';
 import { useOpenTrip } from '../trips/open.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, control, font } from '../../theme/tokens.stylex.ts';
 
 const route = getRouteApi('/');
 
@@ -112,7 +112,7 @@ const styles = stylex.create({
     width: '100%',
     paddingBlock: 6,
     paddingInline: 8,
-    borderRadius: 6,
+    borderRadius: control.radius,
     backgroundColor: { default: 'transparent', ':hover': color.surface2 },
     outlineStyle: 'solid',
     outlineColor: color.accentText,
@@ -120,12 +120,12 @@ const styles = stylex.create({
     outlineWidth: { default: 0, ':focus-visible': 2 },
   },
   label: { fontWeight: 600 },
-  tally: { color: color.textMuted, fontFamily: font.mono, fontSize: 11 },
+  tally: { color: color.textMuted, fontFamily: font.mono, fontSize: font.tiny },
   reason: {
     paddingBlock: '8px 2px',
     paddingInline: 8,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
     fontWeight: 400,
     lineHeight: 1.35,
   },
@@ -138,7 +138,7 @@ const styles = stylex.create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  added: { color: color.added, fontFamily: font.mono, fontSize: 11 },
-  action: { fontSize: 12 },
+  added: { color: color.added, fontFamily: font.mono, fontSize: font.tiny },
+  action: { fontSize: font.small },
   actions: { display: 'flex', gap: 10, marginTop: 1 },
 });

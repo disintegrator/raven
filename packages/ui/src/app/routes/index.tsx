@@ -8,7 +8,7 @@ import { Button } from '../components/button.tsx';
 import { loadChange } from '../data/load.ts';
 import { readCanvas } from '../features/canvas/record.ts';
 import { ReviewScreen } from '../features/screen.tsx';
-import { color } from '../theme/tokens.stylex.ts';
+import { color, font, panel } from '../theme/tokens.stylex.ts';
 
 const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
 
@@ -89,8 +89,8 @@ const styles = stylex.create({
     alignItems: 'flex-start',
     gap: 8,
     paddingBlock: 10,
-    paddingInline: 14,
+    paddingInline: panel.inset,
   },
-  title: { fontSize: 15, fontWeight: 600, lineHeight: 1.3 },
+  title: { fontSize: font.title, fontWeight: 600, lineHeight: 1.3 },
   why: { color: color.textMuted, maxWidth: '78ch' },
 });

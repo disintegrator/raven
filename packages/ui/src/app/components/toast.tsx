@@ -5,7 +5,7 @@
 import * as stylex from '@stylexjs/stylex';
 import { createToaster, Toast, ToastRegion, ToastTitle } from '@ui-sdk/react/toast';
 import { createContext, useContext, useId, useState, type ReactNode } from 'react';
-import { color } from '../theme/tokens.stylex.ts';
+import { color, panel } from '../theme/tokens.stylex.ts';
 
 type Say = (text: string) => void;
 
@@ -69,6 +69,7 @@ const styles = stylex.create({
     marginInline: 'auto',
     paddingBlock: 8,
     paddingInline: 14,
+    borderRadius: panel.radius,
     backgroundColor: color.text,
     color: color.surface0,
     lineHeight: 1.4,

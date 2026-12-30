@@ -11,7 +11,7 @@ import { useChange } from '../../data/change.ts';
 import { useReviewContext } from '../../data/context.ts';
 import { serversQuery } from '../../data/queries.ts';
 import { refreshLookups } from '../trips/lookups.ts';
-import { color } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
 
 const RISK =
   "Such a server is a program that the repository's dependencies chose, and a pull request can change which one gets installed. Allow it for repositories whose dependencies you trust.";
@@ -98,8 +98,9 @@ const styles = stylex.create({
     marginBlock: 8,
     paddingBlock: 8,
     paddingInline: 10,
+    borderRadius: panel.radius,
     backgroundColor: `color-mix(in srgb, ${color.warn} 16%, transparent)`,
-    fontSize: 12,
+    fontSize: font.small,
     lineHeight: 1.5,
   },
 });

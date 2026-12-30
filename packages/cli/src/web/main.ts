@@ -2,8 +2,8 @@
 // mounted with it. The app keeps its place in the page's address, where the page's key and its
 // theme are, and stay. In a frame of another program's page (raven host) the client is hosted.ts's, and
 // the app keeps its place in memory: the frame has no address of its own.
-import { mountReview } from '@raven/ui/app';
-import { DARK_THEME, LIGHT_THEME, type Answered, type AnswerState, type ReviewClient } from '@raven/ui';
+import { mountReview, type ReviewApp } from '@raven/ui/app';
+import { DARK_THEME, LIGHT_THEME, type Answered, type AnswerState, type HostTheme, type ReviewClient } from '@raven/ui';
 import { hostedClient } from './hosted.ts';
 
 export interface PageConfig {
@@ -89,21 +89,27 @@ const served = (): ReviewClient => ({
     : {}),
 });
 
-// The theme follows the system, live, unless the link names one (?theme=light or dark).
+// The theme is the host's, when this page is in a frame and its host gave one; else the one the link
+// names (?theme=light or dark); else the system's. It is followed live.
 const named = new URLSearchParams(location.search).get('theme');
 const prefersLight = matchMedia('(prefers-color-scheme: light)');
-const theme = () => ((named ? named === 'light' : prefersLight.matches) ? LIGHT_THEME : DARK_THEME);
-const paint = () => {
-  document.documentElement.style.background = document.body.style.background = theme().surface0;
+let host: HostTheme | undefined;
+let app: ReviewApp | undefined;
+const theme = () => host ?? ((named ? named === 'light' : prefersLight.matches) ? LIGHT_THEME : DARK_THEME);
+const show = () => {
+  const now = theme();
+  if (hosted) document.documentElement.style.colorScheme = now.dark ? 'dark' : 'light';
+  document.documentElement.style.background = document.body.style.background = now.surface0;
+  app?.setTheme(now);
 };
-paint();
+show();
+prefersLight.addEventListener('change', show);
 const mount = (client: ReviewClient) => {
-  const app = mountReview(document.getElementById('app')!, client, theme(), hosted ? { place: 'memory' } : { place: 'address', base: config.base, keep: ['t', 'theme'] });
-  if (named) return;
-  prefersLight.addEventListener('change', () => {
-    paint();
-    app.setTheme(theme());
-  });
+  app = mountReview(document.getElementById('app')!, client, theme(), hosted ? { place: 'memory' } : { place: 'address', base: config.base, keep: ['t', 'theme'] });
 };
-if (hosted) void hostedClient().then(mount);
-else mount(served());
+if (hosted) {
+  void hostedClient((given) => {
+    host = given;
+    show();
+  }).then(mount);
+} else mount(served());

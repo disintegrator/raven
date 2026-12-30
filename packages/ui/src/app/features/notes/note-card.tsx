@@ -12,7 +12,8 @@ import { noteAuthor, noteHeading, prose, staleInWords, type NoteAt } from '../..
 import { Button } from '../../components/button.tsx';
 import { Tag } from '../../components/tag.tsx';
 import { useReviewContext } from '../../data/context.ts';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, font, panel } from '../../theme/tokens.stylex.ts';
+import { pane } from '../canvas/pane.stylex.ts';
 import { lane } from '../code/lane.stylex.ts';
 import { Followups } from '../threads/thread.tsx';
 import { useRemoveNote } from './notes.ts';
@@ -121,9 +122,10 @@ const styles = stylex.create({
     borderColor: `color-mix(in srgb, ${color.note} 55%, transparent)`,
     borderLeftWidth: 3,
     borderLeftColor: color.note,
+    borderRadius: panel.radius,
     boxShadow: `0 0 18px -4px ${color.noteGlow}, inset 0 0 14px -8px ${color.noteGlow}`,
     fontFamily: font.ui,
-    fontSize: 13,
+    fontSize: font.size,
     lineHeight: 1.5,
     whiteSpace: 'normal',
   },
@@ -154,19 +156,19 @@ const styles = stylex.create({
     gap: 8,
     marginBottom: 3,
     color: color.textMuted,
-    fontSize: 12,
+    fontSize: font.small,
   },
   // Whole, however long: a line of its own, under who wrote it, wrapping as it must.
   heading: {
     marginBottom: 3,
     overflowWrap: 'anywhere',
-    fontSize: 12.5,
+    fontSize: `calc(${font.small} + 0.5px)`,
     color: color.note,
     fontWeight: 600,
   },
   grow: { flexGrow: 1 },
   muted: { flexShrink: 0, color: color.textMuted, whiteSpace: 'nowrap' },
-  stale: { marginBottom: 3, color: color.warn, fontSize: 12 },
+  stale: { marginBottom: 3, color: color.warn, fontSize: font.small },
   staleBody: { opacity: 0.75 },
   next: { marginTop: 6 },
   code: {
@@ -175,11 +177,15 @@ const styles = stylex.create({
     fontFamily: font.mono,
     fontSize: '0.92em',
   },
-  foot: { display: 'flex', gap: 14, marginTop: 5, fontSize: 12 },
+  foot: { display: 'flex', gap: 14, marginTop: 5, fontSize: font.small },
 });
 
+// In a narrow app the code is wider than its pane: what stands under a line begins at the pane's edge
+// and is no wider than the pane (less its borders and scrollbar), so that all of it is in reach.
+const NARROW = '@container (max-width: 600px)';
+
 const places = stylex.create({
-  line: { marginBlock: '4px 6px', marginInlineStart: `calc(104px + ${lane.width})`, maxWidth: 'calc(100% - 120px)' },
-  oneSide: { marginBlock: '4px 6px', marginInlineStart: `calc(72px + ${lane.width})`, maxWidth: 'calc(100% - 120px)' },
+  line: { marginBlock: '4px 6px', marginInlineStart: { default: `calc(20px + 7 * ${font.codeSize} + ${lane.width})`, [NARROW]: 8 }, maxWidth: { default: `calc(100% - 36px - 7 * ${font.codeSize})`, [NARROW]: `calc(${pane.width} - 34px)` } },
+  oneSide: { marginBlock: '4px 6px', marginInlineStart: { default: `calc(24px + 4 * ${font.codeSize} + ${lane.width})`, [NARROW]: 8 }, maxWidth: { default: `calc(100% - 36px - 7 * ${font.codeSize})`, [NARROW]: `calc(${pane.width} - 34px)` } },
   file: { marginBlock: 8, marginInline: 10 },
 });

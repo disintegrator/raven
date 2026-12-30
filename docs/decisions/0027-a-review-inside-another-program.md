@@ -46,6 +46,11 @@ program show a review and own everything it starts?
    them they are drafts, and a reply takes no others with it, unlike 0026's `reply_to_followups`,
    whose agent would otherwise not hear of them.
 7. **One target.** No request names a folder. The program that hosts a review starts one for each.
+8. **The page around it may say how it looks** (asked for by the user after the first version was in use):
+   a theme of named values, whole each time, and the files of two fonts. Not a stylesheet or a map of
+   variables: those would make every class and variable of the app something a host can depend on, and
+   could load things. The values are checked in the frame (`web/appearance.ts`), and raven's process
+   hears nothing of them. It is still version 1: each side passes over what it does not know.
 
 ## Left out
 
@@ -61,6 +66,8 @@ program show a review and own everything it starts?
   never answers, and nothing left once the group is ended.
 - `cli/test/hosted.test.ts`, in Chrome: the page in a sandboxed frame under a policy like Pi Roam's,
   commented on, refused, sent, and a follow-up asked and replied to; every button in sight at 370 pixels.
+  Also a host's look from the first and followed live with a comment being written, what is no theme or
+  no font, and 370 pixels again with a host's sizes.
 - `core/test/lsp.test.ts`: the group a server is in, what its launcher started ending with it, and
   shutting down while a server starts.
 - The compiled binary: `hello`, `describe` and `frame`.

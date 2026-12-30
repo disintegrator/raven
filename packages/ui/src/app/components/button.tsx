@@ -4,7 +4,7 @@ import * as stylex from '@stylexjs/stylex';
 import type { StyleXStyles } from '@stylexjs/stylex';
 import { Button as Base } from '@ui-sdk/react/button';
 import type { ComponentProps } from 'react';
-import { color } from '../theme/tokens.stylex.ts';
+import { color, control, font } from '../theme/tokens.stylex.ts';
 
 export type ButtonLook = 'outline' | 'primary' | 'link';
 export type ButtonSize = 'medium' | 'small';
@@ -28,7 +28,7 @@ const styles = stylex.create({
   base: {
     display: 'inline-flex',
     alignItems: 'center',
-    gap: 6,
+    gap: `calc(${control.gap} - 1px)`,
     flexGrow: 0,
     flexShrink: 0,
     whiteSpace: 'nowrap',
@@ -47,14 +47,14 @@ const looks = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
-    borderRadius: 6,
+    borderRadius: control.radius,
     backgroundColor: { default: color.surface0, ':hover': color.surface2 },
   },
   primary: {
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.accent,
-    borderRadius: 6,
+    borderRadius: control.radius,
     backgroundColor: color.accent,
     color: color.onAccent,
     fontWeight: 600,
@@ -68,6 +68,6 @@ const looks = stylex.create({
 });
 
 const sizes = stylex.create({
-  medium: { height: 26, paddingInline: 10 },
-  small: { height: 22, paddingInline: 7, fontSize: 12 },
+  medium: { height: control.height, paddingInline: control.padding },
+  small: { height: control.smallHeight, paddingInline: `calc(${control.padding} - 3px)`, fontSize: font.small },
 });

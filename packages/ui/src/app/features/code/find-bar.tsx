@@ -4,7 +4,7 @@ import * as stylex from '@stylexjs/stylex';
 import { Input } from '@ui-sdk/react/input';
 import { useCallback, useState } from 'react';
 import { Button } from '../../components/button.tsx';
-import { color, font } from '../../theme/tokens.stylex.ts';
+import { color, control, font } from '../../theme/tokens.stylex.ts';
 
 export interface FindBarProps {
   /** What was last looked for. */
@@ -83,26 +83,26 @@ const styles = stylex.create({
     borderWidth: 1,
     borderStyle: 'solid',
     borderColor: color.lineStrong,
-    borderRadius: 6,
+    borderRadius: control.radius,
     backgroundColor: color.surface1,
     color: color.text,
     fontFamily: font.mono,
-    fontSize: 12,
+    fontSize: font.codeSize,
     outlineStyle: 'solid',
     outlineColor: color.accentText,
     outlineOffset: 1,
     outlineWidth: { default: 0, ':focus-visible': 2 },
   },
-  count: { color: color.textMuted, fontFamily: font.mono, fontSize: 11, whiteSpace: 'nowrap' },
+  count: { color: color.textMuted, fontFamily: font.mono, fontSize: font.tiny, whiteSpace: 'nowrap' },
   close: {
     display: 'inline-grid',
     placeItems: 'center',
-    width: 22,
-    height: 22,
-    borderRadius: 6,
+    width: control.smallHeight,
+    height: control.smallHeight,
+    borderRadius: control.radius,
     color: { default: color.textMuted, ':hover': color.text },
     backgroundColor: { default: 'transparent', ':hover': color.surface2 },
-    fontSize: 16,
+    fontSize: `calc(${font.small} + 4px)`,
     textDecorationLine: 'none',
   },
 });
