@@ -15,7 +15,19 @@ Before editing files for a substantial task:
 raven is guided code review for large changes. `docs/decisions/` holds its decisions, numbered in
 the order they were made. Read the ones about what you are changing before you change it.
 
-## The review app
+## Raven in Blood
+
+The product, including the review page, is in `blood/`. Read the installed Blood skill
+(`.agents/skills/blood/SKILL.md`), decision 0028 and `blood/README.md` before changing it. Use the
+pinned compiler and matching UI sources. The pure types in `blood/contract/` build twice, for
+native and Wasm. Never edit generated files in `blood/out/` or `blood/web/dist/`. Update the
+contract example deliberately with `./blood/check.sh --update`. Run `bun run lint`, `bun run typecheck`
+and `bun run test` from the root for the full gate. Keep the release free of runtime build tools.
+
+`packages/` is the TypeScript reference, not a runtime dependency of the Blood program. Its scripts
+have the `reference:` prefix. The React-specific notes below apply only when working on that reference.
+
+## The reference review app
 
 The review app is in `packages/ui/src/app`, a React app (decision 0015 says what it is built from,
 and why). Every host mounts it: the page of `raven review` and `raven serve`

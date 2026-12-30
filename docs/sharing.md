@@ -1,5 +1,7 @@
 # Sharing a review
 
+> This is the TypeScript reference. For the Blood program see the [current guide](../blood/docs/sharing.md).
+
 A review can be handed to somebody as one file: the change, your comments, and the lines of inquiry
 you followed, with the code they show and the follow-ups asked under their notes. The file opens in
 any browser. Its reader needs no repository, no raven and no network, and can comment and send the

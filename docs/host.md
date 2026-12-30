@@ -1,5 +1,7 @@
 # Hosting a review: `raven host`
 
+> This is the TypeScript reference. For the Blood program see the [current guide](../blood/docs/agents.md).
+
 `raven host` serves the review of one checkout to a program that shows it in a window of its own,
 and hands your answer to a conversation there. Pi Roam's Raven pane runs it. This page is for
 whoever writes such a program; decision 0027 says why it is as it is.

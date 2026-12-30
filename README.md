@@ -1,207 +1,119 @@
-# raven
+# Raven
 
-Guided code review for large changes, with code navigation.
+Raven is a guided code review for changes too large to read as one diff. Review a declaration at a
+time, follow a name into unchanged code, and ask an agent to explain a decision where it matters.
+Your comments, questions or approval go back to the agent that asked.
 
-raven is for changes too large to read as one diff, such as the ones a coding agent hands you. It
-cuts a change into the declarations it touched, lets you follow any name to its definition and its
-references without leaving the review, and keeps track of what you have read. Your comments, or
-your approval, go back to the agent that asked.
+Raven runs on your machine as **one native Blood program**. Its review page is written in Blood,
+compiled to WebAssembly and bundled with the program. The browser displays selectable code. There is
+no Bun, Node, compiler, cloud account or source checkout of Raven needed to run the binary.
 
-It runs on your machine as one program. The review opens in your browser.
+**This branch is the rewrite.** Build it here; an older published release is not this version. It
+starts new reviews under `$XDG_STATE_HOME/raven-blood` (normally `~/.local/state/raven-blood`). It
+neither migrates nor overwrites the TypeScript version's reviews. Keep old shared files with the
+version that wrote them if you want to import comments from them.
 
-- **Review by declaration.** The change is cut into units, one for each changed declaration: a
-  function, a type, a query, a section of a document. You mark units as viewed. When the change
-  moves on, a unit you viewed comes back only if it changed.
-- **The diff, or the whole file.** A file opens as its diff, with the code between the changes
-  folded away. One button shows the whole file instead, with every changed line still marked.
-  Code is coloured in about sixty languages.
-- **Code navigation inside the review.** Click a name for its definition and its references, split
-  into the lines this change touched and the lines it left alone. A text search answers at once,
-  and the language server follows with the precise answer. Go, TypeScript and JavaScript, Rust and
-  Python are set up; your settings can add others.
-- **A canvas for side trips.** Each lookup opens a pane beside the code. Panes form trees, one for
-  each file you open, so every line of inquiry stays where you left it.
-- **Generated files stay out of the way.** They are skipped, and each one says why. The rules are
-  git attributes: `review=show` or `review=skip`.
-- **Line history.** Beside each unchanged or removed line, the pull request that last changed it.
-  For a declaration, the commits that shaped it.
-- **Made for reviewing an agent's work.** `raven review` opens the review and waits. Your comments
-  come back as Markdown, each with its file, its line and the code it is about; with no comments,
-  your approval does. An MCP server offers the same to agents as tools.
-- **Reviews you can hand on.** `raven share` saves a review as one HTML file that opens in any
-  browser, with your comments and your side trips. `raven import` takes a reader's comments back.
-- **Yours.** Everything runs on your machine, and pages are served only there, or over your
-  tailnet. Language servers come from your own settings, never from the repository under review,
-  and a repository's own tools run only after you allow them.
+## Try it
 
-## Installation
-
-With [mise](https://mise.jdx.dev):
+Follow [the build setup](blood/README.md) for Blood **0.0.28**, its matching UI source checkout,
+Clang, `wasm-ld` and Bun. Then, from this repository:
 
 ```sh
-mise use -g packslip:github.com/disintegrator/raven
+bun run raven serve --base main --no-open --no-pr --no-tailscale
 ```
 
-mise picks the build for your platform and checks it against the release's signed
-[packslip](https://github.com/jdx/packslip): the publisher's signature, and the digest of what it
-downloaded.
+Open the link it prints. Ctrl-C ends that server. `bun run build` makes a standalone program for
+this machine in `dist/`. Put it on your PATH as `raven`, or substitute its path in the examples.
 
-Or go to the [releases page](https://github.com/disintegrator/raven/releases) and take the binary
-for your platform:
+| Program | Platform |
+| --- | --- |
+| `dist/raven-linux-x64` | Linux x86-64, glibc |
+| `dist/raven-linux-arm64` | Linux arm64, glibc |
+| `dist/raven-darwin-arm64` | macOS 15 or newer, Apple silicon |
 
-| Asset | Platform |
-|---|---|
-| `raven-linux-x64` | Linux, x86-64 |
-| `raven-linux-arm64` | Linux, arm64 |
-| `raven-darwin-arm64` | macOS, Apple silicon |
+Once the rewrite is [released](https://github.com/disintegrator/raven/releases), the signed
+packslip and `SHA256SUMS` will cover the three binaries. Until then, build this branch locally.
 
-Make it executable and put it on your `PATH` as `raven`:
+Use Git 2.44 or newer. The GitHub CLI (`gh`) is optional: it finds the pull request for a checked-out
+branch. `--no-pr` skips that for `review` and `serve`. The page listens locally by default. Treat a
+review link as a password. [Serving the page and optional Tailscale access](blood/docs/cli.md).
+
+## Review a change
 
 ```sh
-chmod +x raven-linux-x64
-mv raven-linux-x64 ~/.local/bin/raven
+raven review                         # open a page and wait for the answer
+raven review ../feature --base main  # where the branch left main, including local edits
+raven review --base main --head HEAD # committed work only
+raven review --no-wait               # just give me the link
+raven summary                        # what changed, and what the rules left out
+raven background                     # what's still open
+raven background stop                # stop serving those pages
 ```
 
-`SHA256SUMS` in the release holds the checksums. Each binary is self-contained. raven needs `git`,
-and with [`gh`](https://cli.github.com) it also finds the pull request of a branch. Windows is not
-supported.
+- **Start with the outline.** Review by declaration, or by file when Raven can't split one confidently.
+  Mark what you've read. If the code changes, the mark reopens and you can see what changed since.
+  Generated files say why they're skipped. The change's own new Git attributes can't hide its files.
+- **Walk an explanation.** An agent can write a summary with stops in the code, including unchanged
+  files. Ask a follow-up under a note or its summary. An agent can fold lines with a reason; you can
+  unfold them, show the diff or read the whole file.
+- **Follow a name.** A panel opens beside the code. Keep going from there, or branch out from the
+  original panel. Text search answers first; a language server can refine it. Open history to see
+  which commits shaped those lines. Press **M** for the map, **?** for the keys.
+- **Answer deliberately.** A draft is private from agent tools. Sending is separate from writing, and
+  an answer waiting for an agent can be withdrawn. Raven checks that an approval still matches the
+  code before handing it over. The command prints the answer as Markdown, or `--json` as a record.
 
-Then ask for a review of the repository you are in:
+[Command guide](blood/docs/cli.md) · [The page](blood/web/README.md) · [Git and code](blood/docs/engine.md)
 
-```sh
-raven review
-```
+### Language servers and settings
 
-It prints the link to the review's page and waits for your answer there.
-[`docs/review-command.md`](docs/review-command.md) has the rest, and
-[`docs/sharing.md`](docs/sharing.md) is about handing a review to somebody else.
+`raven config` shows the effective settings and any mistakes. Put settings in
+`$XDG_CONFIG_HOME/raven/config.toml` (normally `~/.config/raven/config.toml`), or name another file
+in `RAVEN_CONFIG`. Go, JavaScript/TypeScript, Rust and Python have built-in server choices. Raven
+doesn't install them. It asks before running repository-installed tools and built-in servers known to run
+project code. Custom server commands you configure can start without asking. Allow only repositories
+you trust. Use `raven trust --revoke` to take permission back,
+or `RAVEN_LSP=off` to skip language servers. [Settings and trust](blood/docs/nav.md).
 
-## The Paseo plugin is no longer made
+## Work with an agent
 
-raven was once also a plugin for [Paseo](https://paseo.sh), `@disintegrator/raven-paseo` on npm,
-which added a Review panel to a workspace. It is deprecated: no new version is published, and its
-last one is not kept working with new releases of raven. Remove it with:
-
-```sh
-paseo plugin remove raven
-```
-
-Your marks and comments are kept in `~/.local/state/raven`, not with the plugin, so the page in the
-browser shows the same reviews. An agent in Paseo reaches raven through `raven mcp`, below.
-[Decision 0025](docs/decisions/0025-no-paseo-plugin.md) says why.
-
-## MCP server
-
-`raven mcp` serves raven to an agent's harness over the
-[Model Context Protocol](https://modelcontextprotocol.io), on standard input and output. An agent
-then asks you for a review with a tool call, and has your answer as the result.
-
-Claude Code:
-
-```sh
-claude mcp add raven -- raven mcp                  # this project
-claude mcp add --scope user raven -- raven mcp     # every project
-```
-
-A harness that reads the usual configuration file:
+Run `raven mcp` over standard input and output, for example with this MCP configuration:
 
 ```json
 { "mcpServers": { "raven": { "command": "raven", "args": ["mcp"] } } }
 ```
 
-| Tool | Does |
-|---|---|
-| `open_review` | Opens the review of a checkout and returns the link to its page |
-| `wait_for_review` | Waits for your answer, and returns your comments or your approval |
-| `reply_to_followups` | Replies to the follow-ups you ask under notes, under each one |
-| `describe_review` | Says what an open review holds: its files and the changed declarations |
-| `add_inquiry` | Writes an explanation into the review: an answer, and the places that show it |
+The agent can open a review, give you its link, explain a change, and wait for comments, questions
+or approval. Where the client supports MCP tasks the wait can be a background task. The program
+bundles the [Raven skill](skills/raven/SKILL.md). The agent tools can't approve, see unsent drafts
+or authorize a repository. This is a limit on the tools, not a sandbox for a shell running as you.
 
-Where the harness supports MCP tasks, the wait runs in the background and the harness brings the
-agent your answer. Anywhere else the call itself waits, a while at a time.
+**Pi Roam:** `raven host` runs a review in the foreground for a pane owned by another program. The
+Regolith Raven plugin speaks its protocol, but **its frame policy must allow Wasm**. See the
+[patch and test instructions](blood/docs/agents.md#pi-roam) before switching the pane to this binary.
+The patch adds `'wasm-unsafe-eval'`, not general JavaScript evaluation. It is not applied by Raven.
 
-The server also bundles a skill, `raven`, which teaches an agent how to drive a review: to hand you
-the link before it waits, what an answer that has not come yet means, how to act on your comments,
-and what is yours alone to decide. The skill is built into the binary and offered through the MCP
-Skills extension, so a harness that supports it needs nothing else.
+[Agents and embedding](blood/docs/agents.md) · [Direct host](blood/docs/host.md) · [Wire format](blood/docs/contract.md)
 
-> [!NOTE]
-> Skills over MCP is a new feature. Check whether your harness supports it. If it does not,
-> install the skill yourself:
->
-> ```sh
-> npx skills add disintegrator/raven
-> ```
+## Hand a review to somebody else
 
-[`docs/mcp.md`](docs/mcp.md) has the rest: how a review goes, how long a call waits, and what
-Claude Code does with a wait that runs as a task.
-
-## Inside another program
-
-`raven host` serves the review of a checkout to a program that shows it in a window of its own, over
-standard input and output, with nothing left running when that program ends it. Pi Roam's Raven pane
-is one. [`docs/host.md`](docs/host.md) is the protocol, for whoever writes another.
-
-## Configuration
-
-Settings are one TOML file that belongs to you: `~/.config/raven/config.toml`, on macOS too (or
-`$XDG_CONFIG_HOME/raven/config.toml` when that is set). Nothing in a repository under review can
-change it. With no file, the built-in settings are in use, and every key is optional. For example:
-
-```toml
-[lsp]
-memory = "16GiB"                     # a budget for all language servers together
-idle = "15m"                         # stop a server nobody has asked anything for this long
-
-[lsp.servers.go]
-command = ["/opt/gopls/bin/gopls"]   # which program serves a language
-
-[web]
-port = 7283                          # where review pages are served on this machine
-idle = "30m"                         # the background process ends after this long unused
+```sh
+raven share --out ~/review.html
+raven import ~/Downloads/review-with-comments.html
 ```
 
-- **Language servers.** Rows for Go (`gopls`), TypeScript and JavaScript, Rust (`rust-analyzer`)
-  and Python are built in; the Go and TypeScript ones are those tested against real servers. A row
-  under `[lsp.servers.<name>]` changes one or adds another. Install the servers where your `PATH`
-  reaches them. Without one, lookups are text searches.
-- **A repository's own tools**, such as the TypeScript in its `node_modules`, run only after you
-  allow them: in the review's Lookups sheet, or with `raven trust`. One answer covers the
-  repository and every worktree of it.
-- **Checking.** `raven config` shows the file, any mistake in it, and the servers in effect.
+The file opens offline. Its reader can write comments and save a copy to send back. **It contains
+source code**, including both sides of shown files and context from open panels. Check what you
+share; Raven does not scan for secrets. Import reads data without executing the file, keeps your
+comments separate and ignores duplicates. [Sharing and import](blood/docs/sharing.md).
 
-[`docs/settings.md`](docs/settings.md) describes every key.
+## Development
 
-### Tailscale
+`bun run test` exercises the Blood program, the Wasm app, Git, language servers, the command and
+Chrome. [Build and test](blood/README.md) · [Release process](docs/releasing.md) · [Why Blood](docs/decisions/0028-raven-in-blood.md).
+Blood is pre-alpha. The TypeScript implementation in `packages/` stays available for comparison via
+`bun run reference:raven`; it is not a fallback in the new program.
 
-A review's page listens only on the machine raven runs on. When your browser is on another machine
-(raven on a remote dev box, say), publish the pages over your tailnet:
+The old [Paseo plugin](docs/decisions/0025-no-paseo-plugin.md) remains discontinued. Use MCP instead.
 
-```toml
-[web]
-tailscale = true
-```
-
-Or pass `--tailscale` to `raven review` to publish without the setting. The command then prints
-both addresses:
-
-```
-raven: review of "Add widgets" (9 files, +1,249 -20 against origin/main)
-  https://box.example.ts.net:7283/r/Xk3…/?t=…
-    on your tailnet
-  http://127.0.0.1:7283/r/Xk3…/?t=…
-    on this machine
-```
-
-raven runs `tailscale serve` for as long as its background process runs, for all its pages, and
-takes them down when the process ends. Only devices on your tailnet can reach them, and a page
-still opens only from its link, which carries the page's key.
-
-This needs Tailscale installed and connected on the machine raven runs on, with HTTPS enabled for
-your tailnet (the `tailscale` command offers to turn it on). On Linux, your user must also be
-allowed to run `tailscale serve`: `sudo tailscale set --operator=$USER`. When the pages cannot be
-published, raven says why and serves them on the machine alone.
-
-## License
-
-[MIT](LICENSE)
+[MIT](LICENSE). Release builds include Blood's license and third-party notices.

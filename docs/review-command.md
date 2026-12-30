@@ -1,5 +1,7 @@
 # Asking for a review from a terminal
 
+> This is the TypeScript reference. For the Blood program see the [current guide](../blood/docs/cli.md).
+
 `raven review` opens the review in a browser and waits for an answer. It is for use
 by you, or by an agent that wants you to look at what it changed.
 

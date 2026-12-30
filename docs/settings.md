@@ -1,5 +1,7 @@
 # Settings
 
+> This is the TypeScript reference. For the Blood program see the [current guide](../blood/docs/nav.md).
+
 Settings are one TOML file that belongs to you. Nothing in a repository under review can change
 it, and no host owns it.
 

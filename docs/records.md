@@ -1,5 +1,7 @@
 # The records raven keeps
 
+> This is the TypeScript reference. For the Blood program see the [current guide](../blood/docs/host.md).
+
 raven writes six kinds of record. Each one says what it is and which version of that it is, so
 that a later raven can read it, and an earlier raven refuses it in so many words instead of
 misreading it.

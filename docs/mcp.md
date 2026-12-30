@@ -1,5 +1,7 @@
 # raven for agents: the MCP server
 
+> This is the TypeScript reference. For the Blood program see the [current guide](../blood/docs/agents.md).
+
 `raven mcp` serves raven to an agent's host over the
 [Model Context Protocol](https://modelcontextprotocol.io), on standard input and output. An agent
 whose host speaks MCP then asks you for a review with a tool call, and has your answer as the
