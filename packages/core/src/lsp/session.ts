@@ -24,6 +24,11 @@ export interface SessionInit {
   settings?: Record<string, unknown>;
   /** How long the server has to answer the first message. */
   startTimeoutMs?: number;
+  /**
+   * True to leave the server in this process's group, where whoever started this process ends it with
+   * the rest, however this process ends (raven host). Otherwise it has a group of its own.
+   */
+  inheritGroup?: boolean;
 }
 
 /** A file event, as the protocol numbers them. */
@@ -78,11 +83,15 @@ export class Session {
   onEnd: ((reason: string) => void) | undefined;
 
   private readonly child: ChildProcess;
+  /** The server leads a process group of its own, so a signal to the group reaches it and what it started, and nothing else. */
+  private readonly ownGroup: boolean;
   private readonly conn: Connection;
   private readonly settings: Record<string, unknown>;
   private readonly progress = new Map<string | number, string>();
   private readonly documents = new Map<string, { version: number; text: string }>();
   private readonly stderr: string[] = [];
+  /** Resolves when the process is gone, or was never there. */
+  readonly gone: Promise<void>;
   private exited = false;
   private ready = false;
   /** Set once the server has finished its first piece of work or answered something: it has read the project. */
@@ -93,14 +102,17 @@ export class Session {
     this.folder = init.folder;
     this.command = init.command;
     this.settings = init.settings ?? {};
+    this.ownGroup = !init.inheritGroup;
     // Its own process group, so stopping it also stops anything it started (a launcher's real server).
+    // One that shares this process's group is never signalled as a group: that would end this process too.
     this.child = spawn(init.command.bin, init.command.args, {
       cwd: init.folder,
       env: init.env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
-      detached: true,
+      detached: this.ownGroup,
     });
     this.pid = this.child.pid;
+    this.gone = this.pid === undefined ? Promise.resolve() : new Promise((resolve) => this.child.once('exit', () => resolve()));
     this.child.on('error', (err) => this.end(`${basename(init.command.bin)} could not be started: ${err.message}`));
     // How it exited is the reason worth showing, with the last thing it wrote. That is known once its
     // output has been read to the end ('close'); a moment after 'exit' is long enough if something it
@@ -312,10 +324,14 @@ export class Session {
     this.finish(reason);
     this.conn.close(this.ended ?? reason);
     this.signal('SIGTERM');
+    // What a launcher started in this process's group is not signalled: its id, once looked up, could
+    // be another's by then. It hears its input end, and one deaf to that ends with the group.
+    if (!this.ownGroup) this.child.stdin?.destroy();
   }
 
   private signal(signal: NodeJS.Signals): void {
     if (this.exited || this.pid === undefined) return;
+    if (!this.ownGroup) return void this.child.kill(signal);
     try {
       // A negative id reaches the whole process group.
       process.kill(-this.pid, signal);
@@ -335,8 +351,7 @@ export class Session {
 
   /** Stops the server: asked politely first, then made to. Resolves when the process is gone. */
   async stop(reason: string): Promise<void> {
-    const gone = new Promise<void>((resolve) => (this.exited || this.pid === undefined ? resolve() : this.child.once('exit', () => resolve())));
-    const within = (ms: number) => Promise.race([gone.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref())]);
+    const within = (ms: number) => Promise.race([this.gone.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms).unref())]);
     if (this.ended === undefined && this.ready && !this.conn.closed) {
       await this.conn.request('shutdown', null, AbortSignal.timeout(2000)).catch(() => {});
       this.conn.notify('exit', null);

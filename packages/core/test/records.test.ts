@@ -175,3 +175,21 @@ test('an answer is kept in a snapshot under what was asked, not under how', () =
   assert.equal(captureKey('rules.list', { dir: '/home/ada/code/app' }), 'rules.list {}');
   assert.notEqual(captureKey('text.read', { path: 'a.go', start: 1, end: 40 }), captureKey('text.read', { path: 'a.go', start: 2, end: 40 }));
 });
+
+test('a comment counts as sent only as it was sent: not one changed on disk, or here and not yet written', async () => {
+  const root = scratch();
+  const open = () => new ReviewStore('/x/repo/.git', 'branch-x', root);
+  const store = open();
+  const write = (on: ReviewStore, body: string, id?: string) => on.upsertComment({ ...(id ? { id } : {}), anchor: { path: 'a.go', side: 'new', line: 1 }, body, quote: '' });
+  const [a, b, c] = [await write(store, 'a'), await write(store, 'b'), await write(store, 'c')];
+  // Another process changes one, which this one does not know of.
+  await write(open(), 'a, changed there', a.id);
+  // This one changes another as the first are marked.
+  const changing = write(store, 'b, changed here', b.id);
+  assert.deepEqual(await store.markSentAs([a, b, c], 'test'), [c.id]);
+  await changing;
+  const now = async (s: ReviewStore) => (await s.state([])).comments.map((x) => [x.body, x.sent]);
+  const want = [['a, changed there', false], ['b, changed here', false], ['c', true]];
+  assert.deepEqual(await now(store), want, 'and what the other changed is known from then on');
+  assert.deepEqual(await now(open()), want);
+});

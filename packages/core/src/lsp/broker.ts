@@ -79,6 +79,8 @@ export interface BrokerOptions {
   table?: () => Promise<ProcessRow[]>;
   /** How long a server has to answer the first message before the next command is tried. */
   startTimeoutMs?: number;
+  /** Servers stay in this process's group: for a host whose own supervisor ends the group (SessionInit). */
+  inheritGroup?: boolean;
 }
 
 interface Refusal {
@@ -114,8 +116,11 @@ export class Broker {
   private readonly tickMs: number;
   private readonly table: () => Promise<ProcessRow[]>;
   private readonly startTimeoutMs: number | undefined;
+  private readonly inheritGroup: boolean;
   private readonly allowed: ((repo: RepoPlace) => Promise<boolean>) | undefined;
   private readonly sessions = new Map<string, Session>();
+  /** Every server whose process is still there: in use, on its way up, or on its way down. */
+  private readonly processes = new Set<Session>();
   private readonly starting = new Map<string, { name: string; folder: string; promise: Promise<Session> }>();
   private readonly refused = new Map<string, Refusal>();
   private readonly crashes = new Map<string, number[]>();
@@ -130,6 +135,7 @@ export class Broker {
     this.tickMs = options.tickMs ?? 5000;
     this.table = options.table ?? processTable;
     this.startTimeoutMs = options.startTimeoutMs;
+    this.inheritGroup = options.inheritGroup === true;
     this.allowed = options.allowed;
     LIVE.add(this);
     if (!hooked) {
@@ -142,7 +148,7 @@ export class Broker {
 
   /** Ends every server at once: for when this process is going and there is no time to ask. */
   killAll(): void {
-    for (const session of this.sessions.values()) session.kill();
+    for (const session of this.processes) session.kill();
   }
 
   /** New settings: every server stops and starts again, when next asked, under the new ones. */
@@ -235,7 +241,9 @@ export class Broker {
     const failures: string[] = [];
     for (const command of found) {
       if (this.disposed) throw new Unavailable('Language servers have been shut down.');
-      const session = new Session({ name: spec.name, command, folder, env, ...(spec.options ? { options: spec.options } : {}), ...(spec.settings ? { settings: spec.settings } : {}), ...(this.startTimeoutMs ? { startTimeoutMs: this.startTimeoutMs } : {}) });
+      const session = new Session({ name: spec.name, command, folder, env, ...(spec.options ? { options: spec.options } : {}), ...(spec.settings ? { settings: spec.settings } : {}), ...(this.startTimeoutMs ? { startTimeoutMs: this.startTimeoutMs } : {}), ...(this.inheritGroup ? { inheritGroup: true } : {}) });
+      this.processes.add(session);
+      void session.gone.then(() => this.processes.delete(session));
       session.onEnd = (reason) => this.ended(key, spec, session, reason);
       try {
         await session.started;
@@ -383,9 +391,12 @@ export class Broker {
   /** Stops every server. The broker cannot be used afterwards. */
   async dispose(): Promise<void> {
     this.disposed = true;
-    LIVE.delete(this);
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
-    await this.stopAll('the review engine shut down');
+    const why = 'the review engine shut down';
+    // One still on its way up is stopped now, not once it has answered, which it may never do.
+    await Promise.all([this.stopAll(why), ...[...this.processes].filter((s) => !s.initialized).map((s) => s.stop(why))]);
+    // Until here, this process ending all the same ends them outright.
+    LIVE.delete(this);
   }
 }

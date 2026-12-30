@@ -19,7 +19,8 @@ the order they were made. Read the ones about what you are changing before you c
 
 The review app is in `packages/ui/src/app`, a React app (decision 0015 says what it is built from,
 and why). Every host mounts it: the page of `raven review` and `raven serve`
-(`packages/cli/src/web/main.ts`) and a shared file (`web/viewer.ts`).
+(`packages/cli/src/web/main.ts`), the same page in a frame of another program's (`raven host`,
+`web/hosted.ts`, decision 0027) and a shared file (`web/viewer.ts`).
 
 Vite builds its scripts (`packages/ui/build.ts`). Run from source, the command builds them on first
 use and keeps them in `node_modules/.cache/raven`, used again until a file they were built from

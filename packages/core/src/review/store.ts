@@ -7,7 +7,7 @@
 // the file as it was is kept beside it (.v0.bak). Where the reviewer was (the old "position" event)
 // moved out of the log into the canvas, a record of its own beside the log (raven.canvas).
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { appendFile, copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -16,7 +16,7 @@ import {
   THREADS_FORMAT, THREADS_VERSION, versionOf,
   type Comment, type Inquiry, type CommentAnchor, type ReviewState, type Segment, type ViewedState,
 } from '@raven/protocol';
-import type { ThreadEvent } from './threads.ts';
+import { replay, type ThreadEvent } from './threads.ts';
 
 type Event =
   | { t: 'viewed'; at: string; key: string; fingerprint: string }
@@ -65,6 +65,7 @@ export function repoSlug(commonDir: string): string {
 
 export class ReviewStore {
   readonly file: string;
+  private readonly named: [commonDir: string, reviewId: string, root: string];
   private loaded?: Promise<void>;
   private readonly viewed = new Map<string, string>();
   private readonly comments = new Map<string, Comment>();
@@ -83,6 +84,7 @@ export class ReviewStore {
   readonly threadsFile: string;
 
   constructor(commonDir: string, reviewId: string, root = stateRoot()) {
+    this.named = [commonDir, reviewId, root];
     const name = join(root, repoSlug(commonDir), reviewId.replace(/[^\w.-]/g, '_'));
     this.file = `${name}.jsonl`;
     this.canvasFile = `${name}.canvas.json`;
@@ -368,5 +370,60 @@ export class ReviewStore {
 
   async markSent(ids: string[], sink: string): Promise<void> {
     await this.record({ t: 'sent', at: new Date().toISOString(), ids, sink });
+  }
+
+  /**
+   * Marks comments as sent, each only if it still reads as it was sent. Another process may have changed
+   * the review since this one read it, so they are compared with the log as it is on disk. Reading it and
+   * adding to it are one step here, with nothing of this process in between; another process could still
+   * write in the instant between the two, as nothing locks the log. Returns the ids marked.
+   */
+  async markSentAs(sent: ReadonlyArray<Pick<Comment, 'id' | 'at' | 'body'>>, sink: string): Promise<string[]> {
+    await this.load();
+    const ids: string[] = [];
+    const done = this.writes.then(() => {
+      if (!existsSync(this.file)) return;
+      const lines = readFileSync(this.file, 'utf8').split('\n').filter((l) => l.trim());
+      // Throws for a log a newer raven has written meanwhile, which is then left alone.
+      versionOf(parseLine(lines[0] ?? ''), REVIEW_LOG_FORMAT, REVIEW_LOG_VERSION);
+      const disk = new ReviewStore(...this.named);
+      for (const line of lines.slice(1)) {
+        const event = parseLine(line);
+        if (event) disk.apply(event as Event);
+      }
+      for (const c of sent) {
+        const same = (x: Comment | undefined) => x?.at === c.at && x.body === c.body;
+        // Changed here, with that still to be written: not what was sent either.
+        if (!same(this.comments.get(c.id))) continue;
+        const now = disk.comments.get(c.id);
+        if (same(now)) ids.push(c.id);
+        // Known here only as it was: from now on as the other process left it.
+        else if (now) this.comments.set(c.id, now);
+        else this.comments.delete(c.id);
+      }
+      if (!ids.length) return;
+      const event: Event = { t: 'sent', at: new Date().toISOString(), ids, sink };
+      appendFileSync(this.file, `${JSON.stringify(event)}\n`);
+      this.apply(event);
+    });
+    this.writes = done.catch(() => {});
+    await done;
+    return ids;
+  }
+
+  /**
+   * An agent has these follow-ups, which the reviewer asked by sending them to it: asked and taken in
+   * one step, once it has them. Only those that still read as they were sent and have no reply yet;
+   * one reworded or taken away meanwhile is left as it is. Returns the ids taken.
+   */
+  async handFollowups(sent: ReadonlyArray<{ id: string; body: string }>, by: string): Promise<string[]> {
+    let taken: string[] = [];
+    await this.changeThreads((before) => {
+      const all = replay(before).flatMap((t) => t.followups);
+      taken = sent.filter((s) => all.some((f) => f.id === s.id && f.body === s.body && f.state !== 'answered')).map((s) => s.id);
+      const at = new Date().toISOString();
+      return taken.length ? [{ t: 'asked', at, ids: taken }, { t: 'taken', at, ids: taken, by }] : [];
+    });
+    return taken;
   }
 }

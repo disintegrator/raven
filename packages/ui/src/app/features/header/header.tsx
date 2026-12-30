@@ -19,6 +19,7 @@ import { count, plural } from '../../lib/format.ts';
 import { usePending } from '../../lib/pending.ts';
 import { color, font } from '../../theme/tokens.stylex.ts';
 import { WaitingBar } from '../answer/waiting-bar.tsx';
+import { useAnswer } from '../answer/watch.ts';
 import { BaseBar } from '../bases/base-bar.tsx';
 import { Journey } from '../canvas/journey.tsx';
 import { CommentsButton } from '../comments/comments-button.tsx';
@@ -46,6 +47,8 @@ export function Header() {
   const say = useSay();
   // A copy of somebody's review shows the change as they saw it: what it takes in is not a choice there.
   const live = !client.shared;
+  // In a pane beside a conversation there may be room for a few buttons only, and the answer is behind one of them.
+  const beside = useAnswer().data?.direct === true;
   // The file that is open stays open in the other way of listing, though it may no longer be the first.
   const [shownMode, setMode] = usePending(mode, (next) => navigate({ search: (s) => ({ ...s, mode: next, file: s.file ?? current?.path }) }));
   const chooseMode = (next: typeof mode) => {
@@ -89,7 +92,7 @@ export function Header() {
             <span {...stylex.props(styles.code, styles.removed)}>−{count(change.total.deletions)}</span>
           </div>
         </div>
-        <div {...stylex.props(styles.actions)}>
+        <div {...stylex.props(styles.actions, beside && styles.wrapped)}>
           <Segmented label="View" value={shownMode} onChange={chooseMode} choices={MODES} />
           {live ? (
             <Button
@@ -145,7 +148,8 @@ export function Header() {
   );
 }
 
-// Laptop panels and below: the actions go under the title as one row, and do not wrap.
+// Laptop panels and below: the actions go under the title as one row, and do not wrap, but in a pane
+// beside a conversation (raven host), where they take the rows they need.
 const NARROW = '@container (max-width: 1100px)';
 
 const styles = stylex.create({
@@ -196,6 +200,7 @@ const styles = stylex.create({
     overflowX: { default: 'visible', [NARROW]: 'auto' },
     scrollbarWidth: 'none',
   },
+  wrapped: { flexWrap: 'wrap', flexShrink: 1, overflowX: 'visible' },
   track: {
     display: 'flex',
     height: 6,

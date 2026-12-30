@@ -77,6 +77,14 @@ test('giving the answer says what it does, and what became of it', () => {
   assert.deepEqual(answeredInWords({ waiting: false, who: 'A command' }, 0, { delivered: false, closed: false }), { said: 'Your approval goes to the next command that asks for this review.' });
 });
 
+test('beside a conversation the answer goes there at once, and nobody is said to wait', () => {
+  const beside = { waiting: false, who: 'This conversation', direct: true };
+  assert.equal(waitingInWords(beside, 1), undefined);
+  assert.deepEqual(answerInWords(beside, 2), { explain: 'These 2 comments go to this conversation, once you have seen what is sent. The review stays open.', label: 'Send 2 comments' });
+  assert.deepEqual(answerInWords(beside, 0), { explain: 'With no comments to send, your answer is approval. It goes to this conversation, once you have seen what is sent.', label: 'Approve with no comments' });
+  assert.deepEqual(answeredInWords(beside, 0, { delivered: true, closed: false }), { said: 'Approval given to this conversation.' });
+});
+
 test('comments not sent come first, and whose a comment is depends on whether this is a copy', () => {
   const c = (id: string, path: string, line: number, sent: boolean, over: Partial<Comment> = {}): Comment => ({ id, anchor: { path, side: 'new', line }, body: id, quote: '', at: '', sent, ...over });
   const list = [c('a', 'b.go', 1, true), c('b', 'b.go', 9, false), c('c', 'a.go', 3, false)];

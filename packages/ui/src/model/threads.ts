@@ -42,6 +42,11 @@ export function followupInWords(f: Followup): string {
  * them does, or those asked that no agent has yet. Undefined when there are neither.
  */
 export function askInWords(drafts: number, asked: number, a: AnswerState | undefined): { text: string; label?: string } | undefined {
+  if (a?.direct) {
+    // Asked elsewhere and not taken by an agent there: they can be asked here with the others.
+    const n = drafts + asked;
+    return n ? { text: `You have ${followups(n)} to ask. ${n === 1 ? 'It goes' : 'They go'} to ${inSentence(a.who)}, once you have seen what is sent.`, label: `Ask ${followups(n)}` } : undefined;
+  }
   if (drafts) {
     const then = a?.waiting ? `${a.who} is waiting, and has ${drafts === 1 ? 'it' : 'them'} at once.` : `No agent is waiting for this review now: ${drafts === 1 ? 'it goes' : 'they go'} to the next that asks.`;
     return { text: `You have ${followups(drafts)} to ask. ${then}`, label: `Ask ${followups(drafts)}` };

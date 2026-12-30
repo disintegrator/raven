@@ -255,6 +255,11 @@ export class ReviewEngine {
     return set;
   }
 
+  /** What is kept of the review a change set is of. It is that review's also when the change set is replaced, or another opened. */
+  kept(changeSetId: string): ReviewStore {
+    return this.get(changeSetId).store;
+  }
+
   summary(changeSetId: string): ChangeSetSummary {
     return this.get(changeSetId).summary;
   }

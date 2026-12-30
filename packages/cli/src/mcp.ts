@@ -27,9 +27,8 @@ import { resolve as resolvePath } from 'node:path';
 import { CLIENT_CAPABILITIES_META_KEY, inputRequired, McpServer, MissingRequiredClientCapabilityError, ProtocolError, ProtocolErrorCode, type InputRequiredResult, type JSONRPCMessage, type ServerContext } from '@modelcontextprotocol/server';
 import { memorySkillFiles, SkillsExtension, type SkillCatalog } from '@modelcontextprotocol/server/ext/skills';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { checkDiagram } from '@raven/core';
-import type { Thread } from '@raven/protocol';
 import { z } from 'zod';
+import { APPROVED, diagramCheck, followupsOf, followupsText, REPLY_TO_FOLLOWUPS } from './agent.ts';
 import { answerOf, describe, focusOn, inquire, orderInquiries, pageFor, removeInquiries, replyTo, showAs, WHO, type Answer, type Page } from './ask.ts';
 import { version } from './build-info.ts';
 import { openInBrowser } from './open.ts';
@@ -275,50 +274,10 @@ const OpenInput = z.object({
   title: z.string().optional().describe('A name for the review, shown on its page. Default: the pull request\'s title, else the branch.'),
 });
 
-/** The follow-ups asked in these threads, for an agent: each with its note, and what was said under it before. */
-function followupsOf(threads: readonly Thread[]): Array<z.infer<typeof FollowupOut>> {
-  return threads.flatMap((t) => {
-    const a = t.about;
-    const earlier = t.followups.filter((f) => f.state === 'answered').map((f) => ({ asked: f.body, ...(f.reply ? { reply: f.reply.body } : {}) }));
-    return t.followups.filter((f) => f.state === 'asked').map((f) => ({
-      followup_id: f.id, asks: f.body, ...(f.author ? { author: f.author } : {}), inquiry: a.title,
-      ...(a.path !== undefined ? { path: a.path } : {}), ...(a.line !== undefined ? { line: a.line } : {}), ...(a.endLine !== undefined ? { end_line: a.endLine } : {}),
-      ...(a.note !== undefined ? { note: a.note } : {}), ...(a.author ? { note_author: a.author } : {}),
-      ...(a.code !== undefined ? { code: a.code } : {}), ...(a.summary !== undefined ? { summary: a.summary } : {}),
-      ...(t.gone ? { gone: true } : {}), earlier,
-    }));
-  });
-}
-
-/** A block of text quoted in Markdown, each line of it. */
-const quoted = (s: string) => s.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
-/** A code block that what it holds cannot end early. */
-const fenced = (s: string) => {
-  const fence = '`'.repeat(Math.max(3, ...[...s.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  return `${fence}\n${s}\n${fence}`;
-};
-
-/** Follow-ups as an agent reads them: each under a heading, with its note, what came before, and what it asks. */
-function followupsText(list: ReadonlyArray<z.infer<typeof FollowupOut>>): string {
-  return list.map((f) => {
-    const where = f.path === undefined ? 'its summary' : `the note on ${f.path}${f.line === undefined ? '' : `:${f.line}${f.end_line && f.end_line !== f.line ? `-${f.end_line}` : ''}`}`;
-    return [
-      `### Follow-up ${f.followup_id}: on ${where}, in "${f.inquiry}"`,
-      ...(f.gone ? ['That note has since been taken out of the review, or written anew. As it read then:'] : []),
-      ...(f.summary !== undefined ? [`The summary${f.note_author ? ` (by ${f.note_author})` : ''}:`, quoted(f.summary)] : []),
-      ...(f.note !== undefined ? [`The note${f.note_author ? ` (by ${f.note_author})` : ''}:`, quoted(f.note)] : []),
-      ...(f.code ? ['The code it is about:', fenced(f.code)] : []),
-      ...f.earlier.flatMap((e) => [`Asked before:`, quoted(e.asked), ...(e.reply ? ['Replied:', quoted(e.reply)] : [])]),
-      `${f.author ?? 'The user'} asks:`,
-      quoted(f.asks),
-    ].join('\n\n');
-  }).join('\n\n');
-}
-
 /** What to do with follow-ups: reply, and keep waiting. */
-const AFTER_FOLLOWUPS = 'Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under the note. Answer what is asked; change code only when a follow-up asks for a change, and then say in the reply what you changed. Then call wait_for_review again: more follow-ups, and the review\'s answer, come that way.';
+const AFTER_FOLLOWUPS = `${REPLY_TO_FOLLOWUPS} Then call wait_for_review again: more follow-ups, and the review's answer, come that way.`;
 /** The same, on a host that runs tools as tasks: there the reply is the next wait. */
-const AFTER_FOLLOWUPS_TASKS = 'Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under the note. Answer what is asked; change code only when a follow-up asks for a change, and then say in the reply what you changed. On this host that call then waits, as a task, for what the user does next: more follow-ups, or the review\'s answer. Do not call wait_for_review besides.';
+const AFTER_FOLLOWUPS_TASKS = `${REPLY_TO_FOLLOWUPS} On this host that call then waits, as a task, for what the user does next: more follow-ups, or the review's answer. Do not call wait_for_review besides.`;
 /** What an agent is told when a wait of its own runs on the review already. */
 const WAIT_RUNS = 'A wait of yours runs on this review already, as a task: the host brings you the follow-ups the user asks, and the review\'s answer, when it ends. Do not call wait_for_review besides.';
 
@@ -339,7 +298,7 @@ function answered(page: Page | undefined, answer: Answer, asTask = false): ToolR
     return { content: [text(message)], structuredContent: { decision: 'asked', message, comments: [], ...link, ...asked.fields } };
   }
   if (answer.decision === 'approved') {
-    const message = said('The reviewer approved this change with no comments.');
+    const message = said(APPROVED);
     return { content: [text(message)], structuredContent: { decision: 'approved', message, comments: [], ...link, ...asked.fields } };
   }
   const message = said(answer.markdown.trimEnd());
@@ -571,11 +530,7 @@ export async function createServer(options: McpOptions = {}): Promise<McpServer>
   };
 
   const checkDiagrams = async ({ diagrams }: z.infer<typeof CheckInput>): Promise<ToolResult> => {
-    // A diagram given with its fence is checked as what is inside it.
-    const results: Array<z.infer<typeof Checked>['diagrams'][number]> = diagrams.map((source) => {
-      const d = checkDiagram(source.replace(/^\s*```mermaid[^\n]*\n/, '').replace(/\n```\s*$/, ''));
-      return 'error' in d ? { drawn: false, error: d.error } : { drawn: true, ...d };
-    });
+    const results: Array<z.infer<typeof Checked>['diagrams'][number]> = diagrams.map(diagramCheck);
     const lines = results.map((r, i) => `${i + 1}. ${r.drawn ? `Drawn: a ${r.kind}, ${r.width} by ${r.height} pixels.` : `Not drawn. ${r.error}`}`);
     const bad = results.filter((r) => !r.drawn).length;
     const message = [bad ? `${bad} of ${results.length} could not be drawn: fix ${bad === 1 ? 'it' : 'them'} before add_inquiry, which refuses a summary with a diagram that cannot be drawn.` : `All ${results.length} can be drawn.`, ...lines].join('\n');

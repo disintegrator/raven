@@ -41,6 +41,8 @@ Commands
                              The wait runs in the background where the host takes tasks, and is a call
                              that waits anywhere else: --wait says how long such a call waits, and
                              --no-tasks has every host wait in the call
+  host                       Serve the review of this folder to a program that shows it in a window of its
+                             own (Pi Roam), on standard input and output. Not for running by hand
   serve [--port 4173]        Open the review in a browser and keep it open, with nobody waiting on it
   nav <path>:<line>[:<col>] <name>
                              Look a name up where it is written: by text search at once, then by the
@@ -319,6 +321,12 @@ async function main() {
         const minutes = values.wait === undefined ? undefined : Number(values.wait);
         if (minutes !== undefined && !(minutes > 0)) throw new Error('--wait takes a number of minutes: how long a tool waits for a review\'s answer when a call does not say.');
         return await runMcp({ ...(minutes === undefined ? {} : { waitSeconds: Math.round(minutes * 60) }), ...(values.tasks === false ? { asTasks: false } : {}) });
+      }
+      case 'host': {
+        const { runHost } = await import('./host.ts');
+        await runHost({ cwd: values.dir! });
+        // Ended here and now: a lookup or a call to GitHub still under way must not keep the program.
+        return process.exit(0);
       }
       case 'background': {
         const [action = 'status'] = rest;

@@ -55,6 +55,11 @@ export interface AnswerState {
   ready?: 'comments' | 'approval';
   /** An answer ends the review: its host is the command that waits, and goes with it. */
   closes?: boolean;
+  /**
+   * The review is shown beside a conversation, and an answer goes there at once (raven host): nobody
+   * has to ask for it, and nothing is kept for later.
+   */
+  direct?: boolean;
   /** An agent that takes follow-ups has this review: the page offers them (decision 0026). */
   followups?: boolean;
 }
@@ -69,7 +74,7 @@ export interface Answered {
 export interface Answers {
   /** Asked every few seconds, so the page knows when a command starts or stops waiting. */
   state(): Promise<AnswerState>;
-  /** The comments not sent yet are the answer. */
+  /** The comments not sent yet are the answer. Rejects when the reviewer thinks better of it. */
   send(changeSetId: string): Promise<Answered & { sent: number }>;
   /** Approval with no comments is the answer. */
   approve(changeSetId: string): Promise<Answered>;
