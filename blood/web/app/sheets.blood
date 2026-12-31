@@ -62,7 +62,7 @@ priv fn review_blocks(m: Model, mut out: Vec<Block>) {
                 let actions: Vec<Action> = []
                 if inquiry_at(m, o.inquiry) is .Some(_) { actions.push(Action { label: "Show", message: .Start { target: .Inquiry { id: o.inquiry.clone(), title: was.title.clone() } } }) }
                 if !q.sent && !is_outgoing(m, .Ask) { actions.push(Action { label: "Delete", message: .Delete { id: q.id.clone(), revision: q.revision } }) }
-                out.push(.Thread { id: "said:${q.id}", question: true, label: "Follow-up on “${short_of(was.title, 60)}”", tag: if q.sent { "Waiting for an answer" } else { "Not asked yet" }, quote: short_of(was.text, 200), body: q.body.clone(), at_ms: q.at_ms, reply: .None, actions })
+                out.push(.Thread { id: "said:${q.id}", question: true, label: "Follow-up on “${short_of(was.title, 60)}”", tag: if q.sent { "Waiting for an answer" } else { "Not asked yet" }, quote: short_of(was.text, 200), body: q.body.clone(), at_ms: q.at_ms, replies: [], actions })
             }
         }
     }

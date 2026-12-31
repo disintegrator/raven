@@ -105,3 +105,13 @@ test "a record reads back as it was written" {
     let text = std.json.encode(r)
     assert std.json.encode(std.json.decode<raven.host.Record>(text)?) == text
 }
+
+test "comments saved before threads start unresolved with no replies" {
+    let o = open("s1", [("a.go", "f1", "one\n")])
+    let r = raven.host.Record.empty("r")
+    let _ = r.save_comment(o, .None, .None, at("a.go", 1, 1), "First", 1)?
+    let old = std.json.encode(r).replace(",\"resolved\":false", "")
+    assert !old.contains("resolved") && !old.contains("replies")
+    let loaded = std.json.decode<raven.host.Record>(old)?
+    assert !loaded.comments[0].comment.resolved && loaded.comments[0].comment.replies.is_empty()
+}

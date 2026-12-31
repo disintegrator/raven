@@ -29,12 +29,24 @@ pub fn comment_block(m: Model, c: raven.contract.Comment, elsewhere: bool) -> Bl
         actions.push(Action { label: "Edit", message: .Rewrite { question: false, id: c.id.clone() } })
         actions.push(Action { label: "Delete", message: .Delete { id: c.id.clone(), revision: c.revision } })
     }
+    if c.sent && m.shared is .None {
+        actions.push(Action { label: if c.resolved { "Reopen" } else { "Resolve" }, message: .ResolveComment { id: c.id.clone(), resolved: !c.resolved } })
+    }
+    let replies: Vec<Said> = []
+    for r in c.replies { replies.push(said_reply(m, r)) }
     let whose = if c.author is .Some(by) { "$by’s comment" } else { "Comment" }
     Block.Thread {
         id: "said:${c.id}", question: false, label: where_said(m, whose, c.anchor),
-        tag: if c.outdated { "Outdated" } else if m.shared is .Some(_) { "" } else if c.sent { "Sent" } else if held { "Waiting to be taken" } else { "Not sent" },
-        quote: if elsewhere { c.anchor.quote.clone() } else { "" }, body: c.body.clone(), at_ms: c.at_ms, reply: .None, actions,
+        tag: comment_state(m, c, held),
+        quote: if elsewhere { c.anchor.quote.clone() } else { "" }, body: c.body.clone(), at_ms: c.at_ms, replies, actions,
     }
+}
+
+priv fn comment_state(m: Model, c: raven.contract.Comment, held: bool) -> str {
+    let state = if c.resolved { "Resolved" } else if !c.replies.is_empty() { "Unresolved" } else { "" }
+    if c.outdated { return if state.is_empty() { "Outdated" } else { "$state · Outdated" } }
+    if !state.is_empty() || m.shared is .Some(_) { return state }
+    if c.sent { "Sent" } else if held { "Waiting to be taken" } else { "Not sent" }
 }
 
 priv fn asked_state(m: Model, q: raven.contract.Question) -> str {
@@ -52,8 +64,12 @@ priv fn asked_actions(m: Model, q: raven.contract.Question) -> Vec<Action> {
     actions
 }
 
+priv fn said_reply(m: Model, r: raven.contract.Reply) -> Said {
+    Said { text: rich(m, r.body), author: if r.author.name.is_empty() { "The agent" } else { r.author.name.clone() }, at_ms: r.at_ms }
+}
+
 priv fn reply_of(m: Model, q: raven.contract.Question) -> Option<Said> {
-    if q.reply is .Some(r) { .Some(Said { text: rich(m, r.body), author: if r.author.name.is_empty() { "The agent" } else { r.author.name.clone() }, at_ms: r.at_ms }) } else { .None }
+    if q.reply is .Some(r) { .Some(said_reply(m, r)) } else { .None }
 }
 
 pub fn question_block(m: Model, q: raven.contract.Question, a: raven.contract.Anchor, elsewhere: bool) -> Block {
@@ -63,7 +79,7 @@ pub fn question_block(m: Model, q: raven.contract.Question, a: raven.contract.An
     let state = asked_state(m, q)
     Block.Thread {
         id: "said:${q.id}", question: true, label: where_said(m, "Question", a), tag: if q.outdated { "Outdated" } else { state },
-        quote: if elsewhere { a.quote.clone() } else { "" }, body: q.body.clone(), at_ms: q.at_ms, reply: reply_of(m, q), actions,
+        quote: if elsewhere { a.quote.clone() } else { "" }, body: q.body.clone(), at_ms: q.at_ms, replies: if q.reply is .Some(r) { [said_reply(m, r)] } else { [] }, actions,
     }
 }
 

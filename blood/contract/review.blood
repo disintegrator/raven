@@ -77,6 +77,8 @@ pub struct Comment {
     /// Its unit is gone.
     pub outdated: bool
     pub at_ms: u64
+    pub resolved: bool = false
+    @std.Json(omit_empty) pub replies: Vec<Reply> = []
     /// Who wrote it, when it was not the reviewer here: somebody the review was shared with.
     @std.Json(omit_empty) pub author: Option<str>
 }

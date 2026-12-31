@@ -210,6 +210,12 @@ pub fn Agent.reply(mut a: Agent, replies: Vec<raven.contract.ReplyTo>)
     let _ = a.host.ask_review(.Reply { replies: replies.clone() })?
 }
 
+pub fn Agent.reply_comments(mut a: Agent, replies: Vec<raven.contract.CommentReply>)
+    needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {
+    let _ = a.open()?
+    let _ = a.host.ask_review(.ReplyComments { replies: replies.clone() })?
+}
+
 /// The next answer the reviewer sent, which stays theirs until `took`. Asking tells their page that an agent waits.
 pub fn Agent.take(mut a: Agent) -> Option<raven.contract.Delivery>
     needs { raven.engine.Source, raven.engine.Code, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused } {

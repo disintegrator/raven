@@ -325,3 +325,29 @@ test "what the reviewer arranges is kept at once, by key as by button, and going
     apply(mut m, .Keep)
     assert records(m)?.len() == 3
 }
+
+test "sent comments keep their replies through resolution and reopening" {
+    let m = opened()?
+    let r = review(2)
+    let .Some(anchor) = anchor_here(m, 4, 4) else { assert false; return }
+    let author = raven.contract.Author { by: .Agent, name: "Ada" }
+    r.comments.push(raven.contract.Comment {
+        id: "c1", revision: 1, anchor, body: "Why?", sent: true, outdated: false, at_ms: 0, author: .None,
+        replies: [raven.contract.Reply { body: "First", author: author.clone(), at_ms: 1 }, raven.contract.Reply { body: "Second", author, at_ms: 2 }],
+    })
+    assert receive(mut m, std.json.encode(raven.contract.Message.Event { event: .ReviewChanged { review: r.clone() } }))
+    for resolved in [true, false] {
+        let .Thread { tag, replies, actions, .. } = comment_block(m, m.review.comments[0], false) else { assert false; return }
+        assert tag == (if resolved { "Unresolved" } else { "Resolved" })
+        assert replies.len() == 2 && replies[0].author == "Ada" && replies[1].at_ms == 2
+        assert std.json.encode(replies[0]).contains("First") && std.json.encode(replies[1]).contains("Second")
+        assert actions.len() == 1 && actions[0].label == (if resolved { "Resolve" } else { "Reopen" })
+        apply(mut m, actions[0].message.clone())
+        let req = asked(m)?
+        assert req.command is .ResolveComment { id, resolved: value } && id == "c1" && value == resolved
+        r.revision += 1
+        r.comments[0].resolved = resolved
+        answer(mut m, req.id, .Review { review: r.clone() })
+    }
+    assert !m.review.comments[0].resolved
+}

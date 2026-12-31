@@ -263,6 +263,17 @@ priv fn McpServer.carry_out(mut s: McpServer, mut session: mcp.Session, call: mc
             out.message = "$written Tell the user it is there to walk, under \"Lines of inquiry\" in the outline of the review's page${if link.is_empty() { "" } else { ": $link" }}. $after"
             .Some(Told { text: out.message.clone(), record: std.json.encode(out) })
         },
+        "reply_to_comments" => {
+            let given = call.decode<CommentRepliesIn>()?
+            let i = s.review(given.review_id)?
+            let replies: Vec<raven.contract.CommentReply> = []
+            for r in given.replies {
+                replies.push(raven.contract.CommentReply { id: r.comment_id.clone(), body: r.reply.clone(), resolved: r.resolved })
+            }
+            s.reviews[i].agent.reply_comments(replies)?
+            let message = "You replied to ${counted(replies.len(), "comment")} in Raven. The user can read each reply there; do not repeat answers in the session."
+            .Some(Told { text: message.clone(), record: std.json.encode(CommentRepliesOut { replied: replies.len(), message }) })
+        },
         "reply_to_followups" => {
             let given = call.decode<RepliesIn>()?
             let i = s.review(given.review_id)?

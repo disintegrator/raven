@@ -201,3 +201,32 @@ test "an agent is given only what was sent, as it was agreed to" {
     assert r.took(agreed.ticket)? && !r.took(agreed.ticket)?
     assert r.review(o, true).comments[0].sent && r.review(o, true).outgoing.is_empty()
 }
+
+test "comment replies are atomic, sent only, and retrying does not undo a reopen" {
+    let o = start()
+    let r = raven.host.Record.empty("r")
+    let _ = r.save_comment(o, .None, .None, comment(2), "First", 1)?
+    let _ = r.save_comment(o, .None, .None, comment(3), "Second", 1)?
+    let fixed = raven.contract.CommentReply { id: "c1", body: "Fixed.", resolved: true }
+    let blocked = raven.contract.CommentReply { id: "c2", body: "I need an example.", resolved: false }
+    assert !raven.host.for_agents(.ResolveComment { id: "c1", resolved: true })
+    assert !raven.host.for_reviewer(.ReplyComments { replies: [fixed.clone()] })
+    assert (try r.resolve_comment("c1", true)) is .Err(_)
+    assert (try r.reply_comments([fixed.clone()], agent(), 2)) is .Err(_)
+    let staged = r.prepare(o, .Comment, .None, "n")?
+    assert r.acknowledge(staged.ticket)?
+    let missing = raven.contract.CommentReply { id: "c3", body: "Done.", resolved: true }
+    assert (try r.reply_comments([fixed.clone(), missing], agent(), 3)) is .Err(_)
+    assert (try r.reply_comments([fixed.clone(), fixed.clone()], agent(), 3)) is .Err(_)
+    assert r.comments[0].comment.replies.is_empty()
+    assert r.reply_comments([fixed.clone(), blocked.clone()], agent(), 4)?
+    let shown = r.review(o, true)
+    assert shown.comments[0].resolved && !shown.comments[1].resolved
+    assert shown.comments[1].replies[0].body == blocked.body
+    assert r.resolve_comment("c1", false)? && !r.resolve_comment("c1", false)?
+    assert !r.reply_comments([fixed, blocked], agent(), 5)?
+    assert !r.comments[0].comment.resolved && r.comments[0].comment.replies.len() == 1
+    assert r.resolve_comment("c1", true)?
+    assert r.reply_comments([raven.contract.CommentReply { id: "c2", body: "Added the example.", resolved: true }], agent(), 6)?
+    assert r.comments[1].comment.resolved && r.comments[1].comment.replies.len() == 2
+}

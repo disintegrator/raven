@@ -84,7 +84,9 @@ Run `raven mcp` over standard input and output, for example with this MCP config
 ```
 
 The agent can open a review, give you its link, explain a change, and wait for comments, questions
-or approval. Where the client supports MCP tasks the wait can be a background task. The program
+or approval. The agent replies under each comment or question in Raven. It resolves comments it
+addresses and explains what’s blocking the rest. You can **Resolve** or **Reopen** a sent comment yourself.
+Where the client supports MCP tasks the wait can be a background task. The program
 bundles the [Raven skill](skills/raven/SKILL.md). The agent tools can't approve, see unsent drafts
 or authorize a repository. This is a limit on the tools, not a sandbox for a shell running as you.
 

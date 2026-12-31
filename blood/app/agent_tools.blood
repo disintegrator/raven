@@ -51,7 +51,7 @@ pub const TOOLS_JSON: str = r#"[
   {
     "name": "wait_for_review",
     "title": "Wait for the review's answer",
-    "description": "Waits for the user's answer to a review that open_review opened, and returns it: their comments as Markdown (each with its file, line and the code it is about), or approval with no comments. It waits up to timeout_seconds. When nobody has answered by then, decision is \"none\": the page stays open and nothing is lost, so call it again to keep waiting. An answer given while nobody waits is kept for the next call. Comments returned here count as sent: address each one, and say what you did about it. It also returns follow-ups: questions the user writes on lines of the change, under notes (yours, or their own) and under a line of inquiry's summary, each with what it is about and what was said under it before. They come with an answer, or alone (decision \"asked\"). Reply to each with reply_to_followups, then call this again.",
+    "description": "Waits for the user's answer to a review that open_review opened, and returns it: their comments as Markdown (each with its file, line and the code it is about), or approval with no comments. It waits up to timeout_seconds. When nobody has answered by then, decision is \"none\": the page stays open and nothing is lost, so call it again to keep waiting. An answer given while nobody waits is kept for the next call. Reply to every comment with reply_to_comments. Resolve only those you addressed; otherwise explain why and leave unresolved. Answer questions only in Raven, not in the session. It also returns follow-ups: questions the user writes on lines of the change, under notes (yours, or their own) and under a line of inquiry's summary, each with what it is about and what was said under it before. They come with an answer, or alone (decision \"asked\"). Reply to each with reply_to_followups, then call this again.",
     "on_tasks": "On a host that runs tools as tasks, the call comes back at once with a task, and the host brings you the answer when the user gives it: do not call again, and go on only with work that does not depend on the review.",
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
     "input": {
@@ -84,6 +84,7 @@ pub const TOOLS_JSON: str = r#"[
           "items": {
             "type": "object",
             "properties": {
+              "comment_id": {"type": "string", "description": "Give this id to reply_to_comments."},
               "path": {"type": "string"},
               "line": {"type": "integer", "description": "0 for a file with no text."},
               "end_line": {"type": "integer"},
@@ -92,7 +93,7 @@ pub const TOOLS_JSON: str = r#"[
               "quote": {"type": "string", "description": "The code the comment is about."},
               "author": {"description": "Who wrote it, when it was not the reviewer: somebody the review was shared with.", "type": "string"}
             },
-            "required": ["path", "line", "side", "body", "quote"]
+            "required": ["comment_id", "path", "line", "side", "body", "quote"]
           }
         },
         "followups": {
@@ -133,15 +134,46 @@ pub const TOOLS_JSON: str = r#"[
           }
         },
         "link": {"description": "Where the review is, for as long as it is open.", "type": "string"},
-        "next": {"description": "What to do now, when there are follow-ups.", "type": "string"}
+        "next": {"description": "What to do with comments or follow-ups.", "type": "string"}
       },
       "required": ["decision", "message", "comments"]
     }
   },
   {
+    "name": "reply_to_comments",
+    "title": "Reply to review comments",
+    "description": "Reply to every comment the user sent, using its comment_id. Answer questions only in Raven, not in the session. Say what you changed or answer the question and set resolved to true if fully addressed. Otherwise explain why or ask for clarification and set resolved to false. Use reply_to_followups separately for followup_id. This call does not wait for another review.",
+    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+    "input": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "string", "description": "The review_id that open_review returned."},
+        "replies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "comment_id": {"type": "string"},
+              "reply": {"type": "string", "description": "Your Markdown reply under this comment in Raven."},
+              "resolved": {"type": "boolean", "description": "True only if you fully addressed the comment."}
+            },
+            "required": ["comment_id", "reply", "resolved"]
+          }
+        }
+      },
+      "required": ["review_id", "replies"]
+    },
+    "output": {
+      "type": "object",
+      "properties": {"replied": {"type": "integer"}, "message": {"type": "string"}},
+      "required": ["replied", "message"]
+    }
+  },
+  {
     "name": "reply_to_followups",
     "title": "Reply to follow-ups",
-    "description": "Replies to follow-ups that wait_for_review gave: questions or remarks the user wrote under notes in a review, or under a line of inquiry's summary. Each reply, in Markdown, shows under its follow-up, and the user may ask again under it. Reply to every follow-up you were given, in one call when you can. Answer what is asked. Change code only when a follow-up asks for a change, and then say in the reply what you changed and where. A follow-up the user has taken away, one never asked, or one with a reply already refuses the whole call, by id, and nothing is written; so does a reply with a mermaid diagram that cannot be drawn (check_diagram checks first). The result carries the follow-ups the user asked while you worked: reply to those too. Then call wait_for_review again.",
+    "description": "Replies to follow-ups that wait_for_review gave: questions or remarks the user wrote under notes in a review, or under a line of inquiry's summary. Each reply, in Markdown, shows under its follow-up, and the user may ask again under it. Reply to every follow-up you were given, in one call when you can. Answer only in Raven, not in the session. Change code only when a follow-up asks for a change, and then say in the reply what you changed and where. A follow-up the user has taken away, one never asked, or one with a reply already refuses the whole call, by id, and nothing is written; so does a reply with a mermaid diagram that cannot be drawn (check_diagram checks first). The result carries the follow-ups the user asked while you worked: reply to those too. Then call wait_for_review again.",
     "on_tasks": "On a host that runs tools as tasks, with nothing more to reply to, the call is that wait: it comes back at once as a task, which ends with what the user does next. Do not call wait_for_review besides.",
     "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
     "input": {
@@ -224,6 +256,7 @@ pub const TOOLS_JSON: str = r#"[
           "items": {
             "type": "object",
             "properties": {
+              "comment_id": {"type": "string", "description": "Give this id to reply_to_comments."},
               "path": {"type": "string"},
               "line": {"type": "integer", "description": "0 for a file with no text."},
               "end_line": {"type": "integer"},
@@ -232,7 +265,7 @@ pub const TOOLS_JSON: str = r#"[
               "quote": {"type": "string", "description": "The code the comment is about."},
               "author": {"description": "Who wrote it, when it was not the reviewer: somebody the review was shared with.", "type": "string"}
             },
-            "required": ["path", "line", "side", "body", "quote"]
+            "required": ["comment_id", "path", "line", "side", "body", "quote"]
           }
         }
       },
@@ -395,6 +428,7 @@ pub const TOOLS_JSON: str = r#"[
           "items": {
             "type": "object",
             "properties": {
+              "comment_id": {"type": "string", "description": "Give this id to reply_to_comments."},
               "path": {"type": "string"},
               "line": {"type": "integer", "description": "0 for a file with no text."},
               "end_line": {"type": "integer"},
@@ -403,7 +437,7 @@ pub const TOOLS_JSON: str = r#"[
               "quote": {"type": "string", "description": "The code the comment is about."},
               "author": {"description": "Who wrote it, when it was not the reviewer: somebody the review was shared with.", "type": "string"}
             },
-            "required": ["path", "line", "side", "body", "quote"]
+            "required": ["comment_id", "path", "line", "side", "body", "quote"]
           }
         },
         "followups": {
@@ -443,7 +477,7 @@ pub const TOOLS_JSON: str = r#"[
             "required": ["followup_id", "asks", "earlier"]
           }
         },
-        "next": {"description": "What to do now, when there are follow-ups.", "type": "string"}
+        "next": {"description": "What to do with comments or follow-ups.", "type": "string"}
       },
       "required": ["inquiry_id", "title", "stops", "link", "message"]
     }

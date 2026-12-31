@@ -602,6 +602,27 @@
         "type": "sign_as",
         "name": "Bo"
       }
+    },
+    {
+      "id": 48,
+      "command": {
+        "type": "resolve_comment",
+        "id": "c1",
+        "resolved": false
+      }
+    },
+    {
+      "id": 49,
+      "command": {
+        "type": "reply_comments",
+        "replies": [
+          {
+            "id": "c1",
+            "body": "Updated the greeting.",
+            "resolved": true
+          }
+        ]
+      }
     }
   ],
   "messages": [
@@ -723,7 +744,8 @@
               "body": "Why not `Hi, there`?",
               "sent": false,
               "outdated": false,
-              "at_ms": 1798000000000
+              "at_ms": 1798000000000,
+              "resolved": false
             }
           ],
           "questions": [
@@ -946,7 +968,8 @@
               "body": "Why not `Hi, there`?",
               "sent": false,
               "outdated": false,
-              "at_ms": 1798000000000
+              "at_ms": 1798000000000,
+              "resolved": false
             }
           ],
           "questions": [
@@ -1132,7 +1155,8 @@
               "body": "Why not `Hi, there`?",
               "sent": false,
               "outdated": false,
-              "at_ms": 1798000000000
+              "at_ms": 1798000000000,
+              "resolved": false
             }
           ],
           "questions": []
@@ -1208,7 +1232,8 @@
               "body": "Why not `Hi, there`?",
               "sent": false,
               "outdated": false,
-              "at_ms": 1798000000000
+              "at_ms": 1798000000000,
+              "resolved": false
             }
           ],
           "questions": [

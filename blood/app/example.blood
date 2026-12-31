@@ -101,6 +101,8 @@ priv fn example() -> Example fails { raven.engine.Fault } {
         .SavePage { page: "{}" },
         .Share { snapshot_id: snapshot_id.clone() },
         .SignAs { name: "Bo" },
+        .ResolveComment { id: "c1", resolved: false },
+        .ReplyComments { replies: [raven.contract.CommentReply { id: "c1", body: "Updated the greeting.", resolved: true }] },
     ]
     let requests: Vec<raven.contract.Request> = []
     for i in 0..commands.len() { requests.push(raven.contract.Request { id: i + 1, command: commands[i].clone() }) }

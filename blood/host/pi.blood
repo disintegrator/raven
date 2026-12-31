@@ -102,6 +102,11 @@ priv fn Pi.carry_out(mut p: Pi, mut nav: raven.engine.Nav, r: PiRequest) -> Vec<
             p.agent.show_as(shown)?
             std.json.encode(PiView { shown })
         },
+        "reply_to_comments" => {
+            let replies = pi_input<PiCommentReplies>(r.input)?.replies
+            p.agent.reply_comments(replies)?
+            std.json.encode(PiReplied { replied: replies.len() })
+        },
         "reply" => {
             let replies: Vec<raven.contract.ReplyTo> = []
             for one in pi_input<PiReplies>(r.input)?.replies { replies.push(raven.contract.ReplyTo { question: one.id.clone(), body: one.body.clone() }) }

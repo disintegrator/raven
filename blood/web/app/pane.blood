@@ -69,8 +69,8 @@ pub enum Block {
     Gap { id: str, text: str, count: u64, action: Option<Action> }
     Fold { id: str, text: str, why: str, action: Action }
     Unit { id: str, name: str, additions: u64, deletions: u64, seen: str, actions: Vec<Action> }
-    /// A comment, or a question with its reply.
-    Thread { id: str, question: bool, label: str, tag: str, quote: str, body: str, at_ms: u64, reply: Option<Said>, actions: Vec<Action> }
+    /// A comment or question and its replies.
+    Thread { id: str, question: bool, label: str, tag: str, quote: str, body: str, at_ms: u64, replies: Vec<Said>, actions: Vec<Action> }
     /// An explanation. Plain text with `code` in it. `thread` has what was asked under it.
     Note { id: str, label: str, author: str, stale: str, body: str, thread: Vec<Asked>, actions: Vec<Action> }
     /// What was asked under a summary, or a note that is gone.

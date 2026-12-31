@@ -24,6 +24,8 @@ pub enum Command {
     Ask { snapshot_id: str, id: Option<str>, revision: Option<u64>, on: Option<AskOn>, body: str }
     /// Deletes a comment or question that was not sent. Answers `Review`.
     Delete { id: str, revision: u64 }
+    /// The reviewer resolves or reopens a sent comment. Answers `Review`.
+    ResolveComment { id: str, resolved: bool }
     /// Where `name`, as it stands at `from`, is defined and used. Answers `Places`.
     LookUp { snapshot_id: str, from: Place, name: str }
     /// Moves the reviewer there and remembers it. Answers `Review`.
@@ -46,6 +48,8 @@ pub enum Command {
     Took { ticket: str }
     /// The agent's answers to questions that were sent, in Markdown: all of them or none. Answers `Review`.
     Reply { replies: Vec<ReplyTo> }
+    /// Agent replies to sent comments and sets each resolution, all or none. Answers `Review`.
+    ReplyComments { replies: Vec<CommentReply> }
 
     /// Writes a line of inquiry. One of the same title is replaced, and keeps its id, its place, and the ids
     /// of notes on the same lines. Every stop is checked; the first that is wrong refuses it all. `summary`
@@ -133,7 +137,10 @@ pub enum AskOn {
     Note { on: NoteRef }
 }
 
-/// One reply, to the question of that id.
+/// One reply and its outcome for the sent comment of that id.
+@derive(std.Json)
+pub struct CommentReply { pub id: str, pub body: str, pub resolved: bool }
+
 @derive(std.Json)
 pub struct ReplyTo { pub question: str, pub body: str }
 
