@@ -1,6 +1,7 @@
 # raven for agents: the MCP server
 
-> This is the TypeScript reference. For the Blood program see the [current guide](../blood/docs/agents.md).
+> This is the TypeScript reference. The Blood program also provides `reply_to_comments` to
+> answer and resolve comments in Raven. See the [current MCP guide](../blood/docs/agents.md#the-mcp-server).
 
 `raven mcp` serves raven to an agent's host over the
 [Model Context Protocol](https://modelcontextprotocol.io), on standard input and output. An agent

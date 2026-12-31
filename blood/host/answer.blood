@@ -51,7 +51,7 @@ priv fn Record.compose(r: Record, open: Open, decision: raven.contract.Decision,
                 if k.comment.sent || waiting.contains(k.comment.id) { continue }
                 count += 1
                 pieces.push(Piece { id: k.comment.id.clone(), revision: k.comment.revision })
-                body.push("\n$count. ")
+                body.push("\n${k.comment.id}. ")
                 if k.comment.author is .Some(name) { body.push("Comment by $name, passed on by the reviewer. ") }
                 push_place(mut body, open, k.comment.anchor)
                 body.push("\n${k.comment.body}\n")
@@ -86,8 +86,8 @@ priv fn Record.compose(r: Record, open: Open, decision: raven.contract.Decision,
     }
     let what = subject(open.snapshot.change, decision is .Approve)
     let text = match decision {
-        .Comment => "I reviewed $what. Please address ${if count == 1 { "this comment" } else { "these $count comments" }}.\n$body",
-        .Ask => "${if count == 1 { "A question" } else { "$count questions" }} about $what. Reply to each by its id. Change code only where one asks for it.\n$body",
+        .Comment => "I reviewed $what. Please address ${if count == 1 { "this comment" } else { "these $count comments" }}. Use Raven’s reply_to_comments tool to reply under each comment by id, not in chat. Resolve each one you addressed. For anything you can’t address, explain why and leave it unresolved.\n$body",
+        .Ask => "${if count == 1 { "A question" } else { "$count questions" }} about $what. Use Raven’s reply_to_followups tool to answer under each question by id in the review, not in chat. Change code only where one asks for it.\n$body",
         .Approve => "I reviewed $what, and approve it.\n",
     }
     if text.len() > MAX_TEXT_BYTES { fail bad("That is more than one message can hold. Shorten or delete some of it.") }

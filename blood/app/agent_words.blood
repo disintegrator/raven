@@ -4,7 +4,8 @@ namespace raven
 
 pub const SKILL_URI: str = "skill://raven/SKILL.md"
 
-pub const REPLY_TO: str = "Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under what they asked. Answer what is asked; change code only when a follow-up asks for a change, and then say in the reply what you changed."
+pub const REPLY_COMMENTS: str = "Reply to every comment with reply_to_comments using its comment_id. Answer questions only in Raven, not in the session. Set resolved to true only if fully addressed; otherwise explain why in the reply and set resolved to false."
+pub const REPLY_TO: str = "Reply to each follow-up with reply_to_followups, in one call: the user sees each reply under what they asked. Answer only in Raven, not in the session; change code only when a follow-up asks for a change, and then say in the reply what you changed."
 pub const AFTER_CALL: str = "$REPLY_TO Then call wait_for_review again: more follow-ups, and the review's answer, come that way."
 pub const AFTER_TASK: str = "$REPLY_TO On this host that call then waits, as a task, for what the user does next: more follow-ups, or the review's answer. Do not call wait_for_review besides."
 pub const WAIT_RUNS: str = "A wait of yours runs on this review already, as a task: the host brings you the follow-ups the user asks, and the review's answer, when it ends. Do not call wait_for_review besides."
@@ -14,7 +15,7 @@ pub fn instructions(tasks: bool) -> str {
         "raven shows a person a review of the changes in a checkout, in their browser: the diff against its base, with code navigation, where they mark what they have read and comment on lines. Use it to ask the user to review your work.",
         "1. Call open_review for the checkout. Give the user the link it returns.",
         "2. Call wait_for_review with the review_id. It returns their answer: comments, or approval with none. When it says nobody has answered yet, call it again.${if tasks { " On a host that runs it as a task, the call comes back at once and the host brings you the answer when it is given: then do not call again." } else { "" }}",
-        "Address every comment, and say what you did about each. Never open the link or answer the review yourself.",
+        "3. $REPLY_COMMENTS Never open the link or answer the review yourself.",
         "To explain a change to the user (\"how does X work in this PR?\"): call open_review, then describe_review for what the review holds, read the code, and call add_inquiry with an answer in a summary written in Markdown (check a mermaid diagram in it with check_diagram first), and the places in the code that show it, each with a note; set numbered when the stops are steps to follow in order. They walk it in the review. It asks nothing of them: do not wait for an answer to it. remove_inquiry takes one out, and order_inquiries sets the order the outline lists them in.",
         "The user may ask follow-ups on the code, under notes and under summaries. They come through wait_for_review (decision \"asked\"), each with what it is about and what was said under it before. Reply to each with reply_to_followups, then call wait_for_review again. Change code only when a follow-up asks for a change.${if tasks { " On a host that runs tools as tasks, add_inquiry and reply_to_followups come back as a wait of their own, which ends with what the user does next: do not call wait_for_review after them." } else { "" }}",
         "To spare the user lines that need no reading: call describe_review, then focus_review with runs of changed lines to fold, each with why; configure_review sets the view the review shows.",
@@ -137,6 +138,15 @@ pub enum OldOrNew { Old, New }
 pub struct ConfigureIn { pub review_id: str, pub view: raven.contract.View }
 
 @derive(std.Json)
+pub struct CommentRepliesIn { pub review_id: str, pub replies: Vec<CommentReplyIn> }
+
+@derive(std.Json)
+pub struct CommentReplyIn { pub comment_id: str, pub reply: str, pub resolved: bool }
+
+@derive(std.Json)
+pub struct CommentRepliesOut { pub replied: u64, pub message: str }
+
+@derive(std.Json)
 pub struct RepliesIn { pub review_id: str, pub replies: Vec<ReplyIn> }
 
 @derive(std.Json)
@@ -167,6 +177,7 @@ pub struct AnswerOut {
 
 @derive(std.Json)
 pub struct CommentOut {
+    pub comment_id: str
     pub path: str
     pub line: u64
     @std.Json(omit_empty) pub end_line: Option<u64>
@@ -190,16 +201,18 @@ pub fn answer_words(d: raven.contract.Delivery, followups: Vec<raven.host.Follow
     let comments: Vec<CommentOut> = []
     for c in d.comments {
         comments.push(CommentOut {
+            comment_id: c.id.clone(),
             path: c.anchor.path.clone(), line: c.anchor.lines.start, end_line: if c.anchor.lines.end != c.anchor.lines.start { .Some(c.anchor.lines.end) } else { .None },
             side: if c.anchor.side is .Base { .Old } else { .New }, body: c.body.clone(), quote: c.anchor.quote.clone(), author: c.author.clone(),
         })
     }
     let text = d.text.trim()
-    let after: Option<str> = .None
-    if d.decision is .Ask {
-        after = .Some(if as_task { AFTER_TASK } else { AFTER_CALL })
-        text = "$text\n\n${after ?? ""}"
+    let after: Option<str> = match d.decision {
+        .Comment => .Some(REPLY_COMMENTS),
+        .Ask => .Some(if as_task { AFTER_TASK } else { AFTER_CALL }),
+        .Approve => .None,
     }
+    if after is .Some(next) { text = "$text\n\n$next" }
     let decision: Decided = match d.decision { .Comment => .Commented, .Approve => .Approved, .Ask => .Asked }
     let out = AnswerOut { decision, message: text.clone(), comments, followups: if followups.is_empty() { .None } else { .Some(followups.clone()) }, link: maybe(link), next: after }
     Told { text, record: std.json.encode(out) }
@@ -332,7 +345,7 @@ pub fn check_diagrams(sources: Vec<str>) -> Told fails { Trouble } {
 test "every tool is one a host can list, with and without tasks" {
     for tasks in [true, false] {
         let list = tools(tasks)?
-        assert list.len() == 10
+        assert list.len() == 11
         for t in list {
             if !tasks { assert !(t.description ?? "").contains("task") }
             assert (t.description ?? "").len() > 40

@@ -54,6 +54,10 @@ each command does and answers.
   also after a restart. Decision 0027.
 - **Approving.** `prepare` with `approve` compares the checkout with what is open first: `stale_snapshot` if
   it differs, `failed` if it can't be compared. The text names the commit or tree that was reviewed.
+- **Sent comments.** `reply_comments` takes `replies: [{id,body,resolved}]`. Replies appear in order under
+  the comment. The batch is all or none. A repeated reply with the same body does not change the thread
+  or its resolution. The reviewer can `resolve_comment {id,resolved}` to resolve or reopen without a reply.
+  Neither action sends the comment again or changes approval.
 - **A follow-up.** `ask`, on lines (`code`), on a note or on a summary (`note`); then `prepare` with `ask`,
   then `ack`. The agent answers with `reply`: many at once, all or none, one to each question. A note takes
   its next question once the last has its reply. `again` asks one more time what an agent lost. Decision 0026.
@@ -86,7 +90,7 @@ Each side has a process of its own, and each process refuses what is the other's
 
 | | |
 | --- | --- |
-| Only an agent's | `reply`, `take`, `took`, `put_inquiry`, `fold`, `show_as` |
+| Only an agent's | `reply_comments`, `reply`, `take`, `took`, `put_inquiry`, `fold`, `show_as` |
 | Either's | `open`, `go_to`, `remove_inquiries`, `order_inquiries`, and what only reads: `read_file`, `read_lines`, `look_up`, `look_everywhere`, `look_up_precisely`, `cancel`, `servers`, `render`, `draw`, `blame`, `history`, `commit`, `commit_file`, `bases`, `rules` |
 | Only the reviewer's | Everything else. `allow_tools` lets code from the checkout run: ask first |
 

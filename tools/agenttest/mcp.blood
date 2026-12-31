@@ -7,7 +7,7 @@ priv const MODERN: str = "2026-07-28"
 priv const SKILL_URI: str = "skill://raven/SKILL.md"
 priv const TAKES_TASKS: str = "{\"extensions\":{\"io.modelcontextprotocol/tasks\":{}}}"
 priv const SHOWS_LINKS: str = "{\"elicitation\":{\"url\":{}}}"
-priv const TOOLS: str = "open_review wait_for_review reply_to_followups describe_review add_inquiry remove_inquiry order_inquiries check_diagram focus_review configure_review"
+priv const TOOLS: str = "open_review wait_for_review reply_to_comments reply_to_followups describe_review add_inquiry remove_inquiry order_inquiries check_diagram focus_review configure_review"
 
 /// An agent's host, on one process of `raven mcp`.
 pub linear struct Agent {
@@ -346,6 +346,9 @@ priv fn mcp_answered() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys
     defer Reviewer.close(move reviewer)
     reviewer.comment("Why a variable?")?
     // A draft is nobody's but the reviewer's.
+    let comment = lab.at(reviewer.review()?, "comments.0.id")?
+    let replies = with(opened, "\"replies\":[{\"comment_id\":$comment,\"reply\":\"To reuse the name.\",\"resolved\":true}]")?
+    agent.no("reply_to_comments", replies, "")?
     lab.like(agent.ok("wait_for_review", wait_args(opened, "0")?)?, "{\"decision\":\"none\"}", "a wait while there is a draft")?
     let args = wait_args(opened, "30")?
     let waiting = agent.begin_tool("wait_for_review", args)?
@@ -354,7 +357,13 @@ priv fn mcp_answered() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys
     let answer = agent.finish("wait_for_review", args, waiting)?
     lab.like(answer, "{\"decision\":\"commented\",\"comments\":[{\"path\":\"greet.go\",\"line\":6,\"side\":\"new\",\"body\":\"Why a variable?\",\"quote\":\"\\treturn \\\"hello \\\" + name\"}]}", "the answer")?
     lab.has(lab.text(answer, "message")?, "Why a variable?", "the answer's words")?
+    lab.same(lab.at(answer, "comments.0.comment_id")?, comment, "the comment id on the page and in MCP")?
+    lab.has(lab.text(answer, "message")?, lab.text(comment, "")?, "the id in the text")?
+    lab.has(lab.text(answer, "next")?, "reply_to_comments", "how to reply")?
     reviewer.sent(true, "once the agent has it")?
+    agent.no("reply_to_comments", with(opened, "\"replies\":[{\"comment_id\":$comment,\"reply\":\"Bad batch\",\"resolved\":true},{\"comment_id\":\"unknown\",\"reply\":\"No.\",\"resolved\":false}]")?, "")?
+    lab.like(agent.ok("reply_to_comments", replies)?, "{\"replied\":1}", "a reply to a comment")?
+    lab.like(reviewer.review()?, "{\"comments\":[{\"id\":$comment,\"resolved\":true,\"replies\":[{\"body\":\"To reuse the name.\",\"author\":{\"by\":\"agent\"}}]}]}", "the reply and resolution on the page")?
     reviewer.waited(false)?
 
     // Given while nobody waits, it is kept for the next call, also of another process.
@@ -554,7 +563,13 @@ priv fn mcp_tasks() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Cl
     // Asked for again and again to say that somebody waits, it is still the reviewer's until the host asks.
     reviewer.talk.listen(1500)?
     reviewer.sent(false, "before the host asks")?
-    lab.like(host.outcome("wait_for_review", id)?, "{\"decision\":\"commented\"}", "the answer")?
+    let answer = host.outcome("wait_for_review", id)?
+    lab.like(answer, "{\"decision\":\"commented\"}", "the answer")?
+    lab.has(lab.text(answer, "next")?, "not in the session", "where to answer")?
+    let comment = lab.at(answer, "comments.0.comment_id")?
+    let replies = with(opened, "\"replies\":[{\"comment_id\":$comment,\"reply\":\"Which part?\",\"resolved\":false}]")?
+    lab.like(host.ok("reply_to_comments", replies)?, "{\"replied\":1}", "a comment reply does not start a task")?
+    lab.like(reviewer.review()?, "{\"comments\":[{\"id\":$comment,\"resolved\":false,\"replies\":[{\"body\":\"Which part?\"}]}]}", "the unresolved comment on the page")?
     reviewer.sent(true, "once the host asked")?
     // Asked again, it says the same.
     lab.equal(host.task(id)?, host.task(id)?, "a task that has ended")?
@@ -593,9 +608,12 @@ priv fn mcp_task_tools() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.s
     lab.has(lab.text(asked, "next")?, "that call then waits, as a task", "what to do next")?
 
     let reply = task_id(again.raw("reply_to_followups", with(opened, "\"replies\":[{\"followup_id\":${lab.at(asked, "followups.0.followup_id")?},\"reply\":\"Yes.\"}]")?)?)?
-    let _ = reviewer.send("approve")?
+    reviewer.comment("Please rename it.")?
+    let _ = reviewer.send("comment")?
     let ended = again.outcome("reply_to_followups", reply)?
-    lab.like(ended, "{\"decision\":\"approved\",\"replied\":1}", "how the reply's wait ended")?
+    lab.like(ended, "{\"decision\":\"commented\",\"replied\":1}", "how the reply's wait ended")?
+    lab.same(lab.text(ended, "comments.0.comment_id")?, lab.text(reviewer.review()?, "comments.0.id")?, "the comment id after a follow-up")?
+    lab.has(lab.text(ended, "next")?, "reply_to_comments", "the next step after a follow-up")?
     let message = lab.text(ended, "message")?
     lab.check(message.starts_with("Your reply is under its follow-up"), "the call is not said again: $message")?
     lab.has(message, "What the user did after that", "the words")?

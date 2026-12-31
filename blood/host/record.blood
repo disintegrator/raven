@@ -370,6 +370,45 @@ pub fn Record.delete(mut r: Record, id: str, revision: u64) fails { Refused } {
     r.revision += 1
 }
 
+/// Do not distinguish a draft from an unknown id, even when refusing a batch.
+priv fn Record.sent_comment(r: Record, id: str) -> u64 fails { Refused } {
+    let .Some(i) = r.comments.find_index({ k => k.comment.id == id && k.comment.sent }) else {
+        fail not_found("No sent comment $id. Nothing was written.")
+    }
+    i
+}
+
+pub fn Record.resolve_comment(mut r: Record, id: str, resolved: bool) -> bool fails { Refused } {
+    let i = r.sent_comment(id)?
+    if r.comments[i].comment.resolved == resolved { return false }
+    r.comments[i].comment.resolved = resolved
+    r.revision += 1
+    true
+}
+
+/// Validate the entire batch before posting. A retry must not undo a reviewer's later reopen.
+pub fn Record.reply_comments(mut r: Record, replies: Vec<raven.contract.CommentReply>, author: raven.contract.Author, now_ms: u64) -> bool fails { Refused } {
+    if replies.is_empty() { fail bad("There are no replies.") }
+    let named: Set<str> = Set.new()
+    let at: Vec<u64> = []
+    for one in replies {
+        if !named.insert(one.id.clone()) { fail bad("Comment ${one.id} is answered twice. Nothing was written.") }
+        check_body(one.body)?
+        if raven.engine.check_markdown(one.body) is .Some(why) { fail bad("In the reply to ${one.id}: $why Nothing was written.") }
+        at.push(r.sent_comment(one.id)?)
+    }
+    let changed = false
+    for n in 0..replies.len() {
+        let i = at[n]
+        if r.comments[i].comment.replies.find_index({ was => was.body == replies[n].body }) is .Some(_) { continue }
+        r.comments[i].comment.replies.push(raven.contract.Reply { body: replies[n].body.clone(), at_ms: now_ms, author: author.clone() })
+        r.comments[i].comment.resolved = replies[n].resolved
+        changed = true
+    }
+    if changed { r.revision += 1 }
+    changed
+}
+
 /// Puts an agent's answers under questions: all of them, or none. One that is there already in the same
 /// words is passed over: it was tried again. Says whether anything changed.
 pub fn Record.reply(mut r: Record, replies: Vec<raven.contract.ReplyTo>, author: raven.contract.Author, now_ms: u64) -> bool fails { Refused } {

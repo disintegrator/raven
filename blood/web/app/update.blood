@@ -99,6 +99,7 @@ pub fn needs(m: Model, p: Panel, more: bool) -> Vec<raven.contract.Command> {
 priv fn prose_in(m: Model) -> Vec<str> {
     let out: Vec<str> = []
     for q in m.review.inquiries { if q.summary is .Some(s) { out.push(s.clone()) } }
+    for c in m.review.comments { for r in c.replies { out.push(r.body.clone()) } }
     for q in m.review.questions { if q.reply is .Some(r) { out.push(r.body.clone()) } }
     if m.screen is .Share { if got(m, .PullRequest { number: .None }) is .Some(a) && a is .PullRequest { pull_request: p } && p is .Some(pr) { out.push(pr.body.clone()) } }
     out
@@ -909,6 +910,7 @@ priv fn change(mut m: Model, msg: Msg) {
             }
         },
         .Aim { draft } => aim(mut m, draft),
+        .ResolveComment { id, resolved } => ask(mut m, .ResolveComment, .ResolveComment { id: id.clone(), resolved }),
         .Delete { id, revision } => ask(mut m, .Delete, .Delete { id: id.clone(), revision }),
 
         .Prepare { decision, again } => {
@@ -1295,6 +1297,14 @@ priv fn news_in(m: Model, now: raven.contract.Review) -> Option<str> {
         let had = false
         for was in m.review.questions { if was.id == q.id && was.reply is .Some(_) { had = true } }
         if !had { return .Some("${if q.reply is .Some(r) && !r.author.name.is_empty() { r.author.name.clone() } else { "The agent" }} answered: “${short_of(q.body, 60)}”") }
+    }
+    for c in now.comments {
+        if c.replies.is_empty() { continue }
+        for was in m.review.comments {
+            if was.id == c.id && was.replies.len() < c.replies.len() {
+                return .Some("New reply to your comment on ${c.anchor.path}: “${short_of(c.body, 60)}”")
+            }
+        }
     }
     for q in now.inquiries {
         if q.author.by is .Reviewer { continue }

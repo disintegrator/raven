@@ -39,6 +39,14 @@ fn answers() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } f
     lab.same(d.questions.len(), 2, "questions to the person")?
     for q in d.questions.clone() { lab.same(lab.text(q, "decision")?, "commented", "what they were asked to send")? }
     d.leave()?
+    lab.has(d.sent[0], "c1. ", "the comment id")?
+    let _ = d.ask("reply_to_comments", r#"{"replies":[{"id":"c1","body":"The name is **reused**.","resolved":true}]}"#)?
+    let comment = d.frame.css(".card.comment")
+    d.wait(comment.css("strong").has("reused"), "the reply under the comment")?
+    d.press("Reopen")?
+    d.wait(comment.has("Unresolved"), "the reopened comment")?
+    d.press("Resolve")?
+    d.wait(comment.button("Reopen"), "the comment resolved again")?
     d.write("name := \"you\"", "Who is you?", "a")?
     d.browser.key(d.page, "s")?
     d.press("Send questions")?

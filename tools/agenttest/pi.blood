@@ -172,7 +172,8 @@ priv fn pi_staging() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.C
 
     let first = h.ask("prepare", stage("commented", change))?
     lab.has(lab.text(first, "text")?, "Why a variable?", "the text")?
-    lab.has(lab.text(first, "text")?, "greet.go, line 6", "the text")?
+    lab.has(lab.text(first, "text")?, "c1. greet.go, line 6", "the text")?
+    lab.has(lab.text(first, "text")?, "reply_to_comments", "where to post replies")?
     lab.equal(h.ask("prepare", stage("commented", change))?, first, "the same answer staged again")?
     // Thought better of: nothing changed.
     lab.check(!lab.flag(h.open()?, "review.comments.0.sent")?, "a comment counts as sent when it was only staged")?
@@ -188,6 +189,11 @@ priv fn pi_staging() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.C
     lab.check(lab.flag(again.ask("ack", ack)?, "review.comments.0.sent")?, "acknowledged twice, it is not sent")?
     let _ = refused(try again.ask("ack", "{\"ticket\":\"made up\"}"), "no such ticket", "a ticket that is none")?
 
+    let replies = r#"{"replies":[{"id":"c1","body":"It can be a **constant**.","resolved":true}]}"#
+    lab.equal(again.ask("reply_to_comments", replies)?, "{\"replied\":1}", "posted on the comment")?
+    lab.like(again.open()?, r#"{"review":{"comments":[{"resolved":true,"replies":[{"body":"It can be a **constant**.","author":{"by":"agent"}}]}]}}"#, "the agent's reply")?
+    let _ = again.command(r#"{"type":"resolve_comment","id":"c1","resolved":false}"#)?
+    lab.check(!lab.flag(again.open()?, "review.comments.0.resolved")?, "reopened by reviewer")?
     lab.has(lab.text(again.ask("prepare", stage("approved", change))?, "text")?, "approve", "the approval")?
     w.write("greet.go", "package a\n")?
     let _ = refused(try again.ask("prepare", stage("approved", change)), "changed since", "approving what is no longer there")?
@@ -268,6 +274,7 @@ priv fn pi_agent() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clo
     let text = lab.text(staged, "text")?
     lab.has(text, "Who calls this?", "the question")?
     lab.has(text, id, "the question")?
+    lab.has(text, "reply_to_followups", "where to answer")?
     lab.lacks(text, "SECRET", "the question")?
     let _ = h.ask("ack", lab.object([("ticket", lab.at(staged, "ticket")?)]))?
     lab.equal(h.ask("reply", "{\"replies\":[{\"id\":${lab.quote(id)},\"body\":\"Only **main**.\"}]}")?, "{\"replied\":1}", "the reply")?
@@ -284,6 +291,7 @@ priv fn pi_guards() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Cl
     for command in [
         "{\"type\":\"allow_tools\",\"allow\":true}", "{\"type\":\"prepare\",\"snapshot_id\":$change,\"decision\":\"approve\"}", "{\"type\":\"ack\",\"ticket\":\"x\"}", "{\"type\":\"send\",\"ticket\":\"x\"}",
         "{\"type\":\"open\"}", "{\"type\":\"share\",\"snapshot_id\":$change}", "{\"type\":\"take\"}", "{\"type\":\"took\",\"ticket\":\"x\"}", "{\"type\":\"reply\",\"replies\":[]}", "{\"type\":\"show_as\",\"view\":\"diff\"}",
+        r#"{"type":"reply_comments","replies":[]}"#,
     ] { let _ = refused(try h.command(command), "Only the program around this page", command)? }
     let _ = refused(try h.ask("share", "{\"changeSetId\":$change}"), "raven share", "sharing from a pane")?
     // Trust is asked by a name the program knows, about the change on show, and is answered with the servers.

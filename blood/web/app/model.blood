@@ -67,6 +67,7 @@ pub enum Msg {
     /// Puts a draft on the lines chosen now, when its own can't be told any more.
     Aim { draft: u64 }
     Delete { id: str, revision: u64 }
+    ResolveComment { id: str, resolved: bool }
 
     // Sending
     Prepare { decision: raven.contract.Decision, again: Vec<str> = [] }
@@ -130,6 +131,7 @@ pub enum Wait {
     Mark
     Save { draft: u64 }
     Delete
+    ResolveComment
     GoTo
     Prepare { decision: raven.contract.Decision, snapshot_id: str }
     Ack

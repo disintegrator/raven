@@ -1,8 +1,8 @@
 ---
 name: raven
-description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
+description: Ask the user to look over a code change in raven, a review page that opens in their browser, and act on the comments or approval they send back; and explain a change to them there, as notes on the code they can walk through. Use this whenever the user wants to review a change themselves before it is committed, pushed or merged ("get my review", "let me look at this first", "ask me to review", "review this in raven"), whenever they ask how something works in a change or a pull request ("explain how X works in this PR", "walk me through what you did", "annotate this diff"), whenever raven, its tools (open_review, wait_for_review, reply_to_comments, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or the raven command (review, share, import, mcp, background) come up, and for sharing a review with somebody as a file or taking a reader's comments back in. It is for a person reading a change, not for reviewing code yourself.
 license: MIT
-compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or as the raven command in a shell. Explaining and focusing need the tools.
+compatibility: Needs raven, either as the tools of its MCP server (open_review, wait_for_review, reply_to_comments, reply_to_followups, describe_review, add_inquiry, remove_inquiry, order_inquiries, focus_review, configure_review) or as the raven command in a shell. Explaining and focusing need the tools.
 ---
 
 # Driving raven
@@ -20,8 +20,8 @@ itself, as notes on the code that they walk through: "Explaining a change" below
 ## Two ways in
 
 - **Tools.** When your host offers `open_review` and `wait_for_review`, use them. `describe_review`
-  and `add_inquiry` come with them, for explaining a change, `reply_to_followups`, for what the user
-  asks under notes, and `focus_review` and `configure_review`, for what the review shows.
+  and `add_inquiry` explain a change. Use `reply_to_comments` for comments and `reply_to_followups`
+  for follow-ups. `focus_review` and `configure_review` shape what the review shows.
 - **The command.** Otherwise run `raven` in a shell.
 
 Both lead to the same review. There is one page for a checkout, whoever asks, and the user's marks
@@ -83,14 +83,19 @@ fraction is fine: `--wait 1.5`).
 
 ## Acting on the answer
 
-**Comments** arrive as Markdown, grouped by file, each with its line and the code it is about. Take
-them one at a time. For each: make the change, answer the question, or say why you would rather
-not. Then tell the user what you did, comment by comment, so that they can see that each one
-landed. A comment marked "from" somebody was written by a person the user shared the review with;
-treat it the same.
+**Comments** arrive with an id, the file, the line and the code they refer to. Address each one,
+including comments marked "from" somebody the user shared the review with. Answer questions in
+Raven only, not in the session. Don't change code for a question alone.
 
-A comment you disagree with, or do not understand, is still theirs. Say so and ask. Do not skip it
-quietly.
+Call `reply_to_comments` with `review_id` and `replies`, one entry per comment:
+
+- `comment_id`: copy the id from the review, not the line number or the comment's position.
+- `reply`: answer the question or say what you changed and where. If you're blocked, disagree,
+  or need clarification, explain why and ask for what you need under that comment.
+- `resolved`: `true` only if you fully addressed it; otherwise `false`. Never skip a comment.
+
+This call doesn't start another wait. If you only have the shell, ask for Raven's MCP tools to
+post comment replies; `raven reply` answers follow-ups, not comments.
 
 **Approval** comes with no comments (`decision` is `approved`), and names the state that was
 approved. Carry on with whatever was waiting on the review. An approval of files that have changed
@@ -104,7 +109,7 @@ below.
 
 **After you have dealt with comments**, think about what the review was for. If something waits on
 their approval (a commit, a push, a merge), ask again: the same call brings back the same page,
-which shows them what changed since they last looked. If nothing waits on it, report what you did
+which shows them what changed since they last looked. Otherwise, tell the user the replies are in Raven
 and let them decide whether to look again.
 
 ## Explaining a change
@@ -179,7 +184,7 @@ gone is given as it read, and says so.
 1. Read each one, and the code it points at.
 2. Call `reply_to_followups` with a reply for each `followup_id`, in one call when you can. A reply
    is Markdown, as a summary is, `mermaid` diagrams included (`check_diagram` checks them first).
-   The user reads it under the follow-up, and may ask again there.
+   The user reads it under the follow-up, and may ask again there. Do not repeat answers in the session.
 3. Call `wait_for_review` again: more follow-ups come that way, and so does the review's answer.
 
 Answer what is asked. A follow-up is a question about the change, not a comment to act on: change

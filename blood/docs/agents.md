@@ -31,6 +31,7 @@ claude mcp add --scope user raven -- raven mcp
 | --- | --- |
 | `open_review` | Opens the page of a checkout, or finds the one that is open, and gives its link and `review_id` |
 | `wait_for_review` | Waits for the answer: comments, approval, or questions |
+| `reply_to_comments` | Writes replies under sent comments and sets their resolution |
 | `reply_to_followups` | Writes replies under the questions, all or none, and brings those asked meanwhile |
 | `describe_review` | The files, their changed declarations, the lines that can be folded, and what is written already |
 | `add_inquiry`, `remove_inquiry`, `order_inquiries` | Explanations for the person to walk |
@@ -39,6 +40,13 @@ claude mcp add --scope user raven -- raven mcp
 
 It speaks the 2025-06-18, 2025-11-25 and 2026-07-28 revisions. Each result is said twice, as text and as a record with
 a declared shape. What can't be done is a result marked as an error, in a sentence.
+
+**Answer in Raven, not in the session.** A wait, including one that finishes a task, gives each
+comment a stable `comment_id`. Call `reply_to_comments` with `review_id` and `replies`: one
+`{comment_id, reply, resolved}` per comment. Answer the question or say what changed in `reply`
+(Markdown). Set `resolved` to `true` only if fully addressed. Otherwise explain why or ask for
+clarification and leave it `false`. An invalid reply refuses the whole batch. This tool returns
+immediately; it doesn't start a wait. Use `reply_to_followups` for questions with a `followup_id`.
 
 **How it reaches the page.** `open_review` asks the background process for the page, which outlives the server.
 From then on the two meet only in the review's store. The server asks it about once a second (`take`) while
@@ -86,7 +94,8 @@ Nothing is written before that line.
 | `remove`, `order` | `{ids}` | `[{id,title}]`: those there are now |
 | `focus` | `{folds:[{path,side:'new'\|'old',line,endLine?,why}]}` | The folds |
 | `view` | `{shown:'focus'\|'diff'\|'file'}` | `{shown}` |
-| `reply` | `{replies:[{id,body}]}` | `{replied}` |
+| `reply` | `{replies:[{id,body}]}` for questions | `{replied}` |
+| `reply_to_comments` | `{replies:[{id,body,resolved}]}` for sent comments | `{replied}` |
 | `diagram` | `{source}` | `{drawn,kind?,width?,height?,error?}` |
 
 `describe` and those after it may be an agent's tools. **`open` with a page, `rpc`, `prepare` and `ack` are the

@@ -240,7 +240,7 @@ export function blocks(tell, host) {
       e.firstChild.append(when(b.at_ms));
       if (b.quote) e.append(el('pre', 'quote', b.quote));
       e.append(...prose(b.body));
-      if (b.reply) e.append(said(b.reply));
+      for (const reply of b.replies) e.append(said(reply));
       if (b.actions.length) e.append(actions(b.actions));
       return e;
     },

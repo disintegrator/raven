@@ -235,6 +235,8 @@ priv fn Host.change(mut h: Host, command: raven.contract.Command, mut events: Ve
         .Send { ticket } => r.send(open, ticket, now)?,
         .Withdraw { ticket } => r.withdraw(ticket)?,
         .Took { ticket } => r.took(ticket)?,
+        .ResolveComment { id: which, resolved } => r.resolve_comment(which, resolved)?,
+        .ReplyComments { replies } => r.reply_comments(replies, author, now)?,
         .Reply { replies } => r.reply(replies, author, now)?,
         // An agent's record is carried in memory only, so what it writes is checked against its own snapshot.
         .PutInquiry { title, summary, numbered, stops, .. } => {
@@ -424,12 +426,12 @@ priv fn nonce() -> str needs { std.sys.Random } fails { Refused } {
 /// What an agent may ask for. Its process refuses everything else, whatever its bridge lets through.
 pub fn for_agents(c: raven.contract.Command) -> bool {
     match c {
-        .Open { .. } | .ReadFile { .. } | .LookUp { .. } | .GoTo { .. } | .Reply { .. } | .Take | .Took { .. }
+        .Open { .. } | .ReadFile { .. } | .LookUp { .. } | .GoTo { .. } | .Reply { .. } | .ReplyComments { .. } | .Take | .Took { .. }
         | .PutInquiry { .. } | .RemoveInquiries { .. } | .OrderInquiries { .. } | .Fold { .. } | .ShowAs { .. }
         | .ReadLines { .. } | .LookEverywhere { .. } | .LookUpPrecisely { .. } | .Cancel { .. } | .Servers
         | .Render { .. } | .Draw { .. } | .Blame { .. } | .History { .. } | .Commit { .. } | .CommitFile { .. }
         | .Bases | .Rules { .. } => true,
-        .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .Prepare { .. } | .Ack { .. }
+        .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .ResolveComment { .. } | .Prepare { .. } | .Ack { .. }
         | .Send { .. } | .Withdraw { .. } | .AddNote { .. } | .RemoveNote { .. } | .SetBase { .. } | .ShowFile { .. }
         | .AddRule { .. } | .RemoveRule { .. } | .AllowTools { .. } | .RetryServers | .SinceViewed { .. }
         | .PullRequest { .. } | .SavePage { .. } | .Share { .. } | .SignAs { .. } => false,
@@ -439,12 +441,12 @@ pub fn for_agents(c: raven.contract.Command) -> bool {
 /// What a page may ask for: all but what is an agent's to say.
 pub fn for_reviewer(c: raven.contract.Command) -> bool {
     match c {
-        .Reply { .. } | .Take | .Took { .. } | .PutInquiry { .. } | .Fold { .. } | .ShowAs { .. } => false,
+        .Reply { .. } | .ReplyComments { .. } | .Take | .Took { .. } | .PutInquiry { .. } | .Fold { .. } | .ShowAs { .. } => false,
         .Open { .. } | .ReadFile { .. } | .LookUp { .. } | .GoTo { .. } | .RemoveInquiries { .. } | .OrderInquiries { .. }
         | .ReadLines { .. } | .LookEverywhere { .. } | .LookUpPrecisely { .. } | .Cancel { .. } | .Servers
         | .Render { .. } | .Draw { .. } | .Blame { .. } | .History { .. } | .Commit { .. } | .CommitFile { .. }
         | .Bases | .Rules { .. }
-        | .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .Prepare { .. } | .Ack { .. }
+        | .SetViewed { .. } | .SaveComment { .. } | .Ask { .. } | .Delete { .. } | .ResolveComment { .. } | .Prepare { .. } | .Ack { .. }
         | .Send { .. } | .Withdraw { .. } | .AddNote { .. } | .RemoveNote { .. } | .SetBase { .. } | .ShowFile { .. }
         | .AddRule { .. } | .RemoveRule { .. } | .AllowTools { .. } | .RetryServers | .SinceViewed { .. }
         | .PullRequest { .. } | .SavePage { .. } | .Share { .. } | .SignAs { .. } => true,
@@ -474,7 +476,7 @@ priv fn snapshot_of(c: raven.contract.Command) -> Option<str> {
         .History { snapshot_id, .. } => .Some(snapshot_id.clone()),
         .SinceViewed { snapshot_id, .. } => .Some(snapshot_id.clone()),
         .Share { snapshot_id } => .Some(snapshot_id.clone()),
-        .Open { .. } | .Delete { .. } | .Ack { .. } | .Reply { .. } | .Send { .. } | .Withdraw { .. } | .Take | .Took { .. }
+        .Open { .. } | .Delete { .. } | .ResolveComment { .. } | .Ack { .. } | .Reply { .. } | .ReplyComments { .. } | .Send { .. } | .Withdraw { .. } | .Take | .Took { .. }
         | .RemoveNote { .. } | .RemoveInquiries { .. } | .OrderInquiries { .. } | .ShowAs { .. } | .SetBase { .. } | .Bases
         | .Cancel { .. } | .Servers | .AllowTools { .. } | .RetryServers | .Render { .. } | .Draw { .. } | .Commit { .. }
         | .CommitFile { .. } | .PullRequest { .. } | .SavePage { .. } | .SignAs { .. } => .None,

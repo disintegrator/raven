@@ -165,6 +165,9 @@ pub enum PiSide { New, Old }
 pub struct PiView { pub shown: raven.contract.View }
 
 @derive(std.Json)
+pub struct PiCommentReplies { pub replies: Vec<raven.contract.CommentReply> }
+
+@derive(std.Json)
 pub struct PiReplies { pub replies: Vec<PiReply> }
 
 @derive(std.Json)

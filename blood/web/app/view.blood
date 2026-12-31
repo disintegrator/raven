@@ -281,7 +281,7 @@ priv fn seen_word(seen: Seen) -> str { match seen { .Yes => ", viewed", .Changed
 
 priv fn said_in(m: Model, path: str) -> u64 {
     let n: u64 = 0
-    for c in m.review.comments { if c.anchor.path == path && !c.sent { n += 1 } }
+    for c in m.review.comments { if c.anchor.path == path && !c.resolved && (!c.sent || !c.replies.is_empty()) { n += 1 } }
     for q in m.review.questions { if q.about is .Code { anchor: a } && a.path == path && !(q.sent && q.reply is .None) { n += 1 } }
     for d in m.drafts { if d.on is .None && d.anchor.path == path && d.id is .None { n += 1 } }
     n

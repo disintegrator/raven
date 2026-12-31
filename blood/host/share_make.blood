@@ -212,6 +212,7 @@ priv fn written(r: raven.contract.Review) -> Vec<str> {
     for q in r.inquiries {
         if q.summary is .Some(s) { out.push(s.clone()) }
     }
+    for c in r.comments { for a in c.replies { out.push(a.body.clone()) } }
     for q in r.questions {
         out.push(q.body.clone())
         if q.reply is .Some(a) { out.push(a.body.clone()) }

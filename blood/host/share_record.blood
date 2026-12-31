@@ -103,6 +103,8 @@ pub fn Record.take_shared(mut r: Record, open: Open, file: raven.contract.ShareF
             r.comments[k].comment.body = c.body.clone()
             r.comments[k].comment.revision += 1
             r.comments[k].comment.sent = false
+            r.comments[k].comment.resolved = false
+            r.comments[k].comment.replies.clear()
             r.shared.taken[i].revision = c.revision
             r.shared.taken[i].said = said
             r.shared.taken[i].was = r.comments[k].comment.revision
