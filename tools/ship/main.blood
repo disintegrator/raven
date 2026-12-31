@@ -6,7 +6,7 @@ Builds Raven. Run it from the root of the checkout.
 
   ship embed [-o FILE] [--version NAME] [--page FILE] [--skill FILE] [--target TRIPLE] [--dev]
       One program with the review page, the agents' skill and its version inside. Build the page first.
-  ship release [--version NAME] [--target linux-x64|linux-arm64|darwin-arm64] [--out DIR]
+  ship release [--page FILE] [--version NAME] [--target linux-x64|linux-arm64|darwin-arm64] [--out DIR]
       The page, the program, its licenses and its checksum, on the platform that the program is for.
       Takes the page's builder from RAVEN_PAGEBUILD and Blood's sources from BLOOD_SRC.
 
@@ -28,6 +28,7 @@ priv struct EmbedArgs {
 
 @derive(cli.Command)
 priv struct ReleaseArgs {
+    @cli.Command(value_name: "FILE", help: "embed an already built page instead of compiling Wasm") page: Option<str>
     @cli.Command(value_name: "NAME", default: "dev", help: "what raven --version says") version: str
     @cli.Command(value_name: "PLATFORM", help: "the platform expected here (default: this one)") target: Option<str>
     @cli.Command(value_name: "DIR", default: "dist", help: "where the files go; others there stay") out: str
@@ -53,7 +54,9 @@ pub fn main() -> u8 {
                     let built = release(root, Release {
                         out: at(root, a.out), version: a.version, target: a.target ?? host.clone(), host,
                         source: at(root, needed("BLOOD_SRC", "a checkout of github.com/anomalyco/blood at v0.0.28 (see blood/README.md)")?),
-                        pagebuild: at(root, needed("RAVEN_PAGEBUILD", "the program that builds the page (tools/pagebuild)")?), blood: compiler(),
+                        page: if a.page is .Some(file) { .Some(at(root, file)) } else { .None },
+                        pagebuild: if a.page.is_some() { "" } else { at(root, needed("RAVEN_PAGEBUILD", "the program that builds the page (tools/pagebuild)")?) },
+                        blood: compiler(),
                     })?
                     say("$built\n")?
                 },

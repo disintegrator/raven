@@ -13,7 +13,7 @@ case ${1:-} in
   pagebuild|ship|hostcase|clitest|navtest|agenttest|panetest|webtest|returnfile|probe) tool=$1; shift ;;
   *) echo 'usage: scripts/tool.sh pagebuild|ship|hostcase|clitest|navtest|agenttest|panetest|webtest|returnfile|probe [args...]' >&2; exit 2 ;;
 esac
-if [[ $tool = ship && ${1:-} = release ]]; then
+if [[ $tool = ship && ${1:-} = release && ${2:-} != --page ]]; then
   compile pagebuild
   export RAVEN_PAGEBUILD="$out/pagebuild"
 elif [[ $tool = webtest && ( $# = 0 || $1 = names ) ]]; then

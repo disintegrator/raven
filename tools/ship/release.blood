@@ -13,6 +13,7 @@ pub struct Release {
     /// Blood's own checkout, for its notices; the page's builder reads it too.
     pub source: str
     pub pagebuild: str
+    pub page: Option<str> = .None
     pub blood: str = "blood"
 }
 
@@ -35,10 +36,13 @@ pub fn release(root: str, how: Release) -> str
     let stage = tmp.path()
     let name = "raven-${how.target}"
     let binary = "$stage/$name"
-    let dist = "$root/blood/web/dist"
-    run(how.pagebuild, [], root, [("BLOOD_SRC", how.source.clone()), ("RAVEN_WEB_DIST", dist.clone())], 600)?
+    let page = if how.page is .Some(file) { file.clone() } else {
+        let dist = "$root/blood/web/dist"
+        run(how.pagebuild, [], root, [("BLOOD_SRC", how.source.clone()), ("RAVEN_WEB_DIST", dist.clone())], 600)?
+        "$dist/page.html"
+    }
     let _ = embed(root, Embed {
-        out: binary.clone(), version: how.version.clone(), page: "$dist/page.html", skill: "$root/skills/raven/SKILL.md",
+        out: binary.clone(), version: how.version.clone(), page, skill: "$root/skills/raven/SKILL.md",
         blood: how.blood.clone(), generic: how.target.starts_with("linux-"),
     })?
 

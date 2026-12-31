@@ -174,7 +174,11 @@ test "a release has the program, its licenses and its checksum" {
         let mac = full(root)
         mac.target = "darwin-arm64"
         mac.host = "darwin-arm64"
+        mac.pagebuild = "$root/no-page-builder"
+        mac.page = .Some("$root/shared.html")
+        std.sys.write_text("$root/shared.html", "<p>shared</p>")?
         assert !releases(root, mac)?.starts_with("stopped")
+        assert std.sys.Fs.read_text("$root/blood/out/stage/app/page_text.blood")?.contains("<p>shared</p>")
         assert std.sys.Fs.read_text("$root/blood/out/calls")?.lines()[1].contains("||")
     }
 }

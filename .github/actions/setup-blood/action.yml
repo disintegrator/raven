@@ -1,5 +1,9 @@
 name: Set up Blood
 description: Install the compiler from mise.toml and use the UI sources locked by Raven.
+inputs:
+  wasm:
+    description: Build the browser page on this Linux runner
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -23,29 +27,35 @@ runs:
         path: blood/out/blood-src
         persist-credentials: false
 
-    - name: Set up the platform linker and fetch locked packages
+    - name: Use the runner's native compiler and fetch locked packages
       shell: bash
       env:
         BLOOD_TOOLCHAIN_AUTO: '0'
       run: |
         if [[ $RUNNER_OS = macOS ]]; then
-          brew install llvm lld
-          cc="$(brew --prefix llvm)/bin/clang"
-          ld="$(brew --prefix lld)/bin/wasm-ld"
+          cc=$(xcrun --find clang)
         else
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends clang-18 lld-18
-          cc=/usr/bin/clang-18
-          ld=/usr/bin/wasm-ld-18
+          cc=$(command -v clang-18)
         fi
         "$cc" --version
-        "$ld" --version
         blood --version
         (cd blood && blood pkg fetch)
         {
           echo "BLOOD_SRC=$PWD/blood/out/blood-src"
           echo "BLOOD_CC=$cc"
-          echo "BLOOD_WASM_LD=$ld"
           echo 'BLOOD_TOOLCHAIN_AUTO=0'
           echo 'BLOOD_OFFLINE=1'
         } >> "$GITHUB_ENV"
+
+    - name: Find the Wasm linker or install just lld
+      if: inputs.wasm == 'true'
+      shell: bash
+      run: |
+        if ! ld=$(command -v wasm-ld-18 || command -v wasm-ld); then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lld-18
+          ld=$(command -v wasm-ld-18)
+        fi
+        [[ $ld =~ ^/[a-zA-Z0-9_./+-]+$ ]]
+        "$ld" --version
+        { echo "BLOOD_WASM_LD=$ld"; } >> "$GITHUB_ENV"
